@@ -7,9 +7,12 @@
 package codegraph
 
 import (
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -30,6 +33,13 @@ const (
 	// maxOutputChars caps what reaches the model; explore can emit hundreds of
 	// kilobytes on a large project.
 	maxOutputChars = 60_000
+	// defaultSyncThrottleMs is the freshness window when neither
+	// CODEGRAPH_SYNC_THROTTLE_MS nor codegraph.json sets one. Zero used to mean
+	// "sync before every lookup", which on a home-level index is a full stat
+	// pass over tens of thousands of files: a 150s stall on every tool call.
+	// Two minutes keeps the graph close to the working tree while leaving the
+	// hot path free.
+	defaultSyncThrottleMs = 120_000
 )
 
 var (
@@ -88,14 +98,67 @@ func clamp(text string) string {
 // query/node/explore commands read the DB as-is. Without the sync below,
 // symbols added since the last build stay invisible (the CLI only reports them
 // as pendingChanges).
-var (
-	syncMu     sync.Mutex
-	lastSyncAt time.Time
-)
+var syncMu sync.Mutex
+
+// syncStateDir holds one freshness marker per project and the lock that keeps
+// two pig processes from scanning the same tree at once. Both live on disk:
+// one process per session means an in-memory timestamp would let every session
+// sync again (and a home-level sync is a full-tree stat).
+func syncStateDir() string {
+	dir := filepath.Join(os.Getenv("HOME"), ".pig", "state", "codegraph")
+	_ = os.MkdirAll(dir, 0o700)
+	return dir
+}
+
+func syncStamp(cwd string) string {
+	sum := sha1.Sum([]byte(filepath.Clean(cwd)))
+	return filepath.Join(syncStateDir(), hex.EncodeToString(sum[:8]))
+}
+
+func syncThrottle() time.Duration {
+	return time.Duration(syncThrottleMs()) * time.Millisecond
+}
+
+// syncAge reports how long ago cwd was last synced, or -1 when it never was.
+func syncAge(cwd string) time.Duration {
+	info, err := os.Stat(syncStamp(cwd))
+	if err != nil {
+		return -1
+	}
+	return time.Since(info.ModTime())
+}
+
+func needsSync(cwd string) bool {
+	throttle := syncThrottle()
+	age := syncAge(cwd)
+	return age < 0 || age >= throttle
+}
+
+// lockIndex takes the per-project sync lock and returns its release, or nil
+// when another process holds it. A lock older than one sync plus a minute is
+// treated as abandoned (its holder was killed) and replaced.
+func lockIndex(cwd string) func() {
+	path := syncStamp(cwd) + ".lock"
+	staleAfter := time.Duration(syncTimeoutMs)*time.Millisecond + time.Minute
+	for attempt := 0; attempt < 2; attempt++ {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			fmt.Fprintf(f, "%d\n", os.Getpid())
+			_ = f.Close()
+			return func() { _ = os.Remove(path) }
+		}
+		info, statErr := os.Stat(path)
+		if statErr != nil || time.Since(info.ModTime()) <= staleAfter {
+			return nil
+		}
+		_ = os.Remove(path)
+	}
+	return nil
+}
 
 // syncThrottleMs resolves the throttle window. Precedence: env
 // CODEGRAPH_SYNC_THROTTLE_MS, then $HOME/.pig/agent/codegraph.json
-// ({"syncThrottleMs": 30000}), then 0 — sync on every lookup. The config file
+// ({"syncThrottleMs": 30000}), then defaultSyncThrottleMs. The config file
 // exists because the Android app launches pig with a fixed environment, so an
 // env var is not reachable from there.
 func syncThrottleMs() int {
@@ -107,12 +170,16 @@ func syncThrottleMs() int {
 	path := filepath.Join(os.Getenv("HOME"), ".pig", "agent", "codegraph.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return 0
+		return defaultSyncThrottleMs
 	}
 	var cfg struct {
 		SyncThrottleMs int `json:"syncThrottleMs"`
 	}
 	if json.Unmarshal(data, &cfg) != nil || cfg.SyncThrottleMs < 0 {
+		return defaultSyncThrottleMs
+	}
+	if cfg.SyncThrottleMs == 0 {
+		// An explicit zero still means "no throttle" for callers that ask for it.
 		return 0
 	}
 	return cfg.SyncThrottleMs
@@ -120,18 +187,38 @@ func syncThrottleMs() int {
 
 // syncIndex refreshes the index in place. Failures are swallowed on purpose:
 // the lookup that follows reports the real problem (CLI missing, no index).
+// Callers on the hot path use syncIndexAsync: a home-level sync may walk tens
+// of thousands of files.
 func syncIndex(ctx sdk.Context) {
-	syncMu.Lock()
-	defer syncMu.Unlock()
-	if throttle := syncThrottleMs(); throttle > 0 && !lastSyncAt.IsZero() &&
-		time.Since(lastSyncAt) < time.Duration(throttle)*time.Millisecond {
+	cwd := ctx.Cwd()
+	unlock := lockIndex(cwd)
+	if unlock == nil {
 		return
 	}
-	_, _ = ctx.ExecWithOptions("codegraph", []string{"sync", "-q", ctx.Cwd()}, sdk.ExecOptions{
+	defer unlock()
+	// Another session may have finished the sync while we waited for the lock.
+	if !needsSync(cwd) {
+		return
+	}
+	syncMu.Lock()
+	defer syncMu.Unlock()
+	_, _ = ctx.ExecWithOptions("codegraph", []string{"sync", "-q", cwd}, sdk.ExecOptions{
 		Timeout: syncTimeoutMs,
-		Cwd:     ctx.Cwd(),
+		Cwd:     cwd,
 	})
-	lastSyncAt = time.Now()
+	// Record the attempt, not only success: a broken index (no init, missing
+	// CLI) must not be retried on every lookup.
+	stamp := syncStamp(cwd)
+	_ = os.WriteFile(stamp, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
+}
+
+// syncIndexAsync keeps the freshness pass off the caller's path: session start
+// and tool calls must never wait for a filesystem scan.
+func syncIndexAsync(ctx sdk.Context) {
+	go func() {
+		defer func() { _ = recover() }()
+		syncIndex(ctx)
+	}()
 }
 
 func textResult(text string, isError bool) sdk.ToolResult {
@@ -288,7 +375,11 @@ func Extension() *sdk.Extension {
 		if indexAvailable != nil && !*indexAvailable {
 			return "codegraph 索引不可用（先前调用已失败）。若已执行 `codegraph init`，用 /codegraph-status 重试。", false
 		}
-		syncIndex(ctx)
+		// Freshness is maintained in the background: waiting here turned every
+		// lookup into a full-tree sync (150s on a home-level index).
+		if needsSync(ctx.Cwd()) {
+			syncIndexAsync(ctx)
+		}
 		text, ok := run(ctx, args, positionalPath)
 		indexAvailable = &ok
 		return text, ok
@@ -395,17 +486,15 @@ func Extension() *sdk.Extension {
 			return nil
 		})
 
-	// Report the index state at session start so the model does not try the
-	// tools blindly when the CLI or the index is missing.
+	// Probe the CLI only. `codegraph status` walks every indexed file to count
+	// pending changes (27s on a home-level index), and /new runs session_start
+	// twice, which is what made a new conversation wait about a minute.
 	e.OnSessionStart(func(ctx sdk.Context, _ map[string]any) (any, error) {
-		text, ok := run(ctx, []string{"status"}, true)
-		indexAvailable = &ok
-		if !ok {
-			if len(text) > 200 {
-				text = text[:200]
-			}
-			ctx.Notify("codegraph 不可用: "+text, "warning")
+		if _, err := exec.LookPath("codegraph"); err != nil {
+			ctx.Notify(notFoundMsg, "warning")
+			return nil, nil
 		}
+		syncIndexAsync(ctx)
 		return nil, nil
 	})
 
