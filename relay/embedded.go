@@ -51,6 +51,12 @@ func (s *session) installEmbeddedExtensions() {
 // installEmbeddedPlan writes the plan extension the relay carries into
 // <agent>/extensions/plan and registers it with `pig install`.
 func (s *session) installEmbeddedPlan(agentDir string) {
+	if indexOf(s.readStash(), "auto:extensions:"+embeddedPlanName) >= 0 {
+		// The user disabled plan in the app; re-extracting it would silently
+		// undo that on the next relay start.
+		logf("embedded plan extension disabled by the user; skipping")
+		return
+	}
 	entries := settingsPackages(s.settingsPath)
 	target := filepath.Join(agentDir, "extensions", embeddedPlanName)
 

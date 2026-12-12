@@ -3776,6 +3776,10 @@ class AppViewModel @JvmOverloads constructor(
                 .put("type", "relay_ext_toggle")
                 .put("id", "ext-${nextId++}")
                 .put("source", row.source)
+                // Ambient extensions share the source "auto"; the path is what
+                // tells the relay which one to park.
+                .put("path", row.path)
+                .put("name", row.name)
                 .put("enabled", enabled),
         )
     }

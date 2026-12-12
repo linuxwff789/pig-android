@@ -65,6 +65,7 @@ func (s *session) extensionStatus(force bool) (pigStatus, error) {
 	if !force && !s.extAt.IsZero() && time.Since(s.extAt) < extStatusTTL {
 		cached := s.extCached
 		s.extMu.Unlock()
+		s.appendDisabledResources(&cached)
 		return cached, s.extErr
 	}
 	s.extMu.Unlock()
@@ -109,7 +110,36 @@ func (s *session) extensionStatus(force bool) (pigStatus, error) {
 	s.extErr = nil
 	s.extCached = status
 	s.extMu.Unlock()
+	s.appendDisabledResources(&status)
 	return status, nil
+}
+
+// appendDisabledResources adds a row for every ambient resource the user parked
+// with "disable": pig stops listing a moved directory, so without this the
+// plugin screen would lose the row and the one-tap re-enable with it.
+func (s *session) appendDisabledResources(status *pigStatus) {
+	agentDir := s.agentDir()
+	for _, entry := range s.readStash() {
+		if !strings.HasPrefix(entry, "auto:") {
+			continue
+		}
+		parts := strings.SplitN(entry, ":", 3)
+		if len(parts) != 3 || parts[1] == "" || parts[2] == "" {
+			continue
+		}
+		kind, name := parts[1], parts[2]
+		status.Resources.Items = append(status.Resources.Items, extResource{
+			Kind:      kind,
+			Name:      name,
+			Path:      filepath.Join(agentDir, kind, name),
+			Scope:     "user",
+			Origin:    "top-level",
+			Source:    "auto",
+			Enabled:   false,
+			Deletable: false,
+		})
+		status.Resources.Disabled++
+	}
 }
 
 func (s *session) invalidateExtensions() {
@@ -227,48 +257,143 @@ func withSettingsLock(fn func() error) error {
 
 // setExtensionEnabled toggles a package entry. It mirrors what `pig config`
 // persists: membership in settings.json `packages`.
-func (s *session) setExtensionEnabled(source string, enabled bool) error {
-	if source == "" {
+func (s *session) setExtensionEnabled(source, path, name string, enabled bool) error {
+	if source == "" && path == "" {
 		return fmt.Errorf("empty source")
 	}
-	// The settings page (handleSettings) and the embedded-extension installer
-	// write the same file. Without this lock one read-modify-write silently
-	// replaced the other: a disabled extension came back, or a new setting was
-	// lost.
-	err := withSettingsLock(func() error {
+	// A package entry is toggled in settings.json; everything else (`auto`) is
+	// an ambient extension under the agent directory, which pig loads by
+	// presence and which has to be moved out of the way instead.
+	if source != "" && source != "auto" {
+		// The settings page (handleSettings) and the embedded-extension installer
+		// write the same file. Without this lock one read-modify-write silently
+		// replaced the other: a disabled extension came back, or a new setting
+		// was lost.
+		err := withSettingsLock(func() error {
+			doc, packages, err := s.settingsPackages()
+			if err != nil {
+				return err
+			}
+			stash := s.readStash()
+			index := indexOf(packages, source)
+			if index >= 0 {
+				packages = append(packages[:index], packages[index+1:]...)
+			}
+			if enabled {
+				if index < 0 {
+					// Re-enabled: pig reads packages in order, and the entry was
+					// dropped when it was disabled.
+					packages = append(packages, source)
+				}
+				if at := indexOf(stash, source); at >= 0 {
+					stash = append(stash[:at], stash[at+1:]...)
+				}
+			} else if indexOf(stash, source) < 0 {
+				stash = append(stash, source)
+			}
+			if err := s.writeSettingsPackages(doc, packages); err != nil {
+				return err
+			}
+			return s.writeStash(stash)
+		})
+		if err != nil {
+			return err
+		}
+		s.invalidateExtensions()
+		return nil
+	}
+	return s.setDiscoveredEnabled(path, name, enabled)
+}
+
+// setDiscoveredEnabled disables an ambient resource (a top-level extension or
+// skill under the agent directory) by moving it out of the scanned tree. pig
+// has no settings switch for those: the only way to stop loading one is to stop
+// it from existing, and moving it keeps a one-tap re-enable possible.
+func (s *session) setDiscoveredEnabled(path, name string, enabled bool) error {
+	agentDir := s.agentDir()
+	if path == "" {
+		return fmt.Errorf("源不在 package 列表里，无法停用")
+	}
+	clean := filepath.Clean(path)
+	kind := ""
+	for _, candidate := range []string{"extensions", "skills"} {
+		root := filepath.Join(agentDir, candidate) + string(filepath.Separator)
+		if strings.HasPrefix(clean, root) && !strings.Contains(strings.TrimPrefix(clean, root), string(filepath.Separator)) {
+			kind = candidate
+			break
+		}
+	}
+	if kind == "" {
+		return fmt.Errorf("只能停用 agent 目录下的顶层扩展或技能")
+	}
+	base := filepath.Base(clean)
+	entry := "auto:" + kind + ":" + base
+	parked := filepath.Join(agentDir, ".disabled", kind, base)
+
+	if enabled {
+		if _, err := os.Stat(parked); err != nil {
+			return fmt.Errorf("%s 未处于停用状态", base)
+		}
+		if err := os.Rename(parked, clean); err != nil {
+			return err
+		}
+		s.dropStashEntry(entry)
+		if err := runPigInstall(s.pigBin, clean); err != nil {
+			logf("re-register %s failed: %v", name, err)
+		}
+		s.invalidateExtensions()
+		return nil
+	}
+
+	if err := os.MkdirAll(filepath.Dir(parked), 0o755); err != nil {
+		return err
+	}
+	if err := os.Rename(clean, parked); err != nil {
+		return err
+	}
+	s.addStashEntry(entry)
+	// A package entry that pointed at the moved directory would make pig fail
+	// to load a missing path; drop it and let re-enable install it again.
+	_ = withSettingsLock(func() error {
 		doc, packages, err := s.settingsPackages()
 		if err != nil {
 			return err
 		}
-		stash := s.readStash()
-		if enabled {
-			if indexOf(packages, source) >= 0 {
-				return nil
+		kept := packages[:0]
+		for _, item := range packages {
+			if filepath.Clean(resolveSourcePath(agentDir, item)) == clean {
+				continue
 			}
-			packages = append(packages, source)
-			if index := indexOf(stash, source); index >= 0 {
-				stash = append(stash[:index], stash[index+1:]...)
-			}
-		} else {
-			index := indexOf(packages, source)
-			if index < 0 {
-				return nil
-			}
-			packages = append(packages[:index], packages[index+1:]...)
-			if indexOf(stash, source) < 0 {
-				stash = append(stash, source)
-			}
+			kept = append(kept, item)
 		}
-		if err := s.writeSettingsPackages(doc, packages); err != nil {
-			return err
+		if len(kept) == len(packages) {
+			return nil
 		}
-		return s.writeStash(stash)
+		return s.writeSettingsPackages(doc, kept)
 	})
-	if err != nil {
-		return err
-	}
 	s.invalidateExtensions()
 	return nil
+}
+
+func (s *session) addStashEntry(entry string) {
+	_ = withSettingsLock(func() error {
+		stash := s.readStash()
+		if indexOf(stash, entry) >= 0 {
+			return nil
+		}
+		return s.writeStash(append(stash, entry))
+	})
+}
+
+func (s *session) dropStashEntry(entry string) {
+	_ = withSettingsLock(func() error {
+		stash := s.readStash()
+		at := indexOf(stash, entry)
+		if at < 0 {
+			return nil
+		}
+		return s.writeStash(append(stash[:at], stash[at+1:]...))
+	})
 }
 
 // removeExtension unregisters a package and, when asked, deletes its directory.
@@ -396,7 +521,7 @@ func (s *session) recoverFromBadExtension(path string, load bool, stderr string)
 	autoDisableCount[source] = attempts + 1
 	autoDisableMu.Unlock()
 
-	if err := s.setExtensionEnabled(source, false); err != nil {
+	if err := s.setExtensionEnabled(source, "", "", false); err != nil {
 		logf("auto-disable %s failed: %v", source, err)
 		return
 	}

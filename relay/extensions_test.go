@@ -41,7 +41,7 @@ func TestSetExtensionEnabledStashesRemovedEntry(t *testing.T) {
 	s := testSession(t, home)
 	writeSettings(t, s.settingsPath, []string{"a", "b"})
 
-	if err := s.setExtensionEnabled("a", false); err != nil {
+	if err := s.setExtensionEnabled("a", "", "", false); err != nil {
 		t.Fatal(err)
 	}
 	if got := readPackages(t, s.settingsPath); len(got) != 1 || got[0] != "b" {
@@ -51,7 +51,7 @@ func TestSetExtensionEnabledStashesRemovedEntry(t *testing.T) {
 		t.Fatalf("stash after disable = %v", stash)
 	}
 
-	if err := s.setExtensionEnabled("a", true); err != nil {
+	if err := s.setExtensionEnabled("a", "", "", true); err != nil {
 		t.Fatal(err)
 	}
 	got := readPackages(t, s.settingsPath)
@@ -67,7 +67,7 @@ func TestSetExtensionEnabledKeepsUnknownSettings(t *testing.T) {
 	home := t.TempDir()
 	s := testSession(t, home)
 	writeSettings(t, s.settingsPath, []string{"a"})
-	if err := s.setExtensionEnabled("a", false); err != nil {
+	if err := s.setExtensionEnabled("a", "", "", false); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(s.settingsPath)
@@ -223,5 +223,42 @@ func TestFailedExtensionSourceIgnoresUnrelatedStderr(t *testing.T) {
 	writeSettings(t, s.settingsPath, []string{"pigkit/codegraph"})
 	if source, ok := s.failedExtensionSource("pig crashed: signal killed"); ok {
 		t.Fatalf("unexpected source %q", source)
+	}
+}
+
+// pig has no settings switch for an ambient extension; the app's toggle parks
+// the directory so it stops loading, and restores it on re-enable.
+func TestDisableAmbientExtensionMovesItsDirectory(t *testing.T) {
+	home := t.TempDir()
+	s := testSession(t, home)
+	dir := filepath.Join(s.agentDir(), "extensions", "plan")
+	writeFile(t, filepath.Join(dir, "extension.go"), "package plan\n")
+	writeSettings(t, s.settingsPath, []string{dir})
+
+	if err := s.setExtensionEnabled("auto", dir, "plan", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("directory still present: %v", err)
+	}
+	parked := filepath.Join(s.agentDir(), ".disabled", "extensions", "plan", "extension.go")
+	if _, err := os.Stat(parked); err != nil {
+		t.Fatalf("parked copy missing: %v", err)
+	}
+	if stash := s.readStash(); indexOf(stash, "auto:extensions:plan") < 0 {
+		t.Fatalf("stash = %v", stash)
+	}
+	if got := readPackages(t, s.settingsPath); len(got) != 0 {
+		t.Fatalf("packages = %v, want the moved entry dropped", got)
+	}
+
+	if err := s.setExtensionEnabled("auto", dir, "plan", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "extension.go")); err != nil {
+		t.Fatalf("not restored: %v", err)
+	}
+	if stash := s.readStash(); indexOf(stash, "auto:extensions:plan") >= 0 {
+		t.Fatalf("stash = %v", stash)
 	}
 }

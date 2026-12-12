@@ -1866,7 +1866,7 @@ func (s *session) handleClientLine(line []byte) {
 		if head.Enabled != nil {
 			enabled = *head.Enabled
 		}
-		if err := s.setExtensionEnabled(head.Source, enabled); err != nil {
+		if err := s.setExtensionEnabled(head.Source, head.Path, head.Name, enabled); err != nil {
 			_ = s.send(frame{"type": "relay_ext_error", "id": head.ID, "message": err.Error()})
 			return
 		}
