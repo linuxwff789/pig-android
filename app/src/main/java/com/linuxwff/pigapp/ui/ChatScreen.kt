@@ -1318,6 +1318,15 @@ private fun statCount(tokens: Long): String = when {
 private fun statCost(cost: Double): String =
     if (cost <= 0.0) "—" else "\$" + "%.4f".format(cost).trimEnd('0').trimEnd('.')
 
+/** The Chinese labels the app shipped before packs could declare their own sizes. */
+private fun builtinSettingsSizeLabel(id: String): String? = when (id) {
+    "compact" -> "紧凑"
+    "standard" -> "标准"
+    "large" -> "大"
+    "full" -> "全屏"
+    else -> null
+}
+
 @Composable
 private fun SettingsDialog(
     vm: AppViewModel,
@@ -1496,14 +1505,22 @@ private fun SettingsDialog(
                                             selected = ui.settingsSize == preset.id,
                                             onClick = { vm.setSettingsSize(preset.id) },
                                             label = {
-                                                Text(
-                                                    preset.label.ifBlank {
-                                                        packText(
-                                                            "settings.size.${preset.id}",
-                                                            preset.id,
-                                                        )
-                                                    },
-                                                )
+                                                // Packs usually repeat the built-in Chinese
+                                                // label; translate those. A label the author
+                                                // wrote themselves stays as-is.
+                                                val builtin = builtinSettingsSizeLabel(preset.id)
+                                                val text = if (
+                                                    preset.label.isBlank() ||
+                                                    preset.label == builtin
+                                                ) {
+                                                    packText(
+                                                        "settings.size.${preset.id}",
+                                                        builtin ?: preset.id,
+                                                    )
+                                                } else {
+                                                    preset.label
+                                                }
+                                                Text(text)
                                             },
                                             shape = packChipShape(),
                                             colors = packChipColors(),
