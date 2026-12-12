@@ -105,6 +105,14 @@ func TestEmbeddedPigkitFilesAreComplete(t *testing.T) {
 	if len(pkgs["provider-ui"]["window.go"]) == 0 {
 		t.Fatalf("provider-ui window.go missing")
 	}
+	// The shared library has no extension.go but the packages import it, so it
+	// must still be part of the embedded file set.
+	if len(pkgs["i18n"]["lang.go"]) == 0 {
+		t.Fatalf("pigkit/i18n lang.go missing from the embedded module")
+	}
+	if isExtensionPackage(pkgs["i18n"]) {
+		t.Fatalf("pigkit/i18n must not be built as an extension")
+	}
 }
 
 func TestInstallEmbeddedPigkitExtractsAndRegisters(t *testing.T) {
@@ -129,6 +137,9 @@ func TestInstallEmbeddedPigkitExtractsAndRegisters(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(agent, "pigkit", pigkitModuleFile)); err != nil {
 		t.Fatalf("%s not written: %v", pigkitModuleFile, err)
 	}
+	if _, err := os.Stat(filepath.Join(agent, "pigkit", "i18n", "lang.go")); err != nil {
+		t.Fatalf("pigkit/i18n lang.go not extracted: %v", err)
+	}
 
 	entries, err := readSettingsFile(settings)
 	if err != nil {
@@ -144,6 +155,9 @@ func TestInstallEmbeddedPigkitExtractsAndRegisters(t *testing.T) {
 	want := "pigkit/provider-ui"
 	if !slices.Contains(packages, want) {
 		t.Fatalf("%s not registered: %v", want, packages)
+	}
+	if slices.Contains(packages, "pigkit/i18n") {
+		t.Fatalf("pigkit/i18n registered as an extension: %v", packages)
 	}
 
 	// Idempotent: a second start adds nothing and keeps the file set current.

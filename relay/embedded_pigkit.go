@@ -64,15 +64,16 @@ func embeddedPigkitFiles() (map[string][]byte, map[string]map[string][]byte, err
 		root[name] = data
 		return nil
 	})
-	// A shared library directory (i18n) sits next to the packages but is not
-	// one: only a directory with extension.go is an extension entry point, and
-	// registering a library as `pigkit/i18n` makes pig try to build it as one.
-	for name := range pkgs {
-		if _, ok := pkgs[name]["extension.go"]; !ok {
-			delete(pkgs, name)
-		}
-	}
 	return root, pkgs, err
+}
+
+// isExtensionPackage reports whether a package directory is an extension entry
+// point. A shared library directory (i18n) sits next to the packages but is not
+// one: it still has to be written to disk, while registering it as
+// `pigkit/i18n` would make pig try to build it as an extension.
+func isExtensionPackage(files map[string][]byte) bool {
+	_, ok := files["extension.go"]
+	return ok
 }
 
 // pigkitHash hashes one file set (name + content) so the marker can tell an
@@ -138,7 +139,8 @@ func (s *session) installEmbeddedPigkit(agentDir string) {
 	}
 	sort.Strings(names)
 
-	managed := make([]string, 0, len(names))
+	extracted := make([]string, 0, len(names))
+	extensions := make([]string, 0, len(names))
 	for _, pkg := range names {
 		dir := filepath.Join(target, pkg)
 		marker := filepath.Join(dir, embeddedPigkitHash)
@@ -162,16 +164,23 @@ func (s *session) installEmbeddedPigkit(agentDir string) {
 			logf("embedded pigkit %s: %v", pkg, err)
 			continue
 		}
-		managed = append(managed, pkg)
+		extracted = append(extracted, pkg)
+		if isExtensionPackage(pkgs[pkg]) {
+			extensions = append(extensions, pkg)
+		}
 	}
-	if len(managed) == 0 {
+	if len(extracted) == 0 {
 		return
 	}
-	if err := s.registerPigkitPackages(agentDir, target, managed); err != nil {
-		logf("embedded pigkit not registered: %v", err)
-		return
+	// The shared library directory is written but never registered: pig would
+	// build `pigkit/i18n` as an extension with no commands of its own.
+	if len(extensions) > 0 {
+		if err := s.registerPigkitPackages(agentDir, target, extensions); err != nil {
+			logf("embedded pigkit not registered: %v", err)
+			return
+		}
 	}
-	logf("embedded pigkit extensions ready: %s", strings.Join(managed, ", "))
+	logf("embedded pigkit extensions ready: %s", strings.Join(extracted, ", "))
 }
 
 // syncPigkitPackage rewrites only the files whose content differs and drops
