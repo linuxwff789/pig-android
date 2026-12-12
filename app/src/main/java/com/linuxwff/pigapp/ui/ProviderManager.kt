@@ -2,6 +2,8 @@ package com.linuxwff.pigapp.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -333,6 +335,7 @@ private fun ProviderList(
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun ProviderCard(
     provider: ProviderInfo,
     enabled: Boolean,
@@ -398,10 +401,9 @@ private fun ProviderCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = if (provider.models.isEmpty()) scheme.error else scheme.onSurfaceVariant,
             )
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
             ) {
                 TextButton(onClick = onEdit, enabled = enabled) {
                     Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -765,6 +767,7 @@ private fun ApiPickerDialog(current: String, onPick: (String) -> Unit, onDismiss
  * 选择模型 with the cached list.
  */
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun ProviderModelPickerDialog(
     models: List<ProviderModel>,
     initial: Set<String>,
@@ -802,7 +805,7 @@ private fun ProviderModelPickerDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton(onClick = { picked = filtered.map { it.id }.toSet() }) {
                         ButtonText(packText("provider.selectAll", "全选"))
                     }

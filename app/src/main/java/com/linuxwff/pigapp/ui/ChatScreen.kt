@@ -29,6 +29,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -7212,6 +7214,7 @@ private val WEBDAV_INTERVALS = listOf(0, 24)
  * and shows what the background job and the buttons report.
  */
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun WebDavDialog(vm: AppViewModel, onDismiss: () -> Unit) {
     val initial = remember { vm.webDavConfig() }
     var url by remember { mutableStateOf(initial.url) }
@@ -7418,7 +7421,9 @@ private fun WebDavDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.onSurfaceVariant,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                // Three actions; English labels are long enough that a plain Row
+                // clipped the last one. FlowRow wraps instead of cutting it off.
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(
                         enabled = !ui.webdavBusy && config.ready,
                         onClick = { vm.testWebDav(config) },
@@ -7672,6 +7677,7 @@ private fun webDavSize(bytes: Long): String = when {
  * backup) instead of letting the first prompt fail in red.
  */
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun ProviderSetupBanner(vm: AppViewModel, onOpenSettings: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Surface(
@@ -7705,12 +7711,12 @@ private fun ProviderSetupBanner(vm: AppViewModel, onOpenSettings: () -> Unit) {
                     )
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = { vm.openProviderManager() }) {
-                    Text(packText("setup.addProvider", "添加供应商"))
+                    ButtonText(packText("setup.addProvider", "添加供应商"))
                 }
                 TextButton(onClick = onOpenSettings) {
-                    Text(packText("setup.openSettings", "备份 / 设置"))
+                    ButtonText(packText("setup.openSettings", "备份 / 设置"))
                 }
             }
         }
@@ -8470,6 +8476,7 @@ private fun formatTokens(tokens: Int): String = when {
  * followed by a reload, because pig only rebuilds its tool list on `/reload`.
  */
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun ExtensionManagerDialog(
     ui: AppUiState,
     vm: AppViewModel,
@@ -8563,7 +8570,7 @@ private fun ExtensionManagerDialog(
                                     color = scheme.error,
                                 )
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            FlowRow {
                                 TextButton(onClick = { vm.copyText(row.path) }) {
                                     ButtonText(
                                         packText("ext.copyPath", "复制路径"),
