@@ -215,8 +215,15 @@ func (s *session) registerPigkitPackages(agentDir, target string, pkgs []string)
 		return err
 	}
 	entries := stringList(settings["packages"])
+	// An entry the user disabled in the app is parked in the stash. Skipping it
+	// here is what makes "disable" survive a relay restart: without this the
+	// installer appended every embedded package again on the next start.
+	disabled := s.readStash()
 	changed := false
 	for _, pkg := range pkgs {
+		if indexOf(disabled, "pigkit/"+pkg) >= 0 {
+			continue
+		}
 		dir := filepath.Join(target, pkg)
 		provided, by := packageProvided(entries, dir, agentDir, pkg)
 		if provided {

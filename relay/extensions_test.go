@@ -165,3 +165,31 @@ func TestExtensionStatusDecodesRealOutput(t *testing.T) {
 		}
 	}
 }
+
+// The embedded installer runs on every relay start. A package the user
+// disabled is parked in the stash; re-adding it there made the toggle look
+// broken after a restart.
+func TestRegisterPigkitPackagesSkipsDisabledEntries(t *testing.T) {
+	home := t.TempDir()
+	s := testSession(t, home)
+	writeSettings(t, s.settingsPath, []string{"pigkit/model-speed"})
+	if err := s.writeStash([]string{"pigkit/codegraph"}); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(s.agentDir(), "pigkit")
+	if err := s.registerPigkitPackages(s.agentDir(), target, []string{
+		"codegraph", "model-speed", "questionnaire",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := readPackages(t, s.settingsPath)
+	if indexOf(got, "pigkit/codegraph") >= 0 {
+		t.Fatalf("disabled package resurrected: %v", got)
+	}
+	if indexOf(got, "pigkit/questionnaire") < 0 {
+		t.Fatalf("missing newly managed package: %v", got)
+	}
+	if len(got) != 2 {
+		t.Fatalf("packages = %v, want model-speed + questionnaire", got)
+	}
+}
