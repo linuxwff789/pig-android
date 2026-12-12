@@ -585,7 +585,7 @@ fun PackEditorDialog(
                         )
                     }
                     TextButton(onClick = { showSave = true }) {
-                        Text(packText("editor.save", "保存"), color = scheme.primary)
+                        ButtonText(packText("editor.save", "保存"), color = scheme.primary)
                     }
                 }
 
@@ -642,13 +642,13 @@ fun PackEditorDialog(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     TextButton(onClick = { expanded = schema.groups.map { it.id }.toSet() }) {
-                        Text(
+                        ButtonText(
                             packText("editor.expandAll", "展开全部"),
                             style = MaterialTheme.typography.labelSmall,
                         )
                     }
                     TextButton(onClick = { expanded = emptySet() }) {
-                        Text(
+                        ButtonText(
                             packText("editor.collapseAll", "收起全部"),
                             style = MaterialTheme.typography.labelSmall,
                         )
@@ -840,10 +840,10 @@ fun PackEditorDialog(
                             }
                         }
                     },
-                ) { Text(packText("editor.save", "保存")) }
+                ) { ButtonText(packText("editor.save", "保存")) }
             },
             dismissButton = {
-                TextButton(onClick = { showSave = false }) { Text(packText("editor.cancel", "取消")) }
+                TextButton(onClick = { showSave = false }) { ButtonText(packText("editor.cancel", "取消")) }
             },
         )
     }
@@ -885,10 +885,10 @@ fun PackEditorDialog(
                             if (id != null) adopt(id)
                         }
                     },
-                ) { Text(packText("editor.copy", "复制")) }
+                ) { ButtonText(packText("editor.copy", "复制")) }
             },
             dismissButton = {
-                TextButton(onClick = { showCopy = false }) { Text(packText("editor.cancel", "取消")) }
+                TextButton(onClick = { showCopy = false }) { ButtonText(packText("editor.cancel", "取消")) }
             },
         )
     }
@@ -1183,7 +1183,7 @@ private fun NumberField(
                 modifier = Modifier.weight(1f),
             )
             TextButton(onClick = { onSet(fallback) }) {
-                Text(packText("editor.set", "设置"))
+                ButtonText(packText("editor.set", "设置"))
             }
         }
         return
@@ -1201,7 +1201,7 @@ private fun NumberField(
         )
         Spacer(Modifier.width(6.dp))
         TextButton(onClick = { editing = true }) {
-            Text(
+            ButtonText(
                 if (isInt) numeric.toLong().toString() else String.format("%.2f", numeric),
                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
             )
@@ -1241,7 +1241,7 @@ private fun FontField(
             placeholder = { Text("sans / serif / mono / assets/fonts/x.ttf") },
         )
         Box {
-            TextButton(onClick = { open = true }) { Text(packText("editor.presets", "预设")) }
+            TextButton(onClick = { open = true }) { ButtonText(packText("editor.presets", "预设")) }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 (listOf("sans", "serif", "mono", "cursive") + fontOptions).forEach { option ->
                     DropdownMenuItem(
@@ -1406,10 +1406,10 @@ private fun RawJsonDialog(
                         error = parseFailed
                     }
                 },
-            ) { Text(packText("editor.apply", "应用")) }
+            ) { ButtonText(packText("editor.apply", "应用")) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(packText("editor.cancel", "取消")) }
+            TextButton(onClick = onDismiss) { ButtonText(packText("editor.cancel", "取消")) }
         },
     )
 }
@@ -1459,9 +1459,9 @@ private fun NumberDialog(
                     val value = parsed ?: return@TextButton
                     onApply(if (isInt) kotlin.math.round(value) else value)
                 },
-            ) { Text(packText("editor.confirm", "确定")) }
+            ) { ButtonText(packText("editor.confirm", "确定")) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(packText("editor.cancel", "取消")) } },
+        dismissButton = { TextButton(onClick = onDismiss) { ButtonText(packText("editor.cancel", "取消")) } },
     )
 }
 
@@ -1640,14 +1640,14 @@ private fun ColorPickerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { if (valid) onPick(hex) }) { Text(packText("editor.confirm", "确定")) }
+            TextButton(onClick = { if (valid) onPick(hex) }) { ButtonText(packText("editor.confirm", "确定")) }
         },
         dismissButton = {
             Row {
                 if (nullable) {
-                    TextButton(onClick = { onPick(null) }) { Text(packText("editor.auto", "自动")) }
+                    TextButton(onClick = { onPick(null) }) { ButtonText(packText("editor.auto", "自动")) }
                 }
-                TextButton(onClick = onDismiss) { Text(packText("editor.cancel", "取消")) }
+                TextButton(onClick = onDismiss) { ButtonText(packText("editor.cancel", "取消")) }
             }
         },
     )

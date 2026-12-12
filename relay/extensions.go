@@ -7,8 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -330,4 +332,82 @@ func resolveSourcePath(agentDir, source string) string {
 		return source
 	}
 	return filepath.Join(agentDir, source)
+}
+
+// failedExtensionSource extracts the package a failed start blamed. pig exits
+// with `Error: Failed to load extension "<path>": ...` when a package does not
+// build; the path is mapped back to its settings.json entry so it can be
+// disabled instead of leaving the app unable to connect at all.
+func (s *session) failedExtensionSource(stderr string) (string, bool) {
+	matches := reFailedExtension.FindAllStringSubmatch(stderr, -1)
+	if len(matches) == 0 {
+		return "", false
+	}
+	doc, packages, err := s.settingsPackages()
+	if err != nil {
+		return "", false
+	}
+	_ = doc
+	agentDir := s.agentDir()
+	pigkitRoot := filepath.Join(agentDir, "pigkit")
+	for _, match := range matches {
+		path := filepath.Clean(match[1])
+		for _, source := range packages {
+			if filepath.Clean(resolveSourcePath(agentDir, source)) == path {
+				return source, true
+			}
+		}
+		// An embedded package is listed as `pigkit/<name>` but blamed by path.
+		if rel, relErr := filepath.Rel(pigkitRoot, path); relErr == nil &&
+			rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			name := strings.Split(rel, string(filepath.Separator))[0]
+			source := "pigkit/" + name
+			if indexOf(packages, source) >= 0 {
+				return source, true
+			}
+		}
+	}
+	return "", false
+}
+
+var (
+	reFailedExtension = regexp.MustCompile(`Failed to load extension "([^"]+)"`)
+	// autoDisabled guards the self-heal path: a package that still fails after
+	// being parked must not restart pig forever.
+	autoDisableMu    sync.Mutex
+	autoDisableCount = map[string]int{}
+)
+
+// recoverFromBadExtension disables the package pig refused to load and starts
+// the agent again. Without this a single broken extension makes `pig --mode
+// rpc` exit before the app can connect, so the plugin screen that could
+// disable it is unreachable — a restart loop with no way out.
+func (s *session) recoverFromBadExtension(path string, load bool, stderr string) {
+	source, ok := s.failedExtensionSource(stderr)
+	if !ok {
+		return
+	}
+	autoDisableMu.Lock()
+	attempts := autoDisableCount[source]
+	if attempts >= 2 {
+		autoDisableMu.Unlock()
+		return
+	}
+	autoDisableCount[source] = attempts + 1
+	autoDisableMu.Unlock()
+
+	if err := s.setExtensionEnabled(source, false); err != nil {
+		logf("auto-disable %s failed: %v", source, err)
+		return
+	}
+	logf("auto-disabled %s: it failed to build", source)
+	_ = s.send(frame{
+		"type":         "relay_ext_changed",
+		"source":       source,
+		"enabled":      false,
+		"autoDisabled": true,
+	})
+	if _, err := s.ensureAgent(path, load); err != nil {
+		logf("restart after auto-disable failed: %v", err)
+	}
 }

@@ -720,6 +720,7 @@
     "defaultModelSet": "默认模型：{model}（新会话使用）",
     "deleted": "会话已删除",
     "emptyCommand": "命令不能为空",
+    "extAutoDisabled": "已自动禁用 {name}：编译失败",
     "extMissingCommand": "ext 动作缺少命令名",
     "extRemoved": "已卸载 {name}",
     "extToggled": "已更新 {name}",

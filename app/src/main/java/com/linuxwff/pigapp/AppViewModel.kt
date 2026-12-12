@@ -5723,22 +5723,25 @@ class AppViewModel @JvmOverloads constructor(
             "relay_ext_status" -> handleExtensionStatus(event)
             "relay_ext_changed" -> {
                 val removed = event.optBoolean("removed", false)
+                val autoDisabled = event.optBoolean("autoDisabled", false)
                 val source = event.optString("source")
                 AppLog.event(
                     "ext",
                     if (removed) "removed $source" else "toggled $source enabled=${event.optBoolean("enabled", true)}",
                 )
                 ui = ui.copy(
-                    toast = if (removed) {
-                        str("toast.extRemoved", "已卸载 {name}").replace("{name}", source)
-                    } else {
-                        str("toast.extToggled", "已更新 {name}").replace("{name}", source)
+                    toast = when {
+                        removed -> str("toast.extRemoved", "已卸载 {name}").replace("{name}", source)
+                        autoDisabled -> str("toast.extAutoDisabled", "已自动禁用 {name}：编译失败")
+                            .replace("{name}", source)
+                        else -> str("toast.extToggled", "已更新 {name}").replace("{name}", source)
                     },
                 )
                 refreshExtensions(force = true)
                 // pig only rebuilds its tool list on reload, so a toggle that is
-                // not followed by one looks like it did nothing.
-                sendPrompt("/reload-runtime")
+                // not followed by one looks like it did nothing. An auto-disabled
+                // package already restarted the agent on the relay side.
+                if (!autoDisabled) sendPrompt("/reload-runtime")
             }
             "relay_ext_error" -> {
                 val message = event.optString("message")

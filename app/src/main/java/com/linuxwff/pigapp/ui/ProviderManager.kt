@@ -218,12 +218,12 @@ fun ProviderManagerDialog(vm: AppViewModel, ui: AppUiState, onDismiss: () -> Uni
                     creating = false
                     vm.deleteProvider(provider.id)
                 }) {
-                    Text(packText("provider.deleteAction", "删除"), color = scheme.error)
+                    ButtonText(packText("provider.deleteAction", "删除"), color = scheme.error)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { deleting = null }) {
-                    Text(packText("dialog.cancel", "取消"))
+                    ButtonText(packText("dialog.cancel", "取消"))
                 }
             },
         )
@@ -406,12 +406,12 @@ private fun ProviderCard(
                 TextButton(onClick = onEdit, enabled = enabled) {
                     Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(packText("provider.edit", "编辑"))
+                    ButtonText(packText("provider.edit", "编辑"))
                 }
                 TextButton(onClick = onRefresh, enabled = enabled) {
                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(packText("provider.refresh", "刷新"))
+                    ButtonText(packText("provider.refresh", "刷新"))
                 }
                 TextButton(onClick = onDelete, enabled = enabled) {
                     Icon(
@@ -421,7 +421,7 @@ private fun ProviderCard(
                         tint = scheme.error,
                     )
                     Spacer(Modifier.width(4.dp))
-                    Text(packText("provider.delete", "删除"), color = scheme.error)
+                    ButtonText(packText("provider.delete", "删除"), color = scheme.error)
                 }
             }
         }
@@ -585,7 +585,7 @@ private fun ProviderEditor(
                     )
                 }
                 TextButton(onClick = { showApiPicker = true }) {
-                    Text(packText("provider.change", "更改"))
+                    ButtonText(packText("provider.change", "更改"))
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -672,12 +672,12 @@ private fun ProviderEditor(
                     onClick = { onDelete(initial!!) },
                     enabled = !ui.providerBusy,
                 ) {
-                    Text(packText("provider.delete", "删除"), color = scheme.error)
+                    ButtonText(packText("provider.delete", "删除"), color = scheme.error)
                 }
             }
             Spacer(Modifier.weight(1f))
             TextButton(onClick = onBack, enabled = !ui.providerBusy) {
-                Text(packText("dialog.cancel", "取消"))
+                ButtonText(packText("dialog.cancel", "取消"))
             }
             Button(
                 onClick = {
@@ -753,7 +753,7 @@ private fun ApiPickerDialog(current: String, onPick: (String) -> Unit, onDismiss
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text(packText("dialog.close", "关闭"))
+                ButtonText(packText("dialog.close", "关闭"))
             }
         },
     )
@@ -804,10 +804,10 @@ private fun ProviderModelPickerDialog(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton(onClick = { picked = filtered.map { it.id }.toSet() }) {
-                        Text(packText("provider.selectAll", "全选"))
+                        ButtonText(packText("provider.selectAll", "全选"))
                     }
                     TextButton(onClick = { picked = emptySet() }) {
-                        Text(packText("provider.selectNone", "清空"))
+                        ButtonText(packText("provider.selectNone", "清空"))
                     }
                 }
                 HorizontalDivider(color = scheme.outline.copy(alpha = 0.2f))
@@ -867,14 +867,14 @@ private fun ProviderModelPickerDialog(
                 onClick = { onConfirm(picked) },
                 enabled = picked.isNotEmpty(),
             ) {
-                Text(
+                ButtonText(
                     packText("provider.enable", "启用 {n} 个").replace("{n}", picked.size.toString()),
                 )
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(packText("dialog.cancel", "取消"))
+                ButtonText(packText("dialog.cancel", "取消"))
             }
         },
     )

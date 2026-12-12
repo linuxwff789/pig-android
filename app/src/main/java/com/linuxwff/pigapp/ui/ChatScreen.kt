@@ -1089,10 +1089,10 @@ private fun SetupDialog(ui: AppUiState, vm: AppViewModel) {
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = vm::copyExternalAppsAndOpen) {
-                            Text(packText("setup.enableAndOpen", "复制并打开 Termux"))
+                            ButtonText(packText("setup.enableAndOpen", "复制并打开 Termux"))
                         }
                         TextButton(onClick = vm::copyExternalAppsCommand) {
-                            Text(packText("setup.copyOnly", "只复制"))
+                            ButtonText(packText("setup.copyOnly", "只复制"))
                         }
                     }
                     Text(
@@ -1153,10 +1153,10 @@ private fun SetupDialog(ui: AppUiState, vm: AppViewModel) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (termuxInstalled && !ui.termuxBlocked) {
                         TextButton(onClick = vm::copyInstallCommandAndOpen) {
-                            Text(packText("setup.copyAndOpen", "复制命令并打开 Termux"))
+                            ButtonText(packText("setup.copyAndOpen", "复制命令并打开 Termux"))
                         }
                         TextButton(onClick = vm::openTermux) {
-                            Text(packText("setup.openTermux", "打开 Termux"))
+                            ButtonText(packText("setup.openTermux", "打开 Termux"))
                         }
                     }
                 }
@@ -1182,16 +1182,16 @@ private fun SetupDialog(ui: AppUiState, vm: AppViewModel) {
         confirmButton = {
             when {
                 !termuxInstalled -> TextButton(onClick = vm::openTermuxInstallPage) {
-                    Text(packText("setup.installTermux", "安装 Termux"))
+                    ButtonText(packText("setup.installTermux", "安装 Termux"))
                 }
                 !permitted -> TextButton(onClick = vm::openAppSettings) {
-                    Text(packText("setup.permissions", "权限设置"))
+                    ButtonText(packText("setup.permissions", "权限设置"))
                 }
                 ui.termuxBlocked -> TextButton(onClick = vm::copyExternalAppsAndOpen) {
-                    Text(packText("setup.enableAndOpen", "复制并打开 Termux"))
+                    ButtonText(packText("setup.enableAndOpen", "复制并打开 Termux"))
                 }
                 else -> TextButton(onClick = { vm.bootstrap() }) {
-                    Text(packText("setup.oneClick", "一键安装"))
+                    ButtonText(packText("setup.oneClick", "一键安装"))
                 }
             }
         },
@@ -1200,9 +1200,9 @@ private fun SetupDialog(ui: AppUiState, vm: AppViewModel) {
                 TextButton(onClick = {
                     vm.dismissSetup()
                     vm.reconnect()
-                }) { Text(packText("setup.retry", "重试")) }
+                }) { ButtonText(packText("setup.retry", "重试")) }
                 TextButton(onClick = vm::dismissSetup) {
-                    Text(packText("setup.later", "稍后"))
+                    ButtonText(packText("setup.later", "稍后"))
                 }
             }
         },
@@ -1286,12 +1286,12 @@ private fun StatsDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text(packText("stats.close", "关闭"))
+                ButtonText(packText("stats.close", "关闭"))
             }
         },
         dismissButton = {
             TextButton(onClick = onRefresh) {
-                Text(packText("stats.refresh", "刷新"))
+                ButtonText(packText("stats.refresh", "刷新"))
             }
         },
     )
@@ -1596,7 +1596,7 @@ private fun SettingsDialog(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    TextButton(onClick = vm::reconnect) { Text(packText("settings.reconnect", "重连 relay")) }
+                    TextButton(onClick = vm::reconnect) { ButtonText(packText("settings.reconnect", "重连 relay")) }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -1617,7 +1617,7 @@ private fun SettingsDialog(
                         enabled = !ui.busy && ui.status != "compacting",
                         onClick = vm::restartRelay,
                     ) {
-                        Text(packText("settings.restartRelayAction", "重启"))
+                        ButtonText(packText("settings.restartRelayAction", "重启"))
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1657,7 +1657,7 @@ private fun SettingsDialog(
                                 vm.updateRelay()
                             },
                         ) {
-                            Text(packText("settings.relayUpdate", "更新 relay"))
+                            ButtonText(packText("settings.relayUpdate", "更新 relay"))
                         }
                     }
                 }
@@ -1707,7 +1707,7 @@ private fun SettingsDialog(
                             vm.openProviderManager()
                         },
                     ) {
-                        Text(packText("settings.providerManagerAction", "管理"))
+                        ButtonText(packText("settings.providerManagerAction", "管理"))
                     }
                 }
 
@@ -1764,7 +1764,7 @@ private fun SettingsDialog(
                         )
                     }
                     TextButton(onClick = vm::openBatterySettings) {
-                        Text(if (batteryOk) packText("settings.batteryView", "查看") else packText("settings.batteryGo", "去设置"))
+                        ButtonText(if (batteryOk) packText("settings.batteryView", "查看") else packText("settings.batteryGo", "去设置"))
                     }
                 }
                 Text(
@@ -1885,7 +1885,7 @@ private fun SettingsDialog(
                         }
                     }
                     TextButton(onClick = vm::openNotificationSettings) {
-                        Text(
+                        ButtonText(
                             packText("settings.notifySettings", "打开系统通知设置…"),
                             style = MaterialTheme.typography.labelSmall,
                         )
@@ -1919,7 +1919,7 @@ private fun SettingsDialog(
                         )
                     }
                     TextButton(onClick = vm::restartAgentNow) {
-                        Text(packText("settings.restartAction", "重启"))
+                        ButtonText(packText("settings.restartAction", "重启"))
                     }
                 }
 
@@ -2080,7 +2080,7 @@ private fun SettingsDialog(
                         )
                     }
                     TextButton(onClick = onOpenExtensions) {
-                        Text(packText("settings.manage", "管理"))
+                        ButtonText(packText("settings.manage", "管理"))
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2099,7 +2099,7 @@ private fun SettingsDialog(
                         )
                     }
                     TextButton(onClick = onOpenStats) {
-                        Text(packText("settings.view", "查看"))
+                        ButtonText(packText("settings.view", "查看"))
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2118,7 +2118,7 @@ private fun SettingsDialog(
                         )
                     }
                     TextButton(onClick = onOpenArchive) {
-                        Text(packText("settings.manage", "管理"))
+                        ButtonText(packText("settings.manage", "管理"))
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2131,7 +2131,7 @@ private fun SettingsDialog(
                         )
                     }
                     TextButton(onClick = vm::clearLocal) {
-                        Text(packText("settings.clear", "清空"), color = scheme.error)
+                        ButtonText(packText("settings.clear", "清空"), color = scheme.error)
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2147,7 +2147,7 @@ private fun SettingsDialog(
                         )
                     }
                     TextButton(onClick = vm::compact) {
-                        Text(packText("settings.compactAction", "压缩"))
+                        ButtonText(packText("settings.compactAction", "压缩"))
                     }
                 }
 
@@ -2176,7 +2176,7 @@ private fun SettingsDialog(
                         enabled = ui.backupRemote && !ui.maintenanceBusy,
                         onClick = { exportDialog = true },
                     ) {
-                        Text(packText("settings.backupExportAction", "导出"))
+                        ButtonText(packText("settings.backupExportAction", "导出"))
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2198,7 +2198,7 @@ private fun SettingsDialog(
                         enabled = ui.backupRemote && !ui.maintenanceBusy,
                         onClick = { runCatching { backupPicker.launch(arrayOf("*/*")) } },
                     ) {
-                        Text(packText("settings.backupImportAction", "导入"))
+                        ButtonText(packText("settings.backupImportAction", "导入"))
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2221,7 +2221,7 @@ private fun SettingsDialog(
                             enabled = !ui.webdavBusy && !ui.maintenanceBusy,
                             onClick = { vm.syncNowWebDav() },
                         ) {
-                            Text(
+                            ButtonText(
                                 if (ui.webdavBusy) {
                                     packText("webdav.syncBusy", "同步中…")
                                 } else {
@@ -2231,7 +2231,7 @@ private fun SettingsDialog(
                         }
                     }
                     TextButton(onClick = onOpenWebDav) {
-                        Text(packText("settings.webdavAction", "配置"))
+                        ButtonText(packText("settings.webdavAction", "配置"))
                     }
                 }
                 // Result of "sync now" must be readable right here: the
@@ -2270,7 +2270,7 @@ private fun SettingsDialog(
                         enabled = !ui.maintenanceBusy,
                         onClick = { uninstallDialog = true },
                     ) {
-                        Text(
+                        ButtonText(
                             packText("settings.uninstallAction", "卸载"),
                             color = scheme.error,
                         )
@@ -2506,7 +2506,7 @@ private fun SettingsDialog(
                             }
                         },
                     ) {
-                        Text(
+                        ButtonText(
                             if (updateChecking) {
                                 packText("settings.updateCheckingShort", "检查中…")
                             } else {
@@ -2535,7 +2535,7 @@ private fun SettingsDialog(
                             updateStatus = msgCopied
                         },
                     ) {
-                        Text(
+                        ButtonText(
                             packText("settings.copyInstall", "复制 Termux 更新命令"),
                             style = MaterialTheme.typography.labelSmall,
                         )
@@ -2550,7 +2550,7 @@ private fun SettingsDialog(
                             }
                         },
                     ) {
-                        Text(
+                        ButtonText(
                             packText("settings.github", "GitHub 发布页"),
                             style = MaterialTheme.typography.labelSmall,
                         )
@@ -2614,7 +2614,7 @@ private fun SettingsDialog(
                             )
                         }
                         TextButton(onClick = { showLogs = true }) {
-                            Text(packText("settings.logsView", "查看"))
+                            ButtonText(packText("settings.logsView", "查看"))
                         }
                         TextButton(
                             enabled = !exportingLog,
@@ -2647,7 +2647,7 @@ private fun SettingsDialog(
                                 }
                             },
                         ) {
-                            Text(
+                            ButtonText(
                                 if (exportingLog) {
                                     msgLogExporting
                                 } else {
@@ -2671,7 +2671,7 @@ private fun SettingsDialog(
                         horizontalArrangement = Arrangement.End,
                     ) {
                         TextButton(onClick = onDismiss) {
-                            Text(packText("settings.done", "完成"))
+                            ButtonText(packText("settings.done", "完成"))
                         }
                     }
                 }
@@ -2786,12 +2786,12 @@ private fun BackupExportDialog(
         },
         confirmButton = {
             TextButton(onClick = { onStart(sessions, uiPack) }) {
-                Text(packText("backup.exportAction", "导出"))
+                ButtonText(packText("backup.exportAction", "导出"))
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(packText("dialog.cancel", "取消"))
+                ButtonText(packText("dialog.cancel", "取消"))
             }
         },
     )
@@ -2834,12 +2834,12 @@ private fun BackupImportDialog(
         },
         confirmButton = {
             TextButton(onClick = onConfirm) {
-                Text(packText("backup.importAction", "恢复"), color = scheme.error)
+                ButtonText(packText("backup.importAction", "恢复"), color = scheme.error)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(packText("dialog.cancel", "取消"))
+                ButtonText(packText("dialog.cancel", "取消"))
             }
         },
     )
@@ -2886,12 +2886,12 @@ private fun UninstallDialog(
         },
         confirmButton = {
             TextButton(onClick = { onConfirm(purge) }) {
-                Text(packText("backup.uninstallAction", "卸载"), color = scheme.error)
+                ButtonText(packText("backup.uninstallAction", "卸载"), color = scheme.error)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(packText("dialog.cancel", "取消"))
+                ButtonText(packText("dialog.cancel", "取消"))
             }
         },
     )
@@ -2958,7 +2958,7 @@ private fun LogDialog(onDismiss: () -> Unit) {
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text(packText("settings.close", "关闭"))
+                ButtonText(packText("settings.close", "关闭"))
             }
         },
         dismissButton = {
@@ -2969,7 +2969,7 @@ private fun LogDialog(onDismiss: () -> Unit) {
                     clipboard.setPrimaryClip(ClipData.newPlainText("Pig log", AppLog.snapshot()))
                 },
             ) {
-                Text(packText("settings.logsCopy", "复制全部"))
+                ButtonText(packText("settings.logsCopy", "复制全部"))
             }
         },
     )
@@ -3013,11 +3013,11 @@ private fun UpdateDialog(
         },
         confirmButton = {
             TextButton(onClick = { onOpen(); onDismiss() }) {
-                Text(packText("settings.updateOpen", "打开下载页"))
+                ButtonText(packText("settings.updateOpen", "打开下载页"))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(packText("settings.updateLater", "稍后")) }
+            TextButton(onClick = onDismiss) { ButtonText(packText("settings.updateLater", "稍后")) }
         },
     )
 }
@@ -3076,11 +3076,11 @@ private fun CompactionThresholdDialog(
                 enabled = percent in 1..99,
                 onClick = { percent?.let(onSave) },
             ) {
-                Text(packText("dialog.save", "保存"))
+                ButtonText(packText("dialog.save", "保存"))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(packText("dialog.cancel", "取消")) }
+            TextButton(onClick = onDismiss) { ButtonText(packText("dialog.cancel", "取消")) }
         },
     )
 }
@@ -3866,7 +3866,7 @@ private fun PackManagerDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text(packText("pack.done", "完成"))
+                ButtonText(packText("pack.done", "完成"))
             }
         },
     )
@@ -3927,7 +3927,7 @@ private fun PackManagerDialog(
             },
             confirmButton = {
                 TextButton(onClick = { actionTarget = null }) {
-                    Text(packText("dialog.cancel", "取消"))
+                    ButtonText(packText("dialog.cancel", "取消"))
                 }
             },
         )
@@ -3981,11 +3981,11 @@ private fun PackManagerDialog(
                             }
                         }
                     },
-                ) { Text(packText("pack.copy", "复制")) }
+                ) { ButtonText(packText("pack.copy", "复制")) }
             },
             dismissButton = {
                 TextButton(onClick = { copyTarget = null }) {
-                    Text(packText("dialog.cancel", "取消"))
+                    ButtonText(packText("dialog.cancel", "取消"))
                 }
             },
         )
@@ -4011,11 +4011,11 @@ private fun PackManagerDialog(
                         vm.renamePack(target.id, name)
                         renameTarget = null
                     },
-                ) { Text(packText("pack.rename", "重命名")) }
+                ) { ButtonText(packText("pack.rename", "重命名")) }
             },
             dismissButton = {
                 TextButton(onClick = { renameTarget = null }) {
-                    Text(packText("dialog.cancel", "取消"))
+                    ButtonText(packText("dialog.cancel", "取消"))
                 }
             },
         )
@@ -4050,12 +4050,12 @@ private fun PackManagerDialog(
                         deleteTarget = null
                     },
                 ) {
-                    Text(packText("pack.delete", "删除"), color = scheme.error)
+                    ButtonText(packText("pack.delete", "删除"), color = scheme.error)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { deleteTarget = null }) {
-                    Text(packText("dialog.cancel", "取消"))
+                    ButtonText(packText("dialog.cancel", "取消"))
                 }
             },
         )
@@ -7072,7 +7072,7 @@ private fun QueueDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text(packText("dialog.ok", "确定"))
+                ButtonText(packText("dialog.ok", "确定"))
             }
         },
         dismissButton = {
@@ -7083,7 +7083,7 @@ private fun QueueDialog(
                         onDismiss()
                     },
                 ) {
-                    Text(packText("queue.clearAll", "全部清空"), color = scheme.error)
+                    ButtonText(packText("queue.clearAll", "全部清空"), color = scheme.error)
                 }
             }
         },
@@ -7126,7 +7126,7 @@ private fun ArchivedSessionsDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(onClick = { vm.loadArchivedSessions() }) {
-                        Text(packText("archive.refresh", "刷新"))
+                        ButtonText(packText("archive.refresh", "刷新"))
                     }
                 }
                 ui.archivedSessions.forEach { session ->
@@ -7154,17 +7154,17 @@ private fun ArchivedSessionsDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                             )
                         }
                         TextButton(onClick = { vm.restoreArchived(session) }) {
-                            Text(packText("archive.restore", "恢复"))
+                            ButtonText(packText("archive.restore", "恢复"))
                         }
                         TextButton(onClick = { pendingPurge = session }) {
-                            Text(packText("archive.purge", "永久删除"), color = scheme.error)
+                            ButtonText(packText("archive.purge", "永久删除"), color = scheme.error)
                         }
                     }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text(packText("dialog.done", "完成")) }
+            TextButton(onClick = onDismiss) { ButtonText(packText("dialog.done", "完成")) }
         },
     )
 
@@ -7192,11 +7192,11 @@ private fun ArchivedSessionsDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                         vm.purgeArchived(session)
                         pendingPurge = null
                     },
-                ) { Text(packText("archive.purgeConfirm", "永久删除"), color = scheme.error) }
+                ) { ButtonText(packText("archive.purgeConfirm", "永久删除"), color = scheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { pendingPurge = null }) {
-                    Text(packText("dialog.cancel", "取消"))
+                    ButtonText(packText("dialog.cancel", "取消"))
                 }
             },
         )
@@ -7341,7 +7341,7 @@ private fun WebDavDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                         var timeMenu by remember { mutableStateOf(false) }
                         Box {
                             TextButton(onClick = { timeMenu = true }) {
-                                Text("%02d:00".format(dailyMinutes / 60))
+                                ButtonText("%02d:00".format(dailyMinutes / 60))
                             }
                             DropdownMenu(
                                 expanded = timeMenu,
@@ -7422,21 +7422,21 @@ private fun WebDavDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                     TextButton(
                         enabled = !ui.webdavBusy && config.ready,
                         onClick = { vm.testWebDav(config) },
-                    ) { Text(packText("webdav.test", "测试连接")) }
+                    ) { ButtonText(packText("webdav.test", "测试连接")) }
                     TextButton(
                         enabled = !ui.webdavBusy && !ui.maintenanceBusy && config.ready,
                         onClick = {
                             vm.saveWebDav(config)
                             vm.backupNowWebDav(config)
                         },
-                    ) { Text(packText("webdav.backupNow", "立即备份")) }
+                    ) { ButtonText(packText("webdav.backupNow", "立即备份")) }
                     TextButton(
                         enabled = !ui.webdavBusy && config.ready,
                         onClick = {
                             vm.saveWebDav(config)
                             showArchives = true
                         },
-                    ) { Text(packText("webdav.archiveManage", "存档管理")) }
+                    ) { ButtonText(packText("webdav.archiveManage", "存档管理")) }
                 }
                 if (ui.webdavBackups.isNotEmpty()) {
                     Text(
@@ -7461,10 +7461,10 @@ private fun WebDavDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                     vm.saveWebDav(config)
                     onDismiss()
                 },
-            ) { Text(packText("webdav.save", "保存")) }
+            ) { ButtonText(packText("webdav.save", "保存")) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(packText("dialog.cancel", "取消")) }
+            TextButton(onClick = onDismiss) { ButtonText(packText("dialog.cancel", "取消")) }
         },
     )
 
@@ -7515,11 +7515,11 @@ private fun WebDavArchiveDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                     TextButton(
                         enabled = !busy,
                         onClick = { vm.loadWebDavBackups(config) },
-                    ) { Text(packText("webdav.refresh", "刷新")) }
+                    ) { ButtonText(packText("webdav.refresh", "刷新")) }
                     TextButton(
                         enabled = !busy,
                         onClick = { vm.backupNowWebDav(config, notify = true) },
-                    ) { Text(packText("webdav.backupNow", "立即备份")) }
+                    ) { ButtonText(packText("webdav.backupNow", "立即备份")) }
                 }
                 if (ui.webdavMessage.isNotBlank()) {
                     Text(
@@ -7560,12 +7560,12 @@ private fun WebDavArchiveDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                         TextButton(
                             enabled = !busy,
                             onClick = { pendingRestore = backup.name },
-                        ) { Text(packText("webdav.restore", "恢复")) }
+                        ) { ButtonText(packText("webdav.restore", "恢复")) }
                         TextButton(
                             enabled = !busy,
                             onClick = { pendingDelete = backup.name },
                         ) {
-                            Text(
+                            ButtonText(
                                 packText("webdav.delete", "删除"),
                                 color = scheme.error,
                             )
@@ -7575,7 +7575,7 @@ private fun WebDavArchiveDialog(vm: AppViewModel, onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text(packText("dialog.done", "完成")) }
+            TextButton(onClick = onDismiss) { ButtonText(packText("dialog.done", "完成")) }
         },
     )
 
@@ -7601,11 +7601,11 @@ private fun WebDavArchiveDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                         pendingRestore = null
                         onDismiss()
                     },
-                ) { Text(packText("webdav.restoreConfirm", "恢复")) }
+                ) { ButtonText(packText("webdav.restoreConfirm", "恢复")) }
             },
             dismissButton = {
                 TextButton(onClick = { pendingRestore = null }) {
-                    Text(packText("dialog.cancel", "取消"))
+                    ButtonText(packText("dialog.cancel", "取消"))
                 }
             },
         )
@@ -7631,12 +7631,12 @@ private fun WebDavArchiveDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                         pendingDelete = null
                     },
                 ) {
-                    Text(packText("webdav.deleteConfirm", "删除"), color = scheme.error)
+                    ButtonText(packText("webdav.deleteConfirm", "删除"), color = scheme.error)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDelete = null }) {
-                    Text(packText("dialog.cancel", "取消"))
+                    ButtonText(packText("dialog.cancel", "取消"))
                 }
             },
         )
@@ -8263,27 +8263,27 @@ private fun PendingDialog(request: UiRequest, vm: AppViewModel) {
                 ) {
                     when (request.method) {
                         "select" -> TextButton(onClick = { vm.answer(cancelled = true) }) {
-                            Text(packText("dialog.cancel", "取消"))
+                            ButtonText(packText("dialog.cancel", "取消"))
                         }
                         "confirm" -> {
                             TextButton(onClick = { vm.answer(confirmed = false) }) {
-                                Text(
+                                ButtonText(
                                     packText("dialog.deny", "拒绝"),
                                     color = scheme.error,
                                 )
                             }
                             Spacer(Modifier.width(4.dp))
                             TextButton(onClick = { vm.answer(confirmed = true) }) {
-                                Text(packText("dialog.allow", "允许"))
+                                ButtonText(packText("dialog.allow", "允许"))
                             }
                         }
                         else -> {
                             TextButton(onClick = { vm.answer(cancelled = true) }) {
-                                Text(packText("dialog.cancel", "取消"))
+                                ButtonText(packText("dialog.cancel", "取消"))
                             }
                             Spacer(Modifier.width(4.dp))
                             TextButton(onClick = { vm.answer(value = value) }) {
-                                Text(packText("dialog.ok", "确定"))
+                                ButtonText(packText("dialog.ok", "确定"))
                             }
                         }
                     }
@@ -8488,11 +8488,11 @@ private fun ExtensionManagerDialog(
         containerColor = scheme.surface,
         title = { Text(packText("ext.title", "插件")) },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text(packText("dialog.close", "关闭")) }
+            TextButton(onClick = onDismiss) { ButtonText(packText("dialog.close", "关闭")) }
         },
         dismissButton = {
             TextButton(onClick = vm::reloadExtensions) {
-                Text(packText("ext.reload", "重新加载"))
+                ButtonText(packText("ext.reload", "重新加载"))
             }
         },
         text = {
@@ -8565,7 +8565,7 @@ private fun ExtensionManagerDialog(
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 TextButton(onClick = { vm.copyText(row.path) }) {
-                                    Text(
+                                    ButtonText(
                                         packText("ext.copyPath", "复制路径"),
                                         style = MaterialTheme.typography.labelSmall,
                                     )
@@ -8575,7 +8575,7 @@ private fun ExtensionManagerDialog(
                                         deleteFiles = false
                                         confirmRemove = row
                                     }) {
-                                        Text(
+                                        ButtonText(
                                             packText("ext.uninstall", "卸载"),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = scheme.error,
@@ -8602,11 +8602,11 @@ private fun ExtensionManagerDialog(
                 TextButton(onClick = {
                     vm.uninstallExtension(row, deleteFiles)
                     confirmRemove = null
-                }) { Text(packText("ext.confirmUninstall", "卸载")) }
+                }) { ButtonText(packText("ext.confirmUninstall", "卸载")) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmRemove = null }) {
-                    Text(packText("dialog.cancel", "取消"))
+                    ButtonText(packText("dialog.cancel", "取消"))
                 }
             },
             text = {

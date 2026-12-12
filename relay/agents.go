@@ -645,6 +645,11 @@ func (s *session) startAgent(path string, load bool) (*agentProc, error) {
 			logf("pig stopped: code=%d path=%q", code, s.agentPath(a))
 		} else {
 			logf("pig exited: code=%d err=%v path=%q", code, err, s.agentPath(a))
+			// A package that fails to build makes pig exit before it can talk
+			// to the app. Disable it and try again, off this goroutine.
+			if code != 0 {
+				go s.recoverFromBadExtension(path, load, strings.Join(a.stderrTail(), "\n"))
+			}
 		}
 	}()
 

@@ -219,7 +219,7 @@ fun ModelPickerDialog(vm: AppViewModel) {
                                         vm.closeModelPicker()
                                         vm.openProviderManager()
                                     }) {
-                                        Text(packText("setup.addProvider", "添加供应商"))
+                                        ButtonText(packText("setup.addProvider", "添加供应商"))
                                     }
                                 }
                             }
@@ -245,12 +245,12 @@ fun ModelPickerDialog(vm: AppViewModel) {
         },
         confirmButton = {
             TextButton(onClick = vm::closeModelPicker) {
-                Text(packText("a11y.close", "关闭"))
+                ButtonText(packText("a11y.close", "关闭"))
             }
         },
         dismissButton = {
             TextButton(onClick = vm::requestModels) {
-                Text(packText("a11y.refresh", "刷新"))
+                ButtonText(packText("a11y.refresh", "刷新"))
             }
         },
     )
@@ -487,16 +487,16 @@ private fun ContextWindowDialog(
         },
         confirmButton = {
             TextButton(enabled = parsed > 0, onClick = { onSave(parsed) }) {
-                Text(packText("dialog.save", "保存"))
+                ButtonText(packText("dialog.save", "保存"))
             }
         },
         dismissButton = {
             Row {
                 TextButton(onClick = onReset) {
-                    Text(packText("model.contextReset", "恢复自动"))
+                    ButtonText(packText("model.contextReset", "恢复自动"))
                 }
                 TextButton(onClick = onDismiss) {
-                    Text(packText("dialog.cancel", "取消"))
+                    ButtonText(packText("dialog.cancel", "取消"))
                 }
             }
         },

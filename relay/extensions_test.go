@@ -193,3 +193,35 @@ func TestRegisterPigkitPackagesSkipsDisabledEntries(t *testing.T) {
 		t.Fatalf("packages = %v, want model-speed + questionnaire", got)
 	}
 }
+
+func TestFailedExtensionSourceMapsEmbeddedPackage(t *testing.T) {
+	home := t.TempDir()
+	s := testSession(t, home)
+	writeSettings(t, s.settingsPath, []string{"pigkit/codegraph", "pigkit/model-speed"})
+	path := filepath.Join(s.agentDir(), "pigkit", "codegraph")
+	stderr := "Error: Failed to load extension \"" + path + "\": go build failed\nHint: Start without extensions"
+	source, ok := s.failedExtensionSource(stderr)
+	if !ok || source != "pigkit/codegraph" {
+		t.Fatalf("source = %q, ok = %v; want pigkit/codegraph", source, ok)
+	}
+}
+
+func TestFailedExtensionSourceMapsAbsolutePackage(t *testing.T) {
+	home := t.TempDir()
+	s := testSession(t, home)
+	dir := filepath.Join(home, "checkout", "rtk")
+	writeSettings(t, s.settingsPath, []string{dir})
+	source, ok := s.failedExtensionSource("Failed to load extension \"" + dir + "\": nope")
+	if !ok || source != dir {
+		t.Fatalf("source = %q, ok = %v; want %q", source, ok, dir)
+	}
+}
+
+func TestFailedExtensionSourceIgnoresUnrelatedStderr(t *testing.T) {
+	home := t.TempDir()
+	s := testSession(t, home)
+	writeSettings(t, s.settingsPath, []string{"pigkit/codegraph"})
+	if source, ok := s.failedExtensionSource("pig crashed: signal killed"); ok {
+		t.Fatalf("unexpected source %q", source)
+	}
+}

@@ -3,5 +3,6 @@
   "settings.size.standard": "标准",
   "settings.size.large": "大",
   "settings.size.full": "全屏",
-  "nav.providers": "模型供应商"
+  "nav.providers": "模型供应商",
+  "toast.extAutoDisabled": "已自动禁用 {name}：编译失败"
 }

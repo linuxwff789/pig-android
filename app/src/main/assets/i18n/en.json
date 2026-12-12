@@ -720,6 +720,7 @@
     "defaultModelSet": "Default model: {model} (used for new sessions)",
     "deleted": "Session deleted",
     "emptyCommand": "Command cannot be empty",
+    "extAutoDisabled": "Automatically disabled {name}: build failed",
     "extMissingCommand": "ext action missing command name",
     "extRemoved": "Uninstalled {name}",
     "extToggled": "Updated {name}",
