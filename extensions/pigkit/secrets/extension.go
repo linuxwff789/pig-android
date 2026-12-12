@@ -1,16 +1,16 @@
 // Package secrets keeps credentials out of the model's context.
 //
-// The relay replaces a literal secret with a stable placeholder
-// ($$NAME_HASH$$) in everything the app sends to pig, so the model never sees
-// the real value. This extension puts the real value back into tool arguments
-// right before the tool runs: `tool_call` handlers may edit the members of
-// event["input"], and the tool executes with that object.
+// The `context` event runs before every provider request and lets a handler
+// edit the message objects in place. This extension walks them, replaces every
+// credential with a stable placeholder ($$NAME_HASH$$) and remembers the
+// mapping in memory. `tool_call` puts the real value back into the arguments
+// (edits to event["input"] reach the tool), and `tool_result` masks a value a
+// tool echoed back.
 //
-// Only literal rules are reversible here: the placeholder is a one-way hash of
-// the secret, and this process recomputes it from ~/.pig/secrets.yml and the
-// environment, which it can read. Regex rules (and the built-in token shapes)
-// stay display-only masking: the relay cannot hand a discovered value to this
-// process without writing it somewhere the model could read.
+// The model therefore never sees a secret, while shell commands, file writes and
+// HTTP calls still receive the real one. The mapping is process-local and never
+// written to disk: after a pig restart the old placeholders stay as they are,
+// and asking a tool to use one fails until the user pastes the value again.
 package secrets
 
 import (
@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -38,61 +39,224 @@ const (
 
 var credentialEnvRe = regexp.MustCompile(`(?i)(?:KEY|SECRET|TOKEN|PASSWORD|PASS|AUTH|CREDENTIAL|PRIVATE|OAUTH)(?:_|$)`)
 
-var placeholderRe = regexp.MustCompile(`\$\$[A-Z0-9_]+\$\$`)
+// Built-in token shapes, matching the relay's display masking.
+var builtinSecretRe = regexp.MustCompile(
+	`(?i)(?:gh[opusr]_[a-z0-9_*]{36,}|github_pat_[a-z0-9_*]{36,}|glpat-[a-z0-9_*-]{20,}|sk-proj-[a-z0-9_*-]{36,}|sk-ant-[a-z0-9_*-]{36,}|sk-[a-z0-9_*-]{48,})`,
+)
 
-type literal struct {
+type rule struct {
 	text     string
+	re       *regexp.Regexp
 	friendly string
 }
 
-var state struct {
+type engine struct {
 	mu      sync.Mutex
 	cwd     string
 	checked time.Time
 	key     []byte
-	byName  map[string]string
+	rules   []rule
+	// byName maps a placeholder back to the secret it replaced.
+	byName map[string]string
+	// order holds the placeholders longest first; a short one must not rewrite
+	// part of a longer one.
+	order []string
 }
 
-// Extension registers the tool_call hook.
+var eng engine
+
+// Extension registers the context, tool_call and tool_result hooks.
 func Extension() *sdk.Extension {
 	ext := sdk.New("secrets")
+	ext.OnEvent(sdk.EventContext, func(ctx sdk.Context, data map[string]any) (any, error) {
+		if messages, ok := data["messages"].([]any); ok {
+			eng.maskValue(messages, ctx.Cwd())
+		}
+		return nil, nil
+	})
 	ext.OnEvent(sdk.EventToolCall, func(ctx sdk.Context, data map[string]any) (any, error) {
-		input, ok := data["input"].(map[string]any)
-		if !ok {
+		if input, ok := data["input"].(map[string]any); ok {
+			eng.unmaskValue(input, ctx.Cwd())
+		}
+		return nil, nil
+	})
+	ext.OnEvent(sdk.EventToolResult, func(ctx sdk.Context, data map[string]any) (any, error) {
+		// A tool may echo the value (curl -v, env, cat .env); the model must not
+		// see it in the result either. A string result has to be returned: the
+		// value itself cannot be edited in place.
+		if text, ok := data["content"].(string); ok {
+			if masked, changed := eng.maskText(text, ctx.Cwd()); changed {
+				return map[string]any{"content": masked}, nil
+			}
 			return nil, nil
 		}
-		deobfuscateValue(input, values(ctx.Cwd()))
+		eng.maskValue(data["content"], ctx.Cwd())
 		return nil, nil
 	})
 	return ext
 }
 
-// values maps placeholder -> secret, reloading at most once a second.
-func values(cwd string) map[string]string {
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	if state.byName != nil && state.cwd == cwd && time.Since(state.checked) < cacheTTL {
-		return state.byName
+// refresh reloads the rules and the placeholder key at most once a second.
+func (e *engine) refresh(cwd string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.rules != nil && e.cwd == cwd && time.Since(e.checked) < cacheTTL {
+		return
 	}
-	state.cwd = cwd
-	state.checked = time.Now()
-	state.key = loadKey()
-	state.byName = map[string]string{}
-	for _, entry := range literals(cwd) {
-		state.byName[placeholder(entry.text, entry.friendly)] = entry.text
-	}
-	return state.byName
+	e.cwd = cwd
+	e.checked = time.Now()
+	e.key = loadKey()
+	e.rules = loadRules(cwd)
+	e.byName = map[string]string{}
+	e.order = nil
 }
 
-func literals(cwd string) []literal {
-	var out []literal
-	seen := map[string]bool{}
-	add := func(text, friendly string) {
-		if len(text) < minSecretLen || seen[text] {
-			return
+// maskText masks one string and reports whether it changed.
+func (e *engine) maskText(text, cwd string) (string, bool) {
+	e.refresh(cwd)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.maskString(text)
+}
+
+func (e *engine) maskValue(value any, cwd string) {
+	if value == nil {
+		return
+	}
+	e.refresh(cwd)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.maskLocked(value)
+}
+
+func (e *engine) unmaskValue(value any, cwd string) {
+	if value == nil {
+		return
+	}
+	e.refresh(cwd)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.unmaskLocked(value)
+}
+
+func (e *engine) maskLocked(value any) {
+	switch v := value.(type) {
+	case string:
+		e.maskString(v)
+	case map[string]any:
+		for key, item := range v {
+			if text, ok := item.(string); ok {
+				if masked, changed := e.maskString(text); changed {
+					v[key] = masked
+				}
+				continue
+			}
+			e.maskLocked(item)
 		}
-		seen[text] = true
-		out = append(out, literal{text: text, friendly: friendly})
+	case []any:
+		for index := range v {
+			if text, ok := v[index].(string); ok {
+				if masked, changed := e.maskString(text); changed {
+					v[index] = masked
+				}
+				continue
+			}
+			e.maskLocked(v[index])
+		}
+	}
+}
+
+// maskString replaces secrets and records their placeholders. It returns the
+// original string when nothing matched.
+func (e *engine) maskString(text string) (string, bool) {
+	if len(text) < minSecretLen {
+		return text, false
+	}
+	changed := false
+	for _, rule := range e.rules {
+		if rule.text != "" {
+			if !strings.Contains(text, rule.text) {
+				continue
+			}
+			text = strings.ReplaceAll(text, rule.text, e.remember(rule.text, rule.friendly))
+			changed = true
+			continue
+		}
+		if rule.re == nil || !rule.re.MatchString(text) {
+			continue
+		}
+		text = rule.re.ReplaceAllStringFunc(text, func(match string) string {
+			if len(match) < minSecretLen {
+				return match
+			}
+			changed = true
+			return e.remember(match, rule.friendly)
+		})
+	}
+	return text, changed
+}
+
+// remember returns the stable placeholder for a secret and keeps the reverse
+// mapping for tool_call.
+func (e *engine) remember(secret, friendly string) string {
+	name := placeholder(e.key, secret, friendly)
+	if _, exists := e.byName[name]; !exists {
+		e.byName[name] = secret
+		e.order = append(e.order, name)
+		sort.SliceStable(e.order, func(i, j int) bool { return len(e.order[i]) > len(e.order[j]) })
+	}
+	return name
+}
+
+func (e *engine) unmaskLocked(value any) {
+	if len(e.byName) == 0 {
+		return
+	}
+	switch v := value.(type) {
+	case string:
+		_ = e.unmaskString(v) // maps are edited by the caller; strings are not
+	case map[string]any:
+		for key, item := range v {
+			if text, ok := item.(string); ok {
+				v[key] = e.unmaskString(text)
+				continue
+			}
+			e.unmaskLocked(item)
+		}
+	case []any:
+		for index := range v {
+			if text, ok := v[index].(string); ok {
+				v[index] = e.unmaskString(text)
+				continue
+			}
+			e.unmaskLocked(v[index])
+		}
+	}
+}
+
+func (e *engine) unmaskString(text string) string {
+	if !strings.Contains(text, "$$") {
+		return text
+	}
+	for _, name := range e.order {
+		if strings.Contains(text, name) {
+			text = strings.ReplaceAll(text, name, e.byName[name])
+		}
+	}
+	return text
+}
+
+func loadRules(cwd string) []rule {
+	var out []rule
+	seen := map[string]bool{}
+	add := func(r rule) {
+		if r.text != "" {
+			if len(r.text) < minSecretLen || seen[r.text] {
+				return
+			}
+			seen[r.text] = true
+		}
+		out = append(out, r)
 	}
 	home, err := os.UserHomeDir()
 	if err == nil {
@@ -102,66 +266,91 @@ func literals(cwd string) []literal {
 			filepath.Join(cwd, ".pig", "secrets.json"),
 			filepath.Join(home, ".pig", "secrets.json"),
 		} {
-			for _, entry := range loadRules(path) {
-				add(entry.text, entry.friendly)
+			for _, entry := range loadFile(path) {
+				add(entry)
 			}
 		}
 	}
 	for _, pair := range os.Environ() {
 		name, value, ok := strings.Cut(pair, "=")
-		if !ok || !credentialEnvRe.MatchString(name) {
+		if !ok || len(value) < minSecretLen || !credentialEnvRe.MatchString(name) {
 			continue
 		}
-		add(value, name)
+		add(rule{text: value, friendly: name})
 	}
+	add(rule{re: builtinSecretRe, friendly: "Credential"})
+	// Longest literal first so a short secret cannot split a longer one.
+	sort.SliceStable(out, func(i, j int) bool {
+		return len(out[i].text) > len(out[j].text)
+	})
 	return out
 }
 
-func loadRules(path string) []literal {
+func loadFile(path string) []rule {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
 	if strings.HasSuffix(path, ".json") {
-		return parseJSON(string(raw))
+		return parseJSON(raw)
 	}
 	return parseYAML(string(raw))
 }
 
-func parseJSON(text string) []literal {
+func parseJSON(raw []byte) []rule {
 	var entries []struct {
 		Type         string `json:"type"`
 		Content      string `json:"content"`
 		Mode         string `json:"mode"`
+		Flags        string `json:"flags"`
 		FriendlyName string `json:"friendlyName"`
 	}
-	if json.Unmarshal([]byte(text), &entries) != nil {
+	if json.Unmarshal(raw, &entries) != nil {
 		return nil
 	}
-	var out []literal
+	var out []rule
 	for _, entry := range entries {
-		if entry.Mode == "replace" || entry.Content == "" {
+		if entry.Content == "" || entry.Mode == "replace" {
 			continue
 		}
+		rule := rule{friendly: entry.FriendlyName}
 		if entry.Type == "regex" {
-			continue // not reversible here
+			pattern, flags := splitRegex(entry.Content)
+			re, err := compileRegex(pattern, flags)
+			if err != nil {
+				continue
+			}
+			rule.re = re
+		} else {
+			rule.text = entry.Content
 		}
-		out = append(out, literal{text: entry.Content, friendly: entry.FriendlyName})
+		out = append(out, rule)
 	}
 	return out
 }
 
-// parseYAML reads the small oh-my-pi `secrets.yml` subset: a list of
-// `- key: value` items. Regex and replace entries are skipped.
-func parseYAML(text string) []literal {
-	var out []literal
+// parseYAML reads the oh-my-pi `secrets.yml` subset.
+func parseYAML(text string) []rule {
+	var out []rule
 	var current map[string]string
 	flush := func() {
 		if current == nil {
 			return
 		}
-		if current["type"] != "regex" && current["mode"] != "replace" && current["content"] != "" {
-			out = append(out, literal{text: current["content"], friendly: current["friendlyName"]})
+		if current["mode"] != "replace" && current["content"] != "" {
+			rule := rule{friendly: current["friendlyName"]}
+			if current["type"] == "regex" {
+				pattern, flags := splitRegex(current["content"])
+				if re, err := compileRegex(pattern, flags); err == nil {
+					rule.re = re
+				} else {
+					current = nil
+					return
+				}
+			} else {
+				rule.text = current["content"]
+			}
+			out = append(out, rule)
 		}
 		current = nil
 	}
@@ -195,8 +384,29 @@ func parseYAML(text string) []literal {
 	return out
 }
 
-// loadKey reads the key the relay derives placeholders from; it creates the
-// file when the relay has not run yet, so both processes agree.
+func splitRegex(content string) (string, string) {
+	content = strings.TrimSpace(content)
+	if len(content) >= 2 && strings.HasPrefix(content, "/") {
+		if end := strings.LastIndex(content, "/"); end > 0 {
+			return content[1:end], content[end+1:]
+		}
+	}
+	return content, ""
+}
+
+func compileRegex(pattern, flags string) (*regexp.Regexp, error) {
+	keep := strings.Map(func(r rune) rune {
+		if strings.ContainsRune("ims", r) {
+			return r
+		}
+		return -1
+	}, flags)
+	if keep != "" {
+		pattern = "(?" + keep + ")" + pattern
+	}
+	return regexp.Compile(pattern)
+}
+
 func loadKey() []byte {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -220,8 +430,8 @@ func loadKey() []byte {
 	return key
 }
 
-func placeholder(secret, friendly string) string {
-	sum := sha256.Sum256(append(append([]byte(nil), state.key...), secret...))
+func placeholder(key []byte, secret, friendly string) string {
+	sum := sha256.Sum256(append(append([]byte(nil), key...), secret...))
 	var hash strings.Builder
 	for i := 0; i < hashLen; i++ {
 		hash.WriteByte(alphabet[int(sum[i])%len(alphabet)])
@@ -248,70 +458,4 @@ func friendlyName(raw string) string {
 		clean = clean[:32]
 	}
 	return clean
-}
-
-func deobfuscateValue(value any, byName map[string]string) {
-	if len(byName) == 0 {
-		return
-	}
-	switch v := value.(type) {
-	case string:
-		if !strings.Contains(v, "$$") {
-			return
-		}
-		// The map keys are the placeholders; replace longest first so a name
-		// that is a prefix of another cannot shadow it.
-		for _, name := range sortedKeys(byName) {
-			if strings.Contains(v, name) {
-				v = strings.ReplaceAll(v, name, byName[name])
-			}
-		}
-	case map[string]any:
-		for key, item := range v {
-			if text, ok := item.(string); ok {
-				if !strings.Contains(text, "$$") {
-					continue
-				}
-				for _, name := range sortedKeys(byName) {
-					if strings.Contains(text, name) {
-						text = strings.ReplaceAll(text, name, byName[name])
-					}
-				}
-				v[key] = text
-				continue
-			}
-			deobfuscateValue(item, byName)
-		}
-	case []any:
-		for index := range v {
-			if text, ok := v[index].(string); ok {
-				if !strings.Contains(text, "$$") {
-					continue
-				}
-				for _, name := range sortedKeys(byName) {
-					if strings.Contains(text, name) {
-						text = strings.ReplaceAll(text, name, byName[name])
-					}
-				}
-				v[index] = text
-				continue
-			}
-			deobfuscateValue(v[index], byName)
-		}
-	}
-}
-
-// sortedKeys returns placeholders longest first: a shorter placeholder must not
-// rewrite part of a longer one.
-func sortedKeys(byName map[string]string) []string {
-	keys := make([]string, 0, len(byName))
-	for key := range byName {
-		keys = append(keys, key)
-	}
-	for i := 1; i < len(keys); i++ {
-		for j := i; j > 0 && len(keys[j]) > len(keys[j-1]); j-- {
-			keys[j], keys[j-1] = keys[j-1], keys[j]
-		}
-	}
-	return keys
 }

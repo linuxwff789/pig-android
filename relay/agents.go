@@ -1455,10 +1455,6 @@ func (s *session) handleAgentFrame(line []byte, typ string, id any, sessionPath 
 		}
 		return
 	}
-	// The model must not see the real value: literals become placeholders here,
-	// before pig reads the prompt. The secrets extension puts them back into
-	// tool arguments right before a tool runs.
-	line = s.redactor().obfuscateJSON(line)
 	switch typ {
 	case "switch_session":
 		// Every other path-taking command validates; without this a client

@@ -2,63 +2,61 @@
 
 # 密钥打码
 
-以字面量规则声明的凭据不会进入模型上下文。relay 在 App 发往 pig 的所有内容里把它
-替换成稳定占位符，`pigkit/secrets` 扩展在工具执行前把真值放回工具参数。
+凭据不会进入模型上下文。`pigkit/secrets` 扩展挂在 `context` 事件上——它在每次
+请求 provider 之前触发，允许就地修改消息对象——把每个密钥换成稳定占位符。
+`tool_call` 在工具执行前把真值放回参数，`tool_result` 把工具回显出来的值重新打码。
 
 ```
-App 输入： "用 sk-live-1234"        → pig 看到： "用 $$OPENAI_API_KEY_A1B2$$"
-模型调用： bash curl -H ...$$OPENAI_API_KEY_A1B2$$...
-扩展：     还原参数                 → bash 拿到真值
+用户：  "用 sk-live-1234"            模型看到： "用 $$OPENAI_API_KEY_A1B2$$"
+模型：  bash curl -H ...$$OPENAI_API_KEY_A1B2$$...
+扩展：  还原参数                    bash 拿到 sk-live-1234
 ```
 
-模型因此看不到真值，工具仍然可用。
+## 哪些会打码
 
-## 哪些打码、打在哪里
+模型能看到的一切：用户与助手消息、思考内容、工具参数、工具结果、压缩摘要，以及
+从旧会话加载的历史。占位符是 `$$[友好名_]HASH$$`，`HASH` 取
+`sha256(key + 密钥)` 的 12 个字符；同一个密钥永远得到同一个占位符。
 
-| 规则 | App 显示 | 模型上下文 |
-| --- | --- | --- |
-| `secrets.yml` 的 `type: plain` | 占位符 | 占位符（工具执行前还原） |
-| 变量名像凭据的环境变量 | 占位符 | 占位符（工具执行前还原） |
-| `secrets.yml` 的 `type: regex` | 占位符 | **真实值** |
-| 内置形态（GitHub、GitLab、OpenAI、Anthropic） | 占位符 | **真实值** |
+规则来源：
 
-regex 与内置规则只做显示打码。占位符是单向哈希，扩展无法还原自己没见过的值，而
-relay 要把值交给扩展，只能落到模型同样能读的文件里。想让模型也看不到某个值，就
-把它写成 `secrets.yml` 的 `plain` 条目。
-
-## 规则来源
-
-| 路径 | 作用范围 |
+| 来源 | 作用范围 |
 | --- | --- |
-| `<cwd>/.pig/secrets.yml` | 当前项目 |
-| `~/.pig/secrets.yml` | 所有会话 |
-| `<cwd>/.pig/secrets.json` / `~/.pig/secrets.json` | 同上，JSON 格式 |
-
-环境变量在变量名匹配 `KEY`、`SECRET`、`TOKEN`、`PASSWORD`、`PASS`、`AUTH`、
-`CREDENTIAL`、`PRIVATE`、`OAUTH` 且值不少于 8 个字符时自动收集。
+| `<cwd>/.pig/secrets.yml` / `.json` | 当前项目 |
+| `~/.pig/secrets.yml` / `.json` | 所有会话 |
+| 变量名匹配 `KEY`、`SECRET`、`TOKEN`、`PASSWORD`、`PASS`、`AUTH`、`CREDENTIAL`、`PRIVATE`、`OAUTH` 的环境变量 | 所有会话 |
+| 内置形态：GitHub、GitLab、OpenAI、Anthropic token | 始终 |
 
 ```yaml
 # ~/.pig/secrets.yml
 - type: plain
   content: sk-live-1234567890
   friendlyName: OPENAI_API_KEY
+- type: regex
+  content: /company_[A-Za-z0-9]{32}/
+  flags: g
+  friendlyName: CompanyToken
 ```
 
-`friendlyName` 会成为占位符前缀；少于 8 个字符的值不会被替换；`mode: replace`
-的条目会被跳过。
+少于 8 个字符的值不处理；`mode: replace` 的条目会被跳过。key 是 32 字节随机值，
+存在 `~/.pig/state/secret-placeholder.key`（`0600`，relay 首次使用时创建，扩展读取）。
 
-## 占位符与 key
+## 映射只在内存里
 
-`$$[友好名_]HASH$$`，`HASH` 取 `sha256(key + 密钥)` 的 12 个字符：
+扩展把 `占位符 -> 密钥` 保存在自己的进程内，从不落盘。因此占位符是单向的：读到
+key 文件也无法还原出密钥。
 
-- 同一个密钥永远得到同一个占位符，跨重启、跨会话一致；
-- key 是 32 字节随机值，存在 `~/.pig/state/secret-placeholder.key`（`0600`，
-  首次使用时由 relay 创建、扩展读取）。删掉它，下一次 relay 启动会给每个密钥
-  生成新的占位符。
+代价：pig 重启后，旧会话记录里的占位符无法再解析。模型让工具使用旧占位符时，工具
+拿到的是字面量 `$$…$$`，会失败，直到用户重新粘贴该值。App 显示用的占位符仍然稳定，
+因为它由 key 与密钥派生。
 
-relay 会往 pig 的系统提示里追加一段说明，让模型知道占位符是凭据、原样传给工具即可。
+relay 另外会在发往 App 的所有内容里做同样的打码，所以即使是旧会话（消息以明文
+存储），会话记录、截图、通知和导出的诊断日志也是干净的。
 
-设置 `PIG_RELAY_MASK_SECRETS=0` 可以关闭打码。
+## 限制
 
-**限制：** 模型有 shell。如果它主动去读 `~/.pig/secrets.yml`，就能看到明文。这个
-机制保护的是对话、会话记录、截图和日志，不是沙箱。
+模型有 shell。如果它主动去读 `~/.pig/secrets.yml`、旧会话的 JSONL（里面是原文）
+或 shell 的环境变量，就能看到真值。这个机制保护的是正常对话、会话记录、截图和
+日志，不是沙箱。
+
+设置 `PIG_RELAY_MASK_SECRETS=0` 可以关闭 App 侧打码。
