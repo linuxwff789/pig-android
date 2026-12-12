@@ -1,10 +1,24 @@
 package secrets
 
 import (
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
+
+func writeSecretFile(t *testing.T, home, body string) {
+	t.Helper()
+	path := filepath.Join(home, ".pig", "secrets.yml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func testEngine(rules ...rule) *engine {
 	return &engine{
@@ -144,5 +158,50 @@ func TestLiteralSecretInsidePlaceholderIsNotTouched(t *testing.T) {
 	got, changed := e.maskString(text)
 	if changed || got != text {
 		t.Fatalf("placeholder rewritten: %q", got)
+	}
+}
+
+// A tool call arrives after a full model turn, always longer than the one
+// second rule cache; the reverse mapping must survive the reload.
+func TestRefreshKeepsTheMapping(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	writeSecretFile(t, home, "- type: plain\n  content: sk-live-1234567890\n  friendlyName: KEY\n")
+
+	e := &engine{}
+	e.refresh(home)
+	masked, changed := e.maskString("use sk-live-1234567890")
+	if !changed || strings.Contains(masked, "sk-live-1234567890") {
+		t.Fatalf("not masked: %q", masked)
+	}
+
+	e.checked = time.Now().Add(-2 * time.Second) // the cache has expired
+	e.refresh(home)
+	if got := e.unmaskString(masked); !strings.Contains(got, "sk-live-1234567890") {
+		t.Fatalf("mapping lost after refresh: %q", got)
+	}
+}
+
+// A relay that masks before pig never shows the extension the secret, so a
+// literal rule has to resolve its own placeholder.
+func TestLiteralRuleResolvesWithoutSeeingTheSecret(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	writeSecretFile(t, home, "- type: plain\n  content: sk-live-1234567890\n  friendlyName: KEY\n")
+
+	e := &engine{}
+	e.refresh(home)
+	seeded := placeholder(e.key, "sk-live-1234567890", "KEY")
+	if got := e.unmaskString(seeded); got != "sk-live-1234567890" {
+		t.Fatalf("seeded placeholder %q resolved to %q", seeded, got)
+	}
+}
+
+func TestShortSkTokenIsMasked(t *testing.T) {
+	token := "sk-" + strings.Repeat("a", 20)
+	e := testEngine(rule{re: builtinSecretRe, friendly: "Credential"})
+	got, changed := e.maskString("token " + token + " end")
+	if !changed || strings.Contains(got, token) {
+		t.Fatalf("token not masked: %q", got)
 	}
 }

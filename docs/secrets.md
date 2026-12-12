@@ -53,10 +53,17 @@ The extension keeps `placeholder -> secret` in its own process and never writes
 it to disk. That is what makes the placeholder a one-way token: reading the key
 file does not recover a secret.
 
-The trade-off: after a pig restart the placeholders in the old transcript can no
-longer be resolved. A tool asked to use one of them receives the literal
-`$$…$$` and fails until the value is pasted again. Placeholders in the app's
-display stay stable because they are derived from the key and the secret.
+The mapping is not dropped when the one-second rule cache expires: a tool call
+arrives after a full model turn, so only a different key invalidates it. Literal
+rules are also seeded into the mapping at load time, so their placeholders
+resolve even when the extension never saw the secret (an older relay masked it
+before pig, or the message only carries a placeholder).
+
+After a pig restart the mapping is rebuilt from the transcript, which stores the
+original text, and from those seeded literal rules; old placeholders keep
+working as long as the secret is still in the transcript or in a `plain` rule.
+Placeholders in the app's display stay stable because they are derived from the
+key and the secret.
 
 The relay separately masks the same values in everything it sends to the app, so
 transcripts, screenshots, notifications and the exported diagnostic log are

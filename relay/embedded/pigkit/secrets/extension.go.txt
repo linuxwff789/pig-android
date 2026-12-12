@@ -14,6 +14,7 @@
 package secrets
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -46,7 +47,7 @@ var placeholderRe = regexp.MustCompile(`\$\$[A-Z0-9_]+\$\$`)
 
 // Built-in token shapes, matching the relay's display masking.
 var builtinSecretRe = regexp.MustCompile(
-	`(?i)(?:gh[opusr]_[a-z0-9_*]{36,}|github_pat_[a-z0-9_*]{36,}|glpat-[a-z0-9_*-]{20,}|sk-proj-[a-z0-9_*-]{36,}|sk-ant-[a-z0-9_*-]{36,}|sk-[a-z0-9_*-]{48,})`,
+	`(?i)(?:gh[opusr]_[a-z0-9_*]{36,}|github_pat_[a-z0-9_*]{36,}|glpat-[a-z0-9_*-]{20,}|sk-proj-[a-z0-9_*-]{36,}|sk-ant-[a-z0-9_*-]{36,}|sk-[a-z0-9_*-]{20,})`,
 )
 
 type rule struct {
@@ -102,18 +103,37 @@ func Extension() *sdk.Extension {
 }
 
 // refresh reloads the rules and the placeholder key at most once a second.
+//
+// The reverse mapping survives that reload: a tool call arrives after a full
+// model turn, always longer than the cache TTL, so clearing it here would make
+// every restore a no-op. Only a different key invalidates the mapping, because
+// the same secret would then produce a different placeholder.
 func (e *engine) refresh(cwd string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.rules != nil && e.cwd == cwd && time.Since(e.checked) < cacheTTL {
 		return
 	}
+	key := loadKey()
+	if len(e.key) == 0 || !bytes.Equal(e.key, key) {
+		e.byName = map[string]string{}
+		e.order = nil
+	}
+	if e.byName == nil {
+		e.byName = map[string]string{}
+	}
+	e.key = key
+	e.rules = loadRules(cwd)
 	e.cwd = cwd
 	e.checked = time.Now()
-	e.key = loadKey()
-	e.rules = loadRules(cwd)
-	e.byName = map[string]string{}
-	e.order = nil
+	// A relay that masks before pig (or a message that only carries a
+	// placeholder) never shows the extension the secret, so a literal rule
+	// must resolve its own placeholder without having seen the value.
+	for _, rule := range e.rules {
+		if rule.text != "" {
+			e.remember(rule.text, rule.friendly)
+		}
+	}
 }
 
 // maskText masks one string and reports whether it changed.
