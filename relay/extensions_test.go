@@ -262,3 +262,35 @@ func TestDisableAmbientExtensionMovesItsDirectory(t *testing.T) {
 		t.Fatalf("stash = %v", stash)
 	}
 }
+
+// A parked package disappears from `pig status`, so the app would lose the row
+// that could switch it back on.
+func TestAppendDisabledResourcesListsParkedEntries(t *testing.T) {
+	home := t.TempDir()
+	s := testSession(t, home)
+	if err := s.writeStash([]string{
+		"pigkit/codegraph",
+		"auto:extensions:plan",
+		filepath.Join(home, "checkout", "rtk"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var status pigStatus
+	s.appendDisabledResources(&status)
+	if status.Resources.Disabled != 3 {
+		t.Fatalf("disabled = %d, want 3", status.Resources.Disabled)
+	}
+	byName := map[string]extResource{}
+	for _, item := range status.Resources.Items {
+		byName[item.Name] = item
+	}
+	if item, ok := byName["codegraph"]; !ok || item.Source != "pigkit/codegraph" || item.Enabled {
+		t.Fatalf("codegraph row = %+v", item)
+	}
+	if item, ok := byName["plan"]; !ok || item.Source != "auto" || item.Kind != "extensions" {
+		t.Fatalf("plan row = %+v", item)
+	}
+	if item, ok := byName["rtk"]; !ok || item.Source != filepath.Join(home, "checkout", "rtk") {
+		t.Fatalf("rtk row = %+v", item)
+	}
+}

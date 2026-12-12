@@ -114,28 +114,46 @@ func (s *session) extensionStatus(force bool) (pigStatus, error) {
 	return status, nil
 }
 
-// appendDisabledResources adds a row for every ambient resource the user parked
-// with "disable": pig stops listing a moved directory, so without this the
-// plugin screen would lose the row and the one-tap re-enable with it.
+// appendDisabledResources adds a row for every resource the user parked with
+// "disable". pig stops listing a package once its `packages` entry is gone and
+// an ambient extension once its directory is moved, so without this the plugin
+// screen would lose the row — and the one-tap re-enable with it.
 func (s *session) appendDisabledResources(status *pigStatus) {
 	agentDir := s.agentDir()
 	for _, entry := range s.readStash() {
-		if !strings.HasPrefix(entry, "auto:") {
-			continue
+		var kind, name, path, origin, source string
+		switch {
+		case strings.HasPrefix(entry, "auto:"):
+			parts := strings.SplitN(entry, ":", 3)
+			if len(parts) != 3 || parts[1] == "" || parts[2] == "" {
+				continue
+			}
+			kind, name, origin, source = parts[1], parts[2], "top-level", "auto"
+			path = filepath.Join(agentDir, kind, name)
+		case strings.HasPrefix(entry, "pigkit/"):
+			kind, origin, source = "extensions", "package", entry
+			name = strings.TrimPrefix(entry, "pigkit/")
+			path = filepath.Join(agentDir, "pigkit", name)
+		default:
+			if entry == "" {
+				continue
+			}
+			kind, origin, source = "extensions", "package", entry
+			path = resolveSourcePath(agentDir, entry)
+			if path == "" {
+				continue
+			}
+			name = filepath.Base(filepath.Clean(path))
 		}
-		parts := strings.SplitN(entry, ":", 3)
-		if len(parts) != 3 || parts[1] == "" || parts[2] == "" {
-			continue
-		}
-		kind, name := parts[1], parts[2]
 		status.Resources.Items = append(status.Resources.Items, extResource{
 			Kind:      kind,
 			Name:      name,
-			Path:      filepath.Join(agentDir, kind, name),
+			Path:      path,
 			Scope:     "user",
-			Origin:    "top-level",
-			Source:    "auto",
+			Origin:    origin,
+			Source:    source,
 			Enabled:   false,
+			Builtin:   true,
 			Deletable: false,
 		})
 		status.Resources.Disabled++
