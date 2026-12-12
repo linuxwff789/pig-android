@@ -26,7 +26,7 @@ dst="$root/relay/embedded/plan"
 [ -d "$src" ] || { echo "missing $src" >&2; exit 1; }
 rm -rf "$dst"
 mkdir -p "$dst"
-for name in commands.go events.go extension.go policy.go steps.go go.mod; do
+for name in commands.go events.go extension.go i18n.go policy.go steps.go go.mod; do
     [ -f "$src/$name" ] || { echo "missing $src/$name" >&2; exit 1; }
     cp "$src/$name" "$dst/$name.txt"
 done

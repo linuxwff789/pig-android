@@ -57,12 +57,13 @@ var mutatingTools = map[string]bool{
 func Extension() *sdk.Extension {
 	ext := sdk.New("plan")
 	ext.Flag("plan", sdk.FlagOptions{
-		Description: "以计划模式（只读）启动",
+		Description: tr("以计划模式（只读）启动", "Start in plan mode (read-only)"),
 		Type:        sdk.FlagBoolean,
 		Default:     false,
 	})
-	ext.Command("plan", "计划模式：/plan [on|off|go|show|clear|add|done|undo|rm]", handlePlan)
-	ext.Command("todos", "显示计划清单与进度", handleTodos)
+	ext.Command("plan", tr("计划模式：/plan [on|off|go|show|clear|add|done|undo|rm]",
+		"Plan mode: /plan [on|off|go|show|clear|add|done|undo|rm]"), handlePlan)
+	ext.Command("todos", tr("显示计划清单与进度", "Show the plan and its progress"), handleTodos)
 	ext.OnEvent(sdk.EventSessionStart, onSessionStart)
 	ext.OnEvent(sdk.EventAgentStart, onAgentStart)
 	ext.OnEvent(sdk.EventBeforeAgentStart, onBeforeAgentStart)
@@ -92,7 +93,7 @@ func Extension() *sdk.Extension {
 		},
 		Execute: func(ctx sdk.Context, params map[string]any) (any, error) {
 			if !snapshot().Executing {
-				return "当前不在执行计划，忽略。", nil
+				return tr("当前不在执行计划，忽略。", "Not executing a plan; ignoring."), nil
 			}
 			number := 0
 			switch value := params["step"].(type) {
@@ -106,16 +107,18 @@ func Extension() *sdk.Extension {
 				number, _ = strconv.Atoi(value)
 			}
 			if number <= 0 {
-				return "step 必须是正整数。", nil
+				return tr("step 必须是正整数。", "step must be a positive integer."), nil
 			}
 			changed, done, total, finished := markDone(ctx, []int{number})
 			switch {
 			case changed && finished:
-				return fmt.Sprintf("第 %d 步已标记完成，计划全部完成（%d/%d）。", number, done, total), nil
+				return fmt.Sprintf(tr("第 %d 步已标记完成，计划全部完成（%d/%d）。",
+					"Step %d marked done; the plan is complete (%d/%d)."), number, done, total), nil
 			case changed:
-				return fmt.Sprintf("第 %d 步已标记完成（%d/%d）。", number, done, total), nil
+				return fmt.Sprintf(tr("第 %d 步已标记完成（%d/%d）。", "Step %d marked done (%d/%d)."), number, done, total), nil
 			default:
-				return fmt.Sprintf("第 %d 步不在未完成列表里（可能已经完成）。", number), nil
+				return fmt.Sprintf(tr("第 %d 步不在未完成列表里（可能已经完成）。",
+					"Step %d is not in the open list (it may already be done)."), number), nil
 			}
 		},
 	})

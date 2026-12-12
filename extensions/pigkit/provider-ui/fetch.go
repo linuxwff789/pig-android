@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"example.com/pigkit/i18n"
 )
 
 const (
@@ -75,7 +77,7 @@ func runShell(command string) string {
 func fetchProviderModels(def map[string]any) ([]any, error) {
 	base := strings.TrimRight(str(def, "baseUrl"), "/")
 	if base == "" {
-		return nil, fmt.Errorf("baseUrl 为空")
+		return nil, fmt.Errorf(i18n.T("baseUrl 为空", "baseUrl is empty"))
 	}
 	url := str(def, "modelsUrl")
 	if url == "" {
@@ -136,7 +138,7 @@ func fetchProviderModels(def map[string]any) ([]any, error) {
 	}
 	list := extractModels(payload)
 	if len(list) == 0 {
-		return nil, fmt.Errorf("%s 未返回任何模型", url)
+		return nil, fmt.Errorf(i18n.T("%s 未返回任何模型", "%s returned no models"), url)
 	}
 	models := make([]any, 0, len(list))
 	for _, raw := range list {
@@ -145,7 +147,7 @@ func fetchProviderModels(def map[string]any) ([]any, error) {
 		}
 	}
 	if len(models) == 0 {
-		return nil, fmt.Errorf("%s 未返回可识别的模型", url)
+		return nil, fmt.Errorf(i18n.T("%s 未返回可识别的模型", "%s returned no recognizable models"), url)
 	}
 	return models, nil
 }

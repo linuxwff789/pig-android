@@ -12,6 +12,8 @@ import (
 	"time"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+
+	"example.com/pigkit/i18n"
 )
 
 const statusKey = "model-speed"
@@ -285,7 +287,8 @@ func Extension() *sdk.Extension {
 	e.OnEvent(sdk.EventAgentEnd, stop)
 	e.OnEvent(sdk.EventSessionShutdown, stop)
 
-	e.Command("speed", "显示/切换模型输出速率 (full | compact | off)",
+	e.Command("speed", i18n.T("显示/切换模型输出速率 (full | compact | off)",
+		"Show/switch the model output rate (full | compact | off)"),
 		func(ctx sdk.Context, args string) error {
 			switch arg := strings.ToLower(strings.TrimSpace(args)); arg {
 			case "full", "compact", "off":
@@ -305,7 +308,8 @@ func Extension() *sdk.Extension {
 			}
 
 			if s.last == nil {
-				ctx.Notify("还没有可用的速率数据，先发一条消息吧。", "warning")
+				ctx.Notify(i18n.T("还没有可用的速率数据，先发一条消息吧。",
+					"No rate data yet; send a message first."), "warning")
 				return nil
 			}
 			last := s.last

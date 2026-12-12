@@ -64,6 +64,14 @@ func embeddedPigkitFiles() (map[string][]byte, map[string]map[string][]byte, err
 		root[name] = data
 		return nil
 	})
+	// A shared library directory (i18n) sits next to the packages but is not
+	// one: only a directory with extension.go is an extension entry point, and
+	// registering a library as `pigkit/i18n` makes pig try to build it as one.
+	for name := range pkgs {
+		if _, ok := pkgs[name]["extension.go"]; !ok {
+			delete(pkgs, name)
+		}
+	}
 	return root, pkgs, err
 }
 

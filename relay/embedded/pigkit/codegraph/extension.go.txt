@@ -21,6 +21,8 @@ import (
 	"time"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+
+	"example.com/pigkit/i18n"
 )
 
 const (
@@ -43,10 +45,13 @@ const (
 )
 
 var (
-	reMissing   = regexp.MustCompile(`ENOENT|executable file not found`)
-	reNoIndex   = regexp.MustCompile(`(?i)not initialized|no index|\.codegraph`)
-	notFoundMsg = "codegraph 未安装或不在 PATH。"
+	reMissing = regexp.MustCompile(`ENOENT|executable file not found`)
+	reNoIndex = regexp.MustCompile(`(?i)not initialized|no index|\.codegraph`)
 )
+
+func notFoundMsg() string {
+	return i18n.T("codegraph 未安装或不在 PATH。", "codegraph is not installed or not on PATH.")
+}
 
 // run invokes the CLI. query/node/explore take the project path through -p,
 // while status accepts only a positional path and rejects -p. The path is
@@ -64,7 +69,7 @@ func run(ctx sdk.Context, args []string, positionalPath bool) (string, bool) {
 		Cwd:     ctx.Cwd(),
 	})
 	if err != nil {
-		return fmt.Sprintf("codegraph 失败: %v", err), false
+		return fmt.Sprintf(i18n.T("codegraph 失败: %v", "codegraph failed: %v"), err), false
 	}
 	detail := strings.TrimSpace(res.Stderr)
 	if res.ExitCode != 0 || res.Killed {
@@ -72,15 +77,16 @@ func run(ctx sdk.Context, args []string, positionalPath bool) (string, bool) {
 			detail = fmt.Sprintf("exit %d", res.ExitCode)
 		}
 		if reMissing.MatchString(detail) {
-			return notFoundMsg, false
+			return notFoundMsg(), false
 		}
 		if reNoIndex.MatchString(detail) {
-			return "当前目录尚未建立索引。先运行: codegraph init " + ctx.Cwd(), false
+			return i18n.T("当前目录尚未建立索引。先运行: codegraph init ",
+				"This directory has no index yet. Run: codegraph init ") + ctx.Cwd(), false
 		}
 		if len(detail) > 2000 {
 			detail = detail[:2000]
 		}
-		return "codegraph 失败: " + detail, false
+		return i18n.T("codegraph 失败: ", "codegraph failed: ") + detail, false
 	}
 	return res.Stdout, true
 }
@@ -89,8 +95,10 @@ func clamp(text string) string {
 	if len(text) <= maxOutputChars {
 		return text
 	}
-	return fmt.Sprintf("%s\n\n[输出已截断，丢弃 %d 字符。缩小查询范围或降低 --max-files/--limit 后重试。]",
-		text[:maxOutputChars], len(text)-maxOutputChars)
+	return fmt.Sprintf(i18n.T(
+		"%s\n\n[输出已截断，丢弃 %d 字符。缩小查询范围或降低 --max-files/--limit 后重试。]",
+		"%s\n\n[Output truncated, %d characters dropped. Narrow the query or lower --max-files/--limit and retry.]",
+	), text[:maxOutputChars], len(text)-maxOutputChars)
 }
 
 // The index does NOT update itself here. CodeGraph's live watcher only runs
@@ -323,7 +331,7 @@ func formatQuery(rawText, search string) string {
 		}
 	}
 	if len(items) == 0 {
-		return fmt.Sprintf("没有匹配 %q 的符号。", search)
+		return fmt.Sprintf(i18n.T("没有匹配 %q 的符号。", "No symbols matching %q."), search)
 	}
 	var out []string
 	for _, item := range items {
@@ -373,7 +381,10 @@ func Extension() *sdk.Extension {
 
 	call := func(ctx sdk.Context, args []string, positionalPath bool) (string, bool) {
 		if indexAvailable != nil && !*indexAvailable {
-			return "codegraph 索引不可用（先前调用已失败）。若已执行 `codegraph init`，用 /codegraph-status 重试。", false
+			return i18n.T(
+				"codegraph 索引不可用（先前调用已失败）。若已执行 `codegraph init`，用 /codegraph-status 重试。",
+				"The codegraph index is unavailable (an earlier call failed). If you ran `codegraph init`, retry with /codegraph-status.",
+			), false
 		}
 		// Freshness is maintained in the background: waiting here turned every
 		// lookup into a full-tree sync (150s on a home-level index).

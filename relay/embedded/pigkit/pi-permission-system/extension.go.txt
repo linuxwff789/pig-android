@@ -26,6 +26,8 @@ import (
 	"sync"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+
+	"example.com/pigkit/i18n"
 )
 
 // ── config ───────────────────────────────────────────────────────────────────
@@ -431,7 +433,8 @@ func Extension() *sdk.Extension {
 		reload(ctx.Cwd())
 		cfg := current()
 		if len(cfg.sources) == 0 {
-			ctx.Notify("pi-permission-system: 没有找到 config.json，所有操作放行。", "warning")
+			ctx.Notify(i18n.T("pi-permission-system: 没有找到 config.json，所有操作放行。",
+				"pi-permission-system: no config.json found; all operations are allowed."), "warning")
 			return nil, nil
 		}
 		mode := "enforcing"
@@ -511,7 +514,10 @@ func Extension() *sdk.Extension {
 			return nil, nil
 		}
 
-		reason := fmt.Sprintf("权限规则拒绝: %s 规则 %q 决定 %s", verdict.Surface, verdict.Pattern, verdict.Effect)
+		reason := fmt.Sprintf(
+			i18n.T("权限规则拒绝: %s 规则 %q 决定 %s",
+				"Permission rule denied: %s rule %q decided %s"),
+			verdict.Surface, verdict.Pattern, verdict.Effect)
 
 		if verdict.Effect == ask {
 			if cfg.YoloMode {
@@ -525,10 +531,22 @@ func Extension() *sdk.Extension {
 				return nil, nil
 			}
 			if !ctx.HasUI() {
-				return map[string]any{"block": true, "reason": reason + "（ask 状态需要交互确认，当前没有 UI）"}, nil
+				return map[string]any{
+					"block": true,
+					"reason": reason + i18n.T(
+						"（ask 状态需要交互确认，当前没有 UI）",
+						" (the ask state needs interactive confirmation and there is no UI)",
+					),
+				}, nil
 			}
-			answer, err := ctx.Confirm("权限确认",
-				fmt.Sprintf("%s\n\n规则: %s → %s\n对象: %s", toolName, verdict.Surface, verdict.Pattern, verdict.Value))
+			answer, err := ctx.Confirm(
+				i18n.T("权限确认", "Permission confirmation"),
+				fmt.Sprintf(
+					i18n.T("%s\n\n规则: %s → %s\n对象: %s",
+						"%s\n\nRule: %s → %s\nTarget: %s"),
+					toolName, verdict.Surface, verdict.Pattern, verdict.Value,
+				),
+			)
 			ok, _ := answer.(bool)
 			if err != nil || !ok {
 				return map[string]any{"block": true, "reason": reason}, nil
@@ -549,7 +567,11 @@ func Extension() *sdk.Extension {
 			switch arg {
 			case "yolo", "yolo on":
 				cfg.YoloMode = true
-				ctx.Notify("pi-permission-system: yoloMode = true（ask 全部自动放行，deny 仍然生效）", "info")
+				ctx.Notify(
+					i18n.T("pi-permission-system: yoloMode = true（ask 全部自动放行，deny 仍然生效）",
+						"pi-permission-system: yoloMode = true (all ask prompts are auto-approved; deny still applies)"),
+					"info",
+				)
 				return nil
 			case "yolo off":
 				cfg.YoloMode = false
@@ -557,13 +579,17 @@ func Extension() *sdk.Extension {
 				return nil
 			case "reload":
 				reload(ctx.Cwd())
-				ctx.Notify("pi-permission-system: 配置已重新加载", "info")
+				ctx.Notify(i18n.T("pi-permission-system: 配置已重新加载", "pi-permission-system: config reloaded"), "info")
 				return nil
 			case "reset":
 				g.mu.Lock()
 				g.approved = map[string]bool{}
 				g.mu.Unlock()
-				ctx.Notify("pi-permission-system: 本会话的临时批准已清空", "info")
+				ctx.Notify(
+					i18n.T("pi-permission-system: 本会话的临时批准已清空",
+						"pi-permission-system: session approvals cleared"),
+					"info",
+				)
 				return nil
 			}
 
@@ -588,7 +614,9 @@ func Extension() *sdk.Extension {
 				lines = append(lines, "  "+name+":")
 				lines = append(lines, pairs...)
 			}
-			lines = append(lines, "", "用法: /permission-system [yolo | yolo off | reload | reset]")
+			lines = append(lines, "",
+				i18n.T("用法: /permission-system [yolo | yolo off | reload | reset]",
+					"Usage: /permission-system [yolo | yolo off | reload | reset]"))
 			ctx.Notify(strings.Join(lines, "\n"), "info")
 			return nil
 		})

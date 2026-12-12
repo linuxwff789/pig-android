@@ -29,6 +29,12 @@ of `extensions/` that the binary embeds and extracts on first start.
   directory without the relay's `.embedded-hash` marker is the user's: it is
   left untouched and never registered twice, and an entry that already names
   the same package from somewhere else wins.
+- Extensions follow the app's interface language. The app writes the selected
+  language to `settings.json` as `ui.language` (`zh` / `en`); the helpers in
+  `extensions/plan/i18n.go` and `extensions/pigkit/i18n/lang.go` read it (cached
+  for a second; `PIG_UI_LANG` wins) and pick the matching string. User-visible
+  output goes through `tr("中文", "English")` / `i18n.T("中文", "English")`;
+  prompts sent to the model stay in Chinese.
 - `examples/ui-pack-compact` (the only pack in the project) is written into
   `~/.pig/android-ui` as `relay/embedded/ui`. The APK ships no pack of its own,
   so the relay's copy is the single look. Only missing files are added, so a

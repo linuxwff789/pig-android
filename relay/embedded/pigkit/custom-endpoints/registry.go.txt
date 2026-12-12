@@ -29,6 +29,8 @@ import (
 	"time"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+
+	"example.com/pigkit/i18n"
 )
 
 // ttl is the default interval after which an auto endpoint is refetched.
@@ -218,7 +220,7 @@ func readJSONFile(path string) (any, error) {
 	}
 	var value any
 	if err := json.Unmarshal(data, &value); err != nil {
-		return nil, fmt.Errorf("解析 %s 失败: %v", path, err)
+		return nil, fmt.Errorf(i18n.T("解析 %s 失败: %v", "Failed to parse %s: %v"), path, err)
 	}
 	return value, nil
 }
@@ -237,7 +239,7 @@ func loadConfig(cwd string) *config {
 		}
 		object, ok := data.(map[string]any)
 		if !ok {
-			merged.Errors = append(merged.Errors, path+": 顶层必须是对象")
+			merged.Errors = append(merged.Errors, path+i18n.T(": 顶层必须是对象", ": the top level must be an object"))
 			continue
 		}
 		merged.Sources = append(merged.Sources, path)
@@ -256,17 +258,17 @@ func loadConfig(cwd string) *config {
 			}
 			blob, ok := value.(map[string]any)
 			if !ok {
-				merged.Errors = append(merged.Errors, fmt.Sprintf("%s: provider %q 必须是对象", path, key))
+				merged.Errors = append(merged.Errors, fmt.Sprintf(i18n.T("%s: provider %q 必须是对象", "%s: provider %q must be an object"), path, key))
 				continue
 			}
 			encoded, err := json.Marshal(blob)
 			if err != nil {
-				merged.Errors = append(merged.Errors, fmt.Sprintf("%s: provider %q 无法解析: %v", path, key, err))
+				merged.Errors = append(merged.Errors, fmt.Sprintf(i18n.T("%s: provider %q 无法解析: %v", "%s: cannot parse provider %q: %v"), path, key, err))
 				continue
 			}
 			var def provider
 			if err := json.Unmarshal(encoded, &def); err != nil {
-				merged.Errors = append(merged.Errors, fmt.Sprintf("%s: provider %q 无法解析: %v", path, key, err))
+				merged.Errors = append(merged.Errors, fmt.Sprintf(i18n.T("%s: provider %q 无法解析: %v", "%s: cannot parse provider %q: %v"), path, key, err))
 				continue
 			}
 			merged.Providers[key] = def
@@ -287,11 +289,11 @@ func normalizeModel(raw any, defaults ...map[string]any) (map[string]any, error)
 	case map[string]any:
 		base = value
 	default:
-		return nil, fmt.Errorf("非法 model 定义 %v", raw)
+		return nil, fmt.Errorf(i18n.T("非法 model 定义 %v", "Invalid model definition %v"), raw)
 	}
 	id, _ := base["id"].(string)
 	if id == "" {
-		return nil, fmt.Errorf("model 缺少 id")
+		return nil, fmt.Errorf(i18n.T("model 缺少 id", "model is missing an id"))
 	}
 	merged := map[string]any{
 		"id":            id,
@@ -371,7 +373,7 @@ func staticModels(p provider, defaults map[string]any) ([]any, []string) {
 		return nil, nil
 	}
 	if err := json.Unmarshal(p.Models, &list); err != nil {
-		return nil, []string{fmt.Sprintf("models 必须是数组或 \"auto\": %v", err)}
+		return nil, []string{fmt.Sprintf(i18n.T("models 必须是数组或 \"auto\": %v", "models must be an array or \"auto\": %v"), err)}
 	}
 	models := make([]any, 0, len(list))
 	var errors []string
@@ -537,7 +539,7 @@ func fetchModels(p provider) ([]any, error) {
 	}
 	list := extractModels(payload)
 	if len(list) == 0 {
-		return nil, fmt.Errorf("%s 未返回任何模型", url)
+		return nil, fmt.Errorf(i18n.T("%s 未返回任何模型", "%s returned no models"), url)
 	}
 	models := make([]any, 0, len(list))
 	for _, entry := range list {
@@ -546,7 +548,7 @@ func fetchModels(p provider) ([]any, error) {
 		}
 	}
 	if len(models) == 0 {
-		return nil, fmt.Errorf("%s 未返回可识别的模型", url)
+		return nil, fmt.Errorf(i18n.T("%s 未返回可识别的模型", "%s returned no recognizable models"), url)
 	}
 	return models, nil
 }
@@ -620,18 +622,18 @@ func (c *cache) writeLocked() {
 // age renders how long ago a cache entry was fetched.
 func age(fetchedAt int64) string {
 	if fetchedAt == 0 {
-		return "无缓存"
+		return i18n.T("无缓存", "no cache")
 	}
 	seconds := int64(time.Since(time.UnixMilli(fetchedAt)).Seconds())
 	switch {
 	case seconds < 60:
-		return fmt.Sprintf("%ds 前", seconds)
+		return fmt.Sprintf(i18n.T("%ds 前", "%ds ago"), seconds)
 	case seconds < 3600:
-		return fmt.Sprintf("%dm 前", seconds/60)
+		return fmt.Sprintf(i18n.T("%dm 前", "%dm ago"), seconds/60)
 	case seconds < 86400:
-		return fmt.Sprintf("%dh 前", seconds/3600)
+		return fmt.Sprintf(i18n.T("%dh 前", "%dh ago"), seconds/3600)
 	default:
-		return fmt.Sprintf("%dd 前", seconds/86400)
+		return fmt.Sprintf(i18n.T("%dd 前", "%dd ago"), seconds/86400)
 	}
 }
 
@@ -733,7 +735,7 @@ func (r *registry) load(cwd string) {
 			// Nothing cached and the fetch has not run yet: registering an empty
 			// model list would shadow a working provider from models.json, so the
 			// provider is left to that definition until the fetch succeeds.
-			r.errors = append(r.errors, fmt.Sprintf("provider %q: 尚未获取模型列表，暂未注册（运行 /endpoints refresh）", id))
+			r.errors = append(r.errors, fmt.Sprintf(i18n.T("provider %q: 尚未获取模型列表，暂未注册（运行 /endpoints refresh）", "provider %q: no model list yet; not registered (run /endpoints refresh)"), id))
 			continue
 		}
 		r.register(id, def, models)
@@ -827,7 +829,7 @@ func (r *registry) refresh(ids []string) []string {
 		}
 		models, err := fetchModels(def)
 		if err != nil {
-			failures = append(failures, fmt.Sprintf("provider %q: 刷新失败 %v", id, err))
+			failures = append(failures, fmt.Sprintf(i18n.T("provider %q: 刷新失败 %v", "provider %q: refresh failed %v"), id, err))
 			continue
 		}
 		defaults := []map[string]any{r.cfg.Defaults, def.Defaults}

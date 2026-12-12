@@ -99,8 +99,10 @@ func onToolCall(ctx sdk.Context, data map[string]any) (any, error) {
 	toolName, _ := data["toolName"].(string)
 	if mutatingTools[toolName] {
 		return map[string]any{
-			"block":  true,
-			"reason": "计划模式：工具 " + toolName + " 会修改内容，已拦截。把这一步写进计划，用户确认后再执行。",
+			"block": true,
+			"reason": tr("计划模式：工具 ", "Plan mode: tool ") + toolName +
+				tr(" 会修改内容，已拦截。把这一步写进计划，用户确认后再执行。",
+					" would modify content, so it was blocked. Add it to the plan and run it after the user confirms."),
 		}, nil
 	}
 	if toolName == "bash" {
@@ -108,8 +110,9 @@ func onToolCall(ctx sdk.Context, data map[string]any) (any, error) {
 		command, _ := input["command"].(string)
 		if !SafeCommand(command) {
 			return map[string]any{
-				"block":  true,
-				"reason": "计划模式：只允许只读命令，已拦截：" + firstLine(command) + "\n需要写入时请写进计划。",
+				"block": true,
+				"reason": tr("计划模式：只允许只读命令，已拦截：", "Plan mode only allows read-only commands; blocked: ") +
+					firstLine(command) + tr("\n需要写入时请写进计划。", "\nAdd a write step to the plan instead."),
 			}, nil
 		}
 	}
@@ -155,7 +158,8 @@ func markDone(ctx sdk.Context, numbers []int) (changed bool, done, total int, fi
 	render(ctx)
 	if finishedAll {
 		applyTools(ctx)
-		ctx.Notify(fmt.Sprintf("计划已完成（%d 步）。/plan clear 清空清单。", total), "info")
+		ctx.Notify(fmt.Sprintf(tr("计划已完成（%d 步）。/plan clear 清空清单。",
+			"Plan complete (%d steps). /plan clear resets the list."), total), "info")
 	}
 	return changed, done, total, finishedAll
 }
@@ -251,22 +255,25 @@ func onAgentEnd(ctx sdk.Context, data map[string]any) (any, error) {
 	render(ctx)
 
 	if !ctx.HasUI() {
-		ctx.Notify("计划已生成。/plan go 开始执行，/plan off 退出计划模式。", "info")
+		ctx.Notify(tr("计划已生成。/plan go 开始执行，/plan off 退出计划模式。",
+			"Plan ready. /plan go starts execution, /plan off leaves plan mode."), "info")
 		return nil, nil
 	}
+	execute := tr("执行计划", "Execute the plan")
+	refine := tr("细化计划", "Refine the plan")
 	choiceValue, ok, err := ctx.Select(
-		fmt.Sprintf("计划已生成（%d 步），接下来？", len(steps)),
-		[]string{"执行计划", "留在计划模式", "细化计划"},
+		fmt.Sprintf(tr("计划已生成（%d 步），接下来？", "Plan ready (%d steps). What next?"), len(steps)),
+		[]string{execute, tr("留在计划模式", "Stay in plan mode"), refine},
 	)
 	if err != nil || !ok {
 		return nil, nil
 	}
 	choice, _ := choiceValue.(string)
 	switch {
-	case strings.HasPrefix(choice, "执行"):
+	case choice == execute:
 		startExecution(ctx)
-	case strings.HasPrefix(choice, "细化"):
-		refinementValue, submitted, err := ctx.Editor("补充计划要求", "")
+	case choice == refine:
+		refinementValue, submitted, err := ctx.Editor(tr("补充计划要求", "Refine the plan"), "")
 		refinement, _ := refinementValue.(string)
 		if err == nil && submitted && strings.TrimSpace(refinement) != "" {
 			_ = ctx.SendMessage(

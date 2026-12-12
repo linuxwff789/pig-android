@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"example.com/pigkit/i18n"
 )
 
 // knownAPI lists the API spellings the custom-endpoints file accepts.
@@ -39,7 +41,7 @@ func ensureNav() error {
 	}
 	items = append(items, map[string]any{
 		"id":        "providers",
-		"label":     "模型供应商",
+		"label":     i18n.T("模型供应商", "Model providers"),
 		"window":    "native:providers",
 		"command":   "provider-ui",
 		"icon":      "build",

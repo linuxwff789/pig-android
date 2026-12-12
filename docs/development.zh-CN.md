@@ -24,6 +24,11 @@ relay 随二进制分发它自带的扩展：`relay/embedded/` 是 `extensions/`
   model-speed、memory、questionnaire、codegraph）→ `~/.pig/agent/pigkit/`，并把每个包以
   `pigkit/<name>` 追加到 `settings.json` 的 `packages`。没有 `.embedded-hash` 标记的包目录
   视为用户自己的：不覆盖、也不重复注册；已有其它路径提供同名包时也不再加。
+- 扩展输出跟随 App 的界面语言。App 把选中的语言以 `ui.language`（`zh` / `en`）
+  写进 `settings.json`；`extensions/plan/i18n.go` 和 `extensions/pigkit/i18n/lang.go`
+  里的辅助函数读取它（缓存一秒；`PIG_UI_LANG` 环境变量优先），返回对应语言的文案。
+  用户可见的输出统一走 `tr("中文", "English")` / `i18n.T("中文", "English")`；
+  发给模型的提示词保持中文。
 - `examples/ui-pack-compact`（项目里唯一一套 pack）→ `~/.pig/android-ui`，源文件在
   `relay/embedded/ui`。APK 自身不再携带 pack，所以 relay 这份就是唯一外观。
   只补缺失文件（手改过的主题/布局保留），并且**永远不包含

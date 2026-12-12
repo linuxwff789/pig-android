@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+
+	"example.com/pigkit/i18n"
 )
 
 // option is one answer choice.
@@ -117,7 +119,7 @@ func ask(ctx sdk.Context, q question, index int) (answer, bool, error) {
 			continue
 		}
 		if values[i] == "" && allowOther {
-			typedValue, submitted, err := ctx.Input(q.Prompt, "输入自定义答案")
+			typedValue, submitted, err := ctx.Input(q.Prompt, i18n.T("输入自定义答案", "Type your own answer"))
 			if err != nil {
 				return answer{}, false, err
 			}

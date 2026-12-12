@@ -1968,10 +1968,13 @@ var editableSettings = map[string]settingsKey{
 	"compaction.keepRecentTokens": {kind: "int", min: 1024},
 	"cacheWarming":                {kind: "enum", enum: []string{"off", "streaming", "idle"}},
 	"hideThinkingBlock":           {kind: "bool"},
-	"retry.enabled":               {kind: "bool"},
-	"retry.maxRetries":            {kind: "int", min: 0},
-	"retry.baseDelayMs":           {kind: "int", min: 0},
-	"retry.maxAgentDelayMs":       {kind: "int", min: 0},
+	// The Android UI's language. Plugins read it to answer in the same language;
+	// "" follows the system and is resolved by the app before it is written.
+	"ui.language":           {kind: "enum", enum: []string{"", "zh", "en"}},
+	"retry.enabled":         {kind: "bool"},
+	"retry.maxRetries":      {kind: "int", min: 0},
+	"retry.baseDelayMs":     {kind: "int", min: 0},
+	"retry.maxAgentDelayMs": {kind: "int", min: 0},
 	"defaultThinkingLevel": {kind: "enum", enum: []string{
 		"off", "minimal", "low", "medium", "high", "xhigh", "max",
 	}},

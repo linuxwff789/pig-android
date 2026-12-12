@@ -363,7 +363,10 @@ class AppViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             client.connected.collect { connected ->
                 ui = ui.copy(connected = connected)
-                if (connected) lastPongAt = System.currentTimeMillis()
+                if (connected) {
+                    lastPongAt = System.currentTimeMillis()
+                    syncUiLanguage()
+                }
             }
         }
         viewModelScope.launch {
@@ -3159,11 +3162,31 @@ class AppViewModel @JvmOverloads constructor(
         if (normalized == ui.lang) return
         I18n.setPreference(getApplication(), normalized)
         ui = ui.copy(lang = normalized, commands = builtinCommands())
+        syncUiLanguage()
+    }
+
+    /**
+     * Relay writes `ui.language` into the agent's settings.json. Extensions read
+     * it (extensions/<name>/i18n.go) so command output follows the app's language
+     * without restarting pig.
+     */
+    private fun syncUiLanguage() {
+        if (!client.connected.value) return
+        client.send(
+            JSONObject()
+                .put("id", "lang-${nextId++}")
+                .put("type", "relay_settings")
+                .put("set", JSONObject().put("ui.language", I18n.resolve(ui.lang))),
+        )
     }
 
     /** Re-resolve the system language after the Activity is recreated. */
     fun syncSystemLocale() {
-        if (I18n.preference == I18n.SYSTEM) I18n.init(getApplication())
+        if (I18n.preference != I18n.SYSTEM) return
+        I18n.init(getApplication())
+        // The concrete language may have changed with the system locale; the
+        // extensions read it from settings.json.
+        syncUiLanguage()
     }
 
     fun setThinkingLevel(level: String) {

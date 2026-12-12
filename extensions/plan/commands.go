@@ -9,13 +9,23 @@ import (
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
 )
 
-const usage = `用法：/plan [on|off|go|show|clear|add <文字>|done <序号|文字>|undo <序号|文字>|rm <序号>]
+// usageText follows the app's interface language, so it is a function rather
+// than a const: switching the language must not require restarting pig.
+func usageText() string {
+	return tr(`用法：/plan [on|off|go|show|clear|add <文字>|done <序号|文字>|undo <序号|文字>|rm <序号>]
   /plan          在计划和普通模式之间切换
   /plan on|off   显式打开/关闭计划模式
   /plan go       结束计划模式并开始按步骤执行
   /plan add …    追加一步
   /plan done 2   勾选第 2 步（也接受文字片段）
-  /plan clear    清空清单`
+  /plan clear    清空清单`, `Usage: /plan [on|off|go|show|clear|add <text>|done <n|text>|undo <n|text>|rm <n>]
+  /plan          toggle plan mode
+  /plan on|off   enable/disable plan mode explicitly
+  /plan go       leave plan mode and execute the steps
+  /plan add …    append a step
+  /plan done 2   tick step 2 (a text fragment also works)
+  /plan clear    clear the list`)
+}
 
 func handlePlan(ctx sdk.Context, args string) error {
 	args = strings.TrimSpace(args)
@@ -44,7 +54,7 @@ func handlePlan(ctx sdk.Context, args string) error {
 	case "rm", "remove":
 		removeStep(ctx, fields[1:])
 	default:
-		ctx.Notify(usage, "info")
+		ctx.Notify(usageText(), "info")
 	}
 	return nil
 }
@@ -72,16 +82,18 @@ func setEnabled(ctx sdk.Context, enabled bool) {
 	persist(ctx)
 	render(ctx)
 	if enabled {
-		ctx.Notify("计划模式：只读。edit/write 已禁用，bash 只跑只读命令。", "info")
+		ctx.Notify(tr("计划模式：只读。edit/write 已禁用，bash 只跑只读命令。",
+			"Plan mode: read-only. edit/write are disabled; bash runs read-only commands only."), "info")
 	} else {
-		ctx.Notify("计划模式已关闭，工具已恢复。", "info")
+		ctx.Notify(tr("计划模式已关闭，工具已恢复。", "Plan mode is off; tools restored."), "info")
 	}
 }
 
 func startExecution(ctx sdk.Context) {
 	steps := snapshot().Steps
 	if len(steps) == 0 {
-		ctx.Notify("还没有计划。先让模型给出一个以 Plan: 开头的编号计划，或用 /plan add 添加。", "warning")
+		ctx.Notify(tr("还没有计划。先让模型给出一个以 Plan: 开头的编号计划，或用 /plan add 添加。",
+			"No plan yet. Ask the model for a numbered plan starting with Plan:, or add one with /plan add."), "warning")
 		return
 	}
 	mu.Lock()
@@ -91,7 +103,8 @@ func startExecution(ctx sdk.Context) {
 	applyTools(ctx)
 	persist(ctx)
 	render(ctx)
-	ctx.Notify("开始执行计划：工具已恢复，模型会按 [DONE:n] 标记进度。", "info")
+	ctx.Notify(tr("开始执行计划：工具已恢复，模型会按 [DONE:n] 标记进度。",
+		"Executing the plan: tools are restored; the model marks progress with [DONE:n]."), "info")
 	_ = ctx.SendMessage(
 		"plan-execute",
 		executionPrompt(steps),
@@ -103,7 +116,7 @@ func startExecution(ctx sdk.Context) {
 func addStep(ctx sdk.Context, text string) {
 	text = strings.TrimSpace(text)
 	if text == "" {
-		ctx.Notify("用法：/plan add <一步要做什么>", "warning")
+		ctx.Notify(tr("用法：/plan add <一步要做什么>", "Usage: /plan add <what the step does>"), "warning")
 		return
 	}
 	mu.Lock()
@@ -115,7 +128,7 @@ func addStep(ctx sdk.Context, text string) {
 
 func mark(ctx sdk.Context, args []string, done bool) {
 	if len(args) == 0 {
-		ctx.Notify("用法：/plan done <序号|文字>", "warning")
+		ctx.Notify(tr("用法：/plan done <序号|文字>", "Usage: /plan done <n|text>"), "warning")
 		return
 	}
 	changed := 0
@@ -138,7 +151,7 @@ func mark(ctx sdk.Context, args []string, done bool) {
 	}
 	mu.Unlock()
 	if changed == 0 {
-		ctx.Notify("没有匹配的步骤。", "warning")
+		ctx.Notify(tr("没有匹配的步骤。", "No matching step."), "warning")
 		return
 	}
 	persist(ctx)
@@ -147,12 +160,12 @@ func mark(ctx sdk.Context, args []string, done bool) {
 
 func removeStep(ctx sdk.Context, args []string) {
 	if len(args) == 0 {
-		ctx.Notify("用法：/plan rm <序号>", "warning")
+		ctx.Notify(tr("用法：/plan rm <序号>", "Usage: /plan rm <n>"), "warning")
 		return
 	}
 	number, err := strconv.Atoi(args[0])
 	if err != nil {
-		ctx.Notify("序号必须是数字。", "warning")
+		ctx.Notify(tr("序号必须是数字。", "The step number must be a digit."), "warning")
 		return
 	}
 	mu.Lock()
@@ -180,19 +193,19 @@ func clearPlan(ctx sdk.Context) {
 func showPlan(ctx sdk.Context, notify bool) {
 	current := snapshot()
 	if len(current.Steps) == 0 {
-		ctx.Notify("还没有计划。", "info")
+		ctx.Notify(tr("还没有计划。", "No plan yet."), "info")
 		return
 	}
 	var b strings.Builder
 	done, total := progress(current.Steps)
-	mode := "执行中"
+	mode := tr("执行中", "Executing")
 	switch {
 	case current.Enabled:
-		mode = "计划模式"
+		mode = tr("计划模式", "Plan mode")
 	case !current.Executing:
-		mode = "待执行"
+		mode = tr("待执行", "Pending")
 	}
-	fmt.Fprintf(&b, "计划 %d/%d · %s\n", done, total, mode)
+	fmt.Fprintf(&b, tr("计划 %d/%d · %s\n", "Plan %d/%d · %s\n"), done, total, mode)
 	for _, step := range current.Steps {
 		box := "☐"
 		if step.Done {

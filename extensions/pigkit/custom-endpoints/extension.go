@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+
+	"example.com/pigkit/i18n"
 )
 
 // offline reports whether network access is disabled.
@@ -191,14 +193,14 @@ func summary(r *registry) []string {
 
 	var lines []string
 	if len(sources) == 0 {
-		lines = append(lines, "未找到配置文件。可运行 /endpoint-add 交互式创建。")
+		lines = append(lines, i18n.T("未找到配置文件。可运行 /endpoint-add 交互式创建。", "No config file found. Run /endpoint-add to create one interactively."))
 	} else {
-		lines = append(lines, "配置文件: "+strings.Join(sources, ", "))
+		lines = append(lines, i18n.T("配置文件: ", "Config file: ")+strings.Join(sources, ", "))
 	}
 	lines = append(lines, "")
 	list := r.endpoints()
 	if len(list) == 0 {
-		lines = append(lines, "没有注册任何自定义端点。")
+		lines = append(lines, i18n.T("没有注册任何自定义端点。", "No custom endpoints registered."))
 	}
 	for _, ep := range list {
 		kind := "override"
@@ -216,7 +218,7 @@ func summary(r *registry) []string {
 			lines = append(lines, "    api: "+ep.API)
 		}
 		if ep.Auto {
-			lines = append(lines, fmt.Sprintf("    缓存: %s · %d 个模型", age(ep.Fetched), len(ep.Models)))
+			lines = append(lines, fmt.Sprintf(i18n.T("    缓存: %s · %d 个模型", "    cache: %s · %d models"), age(ep.Fetched), len(ep.Models)))
 		}
 		switch {
 		case len(ep.Models) == 0:
@@ -227,7 +229,7 @@ func summary(r *registry) []string {
 		}
 	}
 	if len(errors) > 0 {
-		lines = append(lines, "", "错误:")
+		lines = append(lines, "", i18n.T("错误:", "Errors:"))
 		for _, err := range errors {
 			lines = append(lines, "  ! "+err)
 		}
@@ -263,7 +265,7 @@ func Extension() *sdk.Extension {
 		r.load(ctx.Cwd())
 
 		if r.errorCount() > 0 {
-			ctx.Notify(fmt.Sprintf("custom-endpoints: %d 个错误，运行 /endpoints 查看", r.errorCount()), "warning")
+			ctx.Notify(fmt.Sprintf(i18n.T("custom-endpoints: %d 个错误，运行 /endpoints 查看", "custom-endpoints: %d errors; run /endpoints to see them"), r.errorCount()), "warning")
 		}
 		if offline() {
 			return nil, nil
@@ -284,31 +286,31 @@ func Extension() *sdk.Extension {
 		return nil, nil
 	})
 
-	e.Command("endpoints", "自定义端点：/endpoints [refresh|reload]", func(ctx sdk.Context, args string) error {
+	e.Command("endpoints", i18n.T("自定义端点：/endpoints [refresh|reload]", "Custom endpoints: /endpoints [refresh|reload]"), func(ctx sdk.Context, args string) error {
 		switch strings.ToLower(strings.TrimSpace(args)) {
 		case "reload", "刷新配置":
 			r.load(ctx.Cwd())
 			if count := r.errorCount(); count > 0 {
-				ctx.Notify(fmt.Sprintf("配置已重载，但有 %d 个错误", count), "warning")
+				ctx.Notify(fmt.Sprintf(i18n.T("配置已重载，但有 %d 个错误", "Config reloaded with %d errors"), count), "warning")
 			} else {
-				ctx.Notify(fmt.Sprintf("配置已重载：%d 个端点", len(r.endpoints())), "info")
+				ctx.Notify(fmt.Sprintf(i18n.T("配置已重载：%d 个端点", "Config reloaded: %d endpoints"), len(r.endpoints())), "info")
 			}
 			return nil
 		case "refresh", "刷新":
 			if offline() {
-				ctx.Notify("离线模式下无法刷新模型列表", "warning")
+				ctx.Notify(i18n.T("离线模式下无法刷新模型列表", "Cannot refresh model lists in offline mode"), "warning")
 				return nil
 			}
 			ids := r.autoIDs()
 			if len(ids) == 0 {
-				ctx.Notify("没有配置自动获取模型的端点", "info")
+				ctx.Notify(i18n.T("没有配置自动获取模型的端点", "No endpoints configured to fetch models automatically"), "info")
 				return nil
 			}
 			failures := r.refresh(ids)
 			if len(failures) > 0 {
-				ctx.Notify(fmt.Sprintf("刷新完成，%d 个失败：%s", len(failures), strings.Join(failures, "; ")), "warning")
+				ctx.Notify(fmt.Sprintf(i18n.T("刷新完成，%d 个失败：%s", "Refresh finished, %d failed: %s"), len(failures), strings.Join(failures, "; ")), "warning")
 			} else {
-				ctx.Notify(fmt.Sprintf("已实时刷新 %d 个端点的模型列表", len(ids)), "info")
+				ctx.Notify(fmt.Sprintf(i18n.T("已实时刷新 %d 个端点的模型列表", "Refreshed the model lists of %d endpoints"), len(ids)), "info")
 			}
 			return nil
 		}
@@ -316,7 +318,7 @@ func Extension() *sdk.Extension {
 		return nil
 	})
 
-	e.Command("endpoint-add", "添加自定义端点：/endpoint-add [id baseUrl [apiKey] [api]]", func(ctx sdk.Context, args string) error {
+	e.Command("endpoint-add", i18n.T("添加自定义端点：/endpoint-add [id baseUrl [apiKey] [api]]", "Add a custom endpoint: /endpoint-add [id baseUrl [apiKey] [api]]"), func(ctx sdk.Context, args string) error {
 		fields := parseList(args)
 		id, baseURL, apiKey, api := "", "", "", ""
 		if len(fields) > 0 {
@@ -332,17 +334,17 @@ func Extension() *sdk.Extension {
 			api = fields[3]
 		}
 		if ctx.HasUI() && id == "" {
-			id = strings.TrimSpace(ask(ctx, "端点 ID（用于 /model 选择）", "my-endpoint"))
+			id = strings.TrimSpace(ask(ctx, i18n.T("端点 ID（用于 /model 选择）", "Endpoint ID (used by /model)"), "my-endpoint"))
 		}
 		if id == "" {
-			ctx.Notify("已取消：端点 ID 不能为空。用法: /endpoint-add <id> <baseUrl> [apiKey] [api]", "info")
+			ctx.Notify(i18n.T("已取消：端点 ID 不能为空。用法: /endpoint-add <id> <baseUrl> [apiKey] [api]", "Cancelled: the endpoint ID cannot be empty. Usage: /endpoint-add <id> <baseUrl> [apiKey] [api]"), "info")
 			return nil
 		}
 		for _, ep := range r.endpoints() {
 			if ep.ID != id {
 				continue
 			}
-			confirmed, err := ctx.Confirm("已存在", fmt.Sprintf("%q 已注册，是否覆盖配置文件中的定义？", id))
+			confirmed, err := ctx.Confirm(i18n.T("已存在", "Already exists"), fmt.Sprintf(i18n.T("%q 已注册，是否覆盖配置文件中的定义？", "%q is already registered. Overwrite the definition in the config file?"), id))
 			ok, _ := confirmed.(bool)
 			if err != nil || !ok {
 				return nil
@@ -352,7 +354,7 @@ func Extension() *sdk.Extension {
 
 		name := id
 		if ctx.HasUI() {
-			if value := strings.TrimSpace(ask(ctx, "显示名称", id)); value != "" {
+			if value := strings.TrimSpace(ask(ctx, i18n.T("显示名称", "Display name"), id)); value != "" {
 				name = value
 			}
 		}
@@ -360,31 +362,31 @@ func Extension() *sdk.Extension {
 			baseURL = strings.TrimSpace(ask(ctx, "Base URL", "https://api.example.com/v1"))
 		}
 		if baseURL == "" {
-			ctx.Notify("已取消：baseUrl 必填。用法: /endpoint-add <id> <baseUrl> [apiKey] [api]", "warning")
+			ctx.Notify(i18n.T("已取消：baseUrl 必填。用法: /endpoint-add <id> <baseUrl> [apiKey] [api]", "Cancelled: baseUrl is required. Usage: /endpoint-add <id> <baseUrl> [apiKey] [api]"), "warning")
 			return nil
 		}
 		if ctx.HasUI() && apiKey == "" {
-			apiKey = strings.TrimSpace(ask(ctx, "API Key（支持 $ENV_VAR 引用环境变量）", "$MY_API_KEY"))
+			apiKey = strings.TrimSpace(ask(ctx, i18n.T("API Key（支持 $ENV_VAR 引用环境变量）", "API Key (supports $ENV_VAR references)"), "$MY_API_KEY"))
 		}
 
 		if api == "" {
 			if !ctx.HasUI() {
 				api = apiTypes[0]
 			} else {
-				chosenValue, ok, err := ctx.Select("选择 API 类型", apiTypes)
+				chosenValue, ok, err := ctx.Select(i18n.T("选择 API 类型", "Choose the API type"), apiTypes)
 				if err != nil || !ok {
-					ctx.Notify("已取消添加端点", "info")
+					ctx.Notify(i18n.T("已取消添加端点", "Cancelled adding the endpoint"), "info")
 					return nil
 				}
 				api, _ = chosenValue.(string)
 			}
 		}
 
-		mode := "auto（实时从端点获取）"
+		mode := i18n.T("auto（实时从端点获取）", "auto (fetch live from the endpoint)")
 		if ctx.HasUI() {
-			chosenValue, ok, err := ctx.Select("模型列表来源", []string{"auto（实时从端点获取）", "manual（手动输入模型 ID）"})
+			chosenValue, ok, err := ctx.Select(i18n.T("模型列表来源", "Model list source"), []string{i18n.T("auto（实时从端点获取）", "auto (fetch live from the endpoint)"), i18n.T("manual（手动输入模型 ID）", "manual (enter model IDs by hand)")})
 			if err != nil || !ok {
-				ctx.Notify("已取消添加端点", "info")
+				ctx.Notify(i18n.T("已取消添加端点", "Cancelled adding the endpoint"), "info")
 				return nil
 			}
 			mode, _ = chosenValue.(string)
@@ -397,28 +399,28 @@ func Extension() *sdk.Extension {
 		if strings.HasPrefix(mode, "auto") {
 			def["models"] = "auto"
 			if ctx.HasUI() {
-				if custom := strings.TrimSpace(ask(ctx, "自定义 models 地址（留空使用 {baseUrl}/models）", "")); custom != "" {
+				if custom := strings.TrimSpace(ask(ctx, i18n.T("自定义 models 地址（留空使用 {baseUrl}/models）", "Custom models URL (empty uses {baseUrl}/models)"), "")); custom != "" {
 					def["modelsUrl"] = custom
 				}
 			}
 		} else {
 			ids := []string{}
 			if ctx.HasUI() {
-				ids = parseList(ask(ctx, "模型 ID（逗号分隔）", "gpt-4o, gpt-4o-mini"))
+				ids = parseList(ask(ctx, i18n.T("模型 ID（逗号分隔）", "Model IDs (comma separated)"), "gpt-4o, gpt-4o-mini"))
 			}
 			if len(ids) == 0 {
-				ctx.Notify("已取消：至少需要一个模型 ID", "warning")
+				ctx.Notify(i18n.T("已取消：至少需要一个模型 ID", "Cancelled: at least one model ID is required"), "warning")
 				return nil
 			}
 			window := defaultCtxWindow
 			maxTokens := defaultMaxTokens
 			reasoning, vision := false, false
 			if ctx.HasUI() {
-				window = parseNumber(ask(ctx, "上下文窗口 (tokens)", "128000"), defaultCtxWindow)
-				maxTokens = parseNumber(ask(ctx, "最大输出 (tokens)", "8192"), defaultMaxTokens)
-				reasoningValue, _ := ctx.Confirm("能力", "该模型支持推理/思考 (reasoning)？")
+				window = parseNumber(ask(ctx, i18n.T("上下文窗口 (tokens)", "Context window (tokens)"), "128000"), defaultCtxWindow)
+				maxTokens = parseNumber(ask(ctx, i18n.T("最大输出 (tokens)", "Max output (tokens)"), "8192"), defaultMaxTokens)
+				reasoningValue, _ := ctx.Confirm(i18n.T("能力", "Capabilities"), i18n.T("该模型支持推理/思考 (reasoning)？", "Does this model support reasoning?"))
 				reasoning, _ = reasoningValue.(bool)
-				visionValue, _ := ctx.Confirm("能力", "该模型支持图片输入？")
+				visionValue, _ := ctx.Confirm(i18n.T("能力", "Capabilities"), i18n.T("该模型支持图片输入？", "Does this model accept image input?"))
 				vision, _ = visionValue.(bool)
 			}
 			input := []any{"text"}
@@ -443,13 +445,13 @@ func Extension() *sdk.Extension {
 		providers := globalProviders(store)
 		providers[id] = def
 		if err := writeGlobal(store); err != nil {
-			ctx.Notify("写入配置失败: "+err.Error(), "error")
+			ctx.Notify(i18n.T("写入配置失败: ", "Failed to write the config: ")+err.Error(), "error")
 			return nil
 		}
 		// Read the file back: a write that silently did not land was the old
 		// symptom, so a failed round-trip is reported instead of claimed success.
 		if _, ok := globalProviders(readGlobal())[id]; !ok {
-			ctx.Notify(fmt.Sprintf("写入后校验失败：%s 中读不到 %q", globalPath(), id), "error")
+			ctx.Notify(fmt.Sprintf(i18n.T("写入后校验失败：%s 中读不到 %q", "Verification failed after writing: %q is not in %s"), globalPath(), id), "error")
 			return nil
 		}
 
@@ -457,11 +459,11 @@ func Extension() *sdk.Extension {
 		if def["models"] == "auto" && !offline() {
 			r.refresh([]string{id})
 		}
-		ctx.Notify(fmt.Sprintf("已添加端点 %q 并写入 %s（已热更新）", id, globalPath()), "info")
+		ctx.Notify(fmt.Sprintf(i18n.T("已添加端点 %q 并写入 %s（已热更新）", "Added endpoint %q and wrote %s (hot-reloaded)"), id, globalPath()), "info")
 		return nil
 	})
 
-	e.Command("endpoint-remove", "删除端点：/endpoint-remove [id]，不带参数时列表选择", func(ctx sdk.Context, args string) error {
+	e.Command("endpoint-remove", i18n.T("删除端点：/endpoint-remove [id]，不带参数时列表选择", "Delete an endpoint: /endpoint-remove [id]; without an id it lists them"), func(ctx sdk.Context, args string) error {
 		globalStore := readGlobal()
 		globalEntries := globalProviders(globalStore)
 
@@ -490,10 +492,10 @@ func Extension() *sdk.Extension {
 		// Endpoints only the merged registry knows come from a project file or
 		// PIG_CUSTOM_ENDPOINTS; listing them explains why removal is refused.
 		for _, ep := range r.endpoints() {
-			add(ep.ID, "仅运行时（项目配置/环境变量）")
+			add(ep.ID, i18n.T("仅运行时（项目配置/环境变量）", "Runtime only (project config/env vars)"))
 		}
 		if len(targets) == 0 {
-			ctx.Notify("没有可删除的端点：custom-endpoints.json 和 models.json 都是空的", "info")
+			ctx.Notify(i18n.T("没有可删除的端点：custom-endpoints.json 和 models.json 都是空的", "Nothing to delete: custom-endpoints.json and models.json are both empty"), "info")
 			return nil
 		}
 
@@ -505,14 +507,14 @@ func Extension() *sdk.Extension {
 				for i, t := range targets {
 					ids[i] = t.id + "(" + t.source + ")"
 				}
-				ctx.Notify("用法: /endpoint-remove <id>；可选: "+strings.Join(ids, ", "), "warning")
+				ctx.Notify(i18n.T("用法: /endpoint-remove <id>；可选: ", "Usage: /endpoint-remove <id>; options: ")+strings.Join(ids, ", "), "warning")
 				return nil
 			}
 			labels := make([]string, len(targets))
 			for i, t := range targets {
 				labels[i] = fmt.Sprintf("%s  (%s)", t.id, t.source)
 			}
-			chosenValue, ok, err := ctx.Select("选择要删除的端点", labels)
+			chosenValue, ok, err := ctx.Select(i18n.T("选择要删除的端点", "Choose the endpoint to delete"), labels)
 			if err != nil || !ok {
 				return nil
 			}
@@ -527,14 +529,14 @@ func Extension() *sdk.Extension {
 			source = targets[i].source
 		}
 		if source == "" {
-			ctx.Notify(fmt.Sprintf("未找到端点 %q，运行 /endpoints 查看已注册端点", id), "warning")
+			ctx.Notify(fmt.Sprintf(i18n.T("未找到端点 %q，运行 /endpoints 查看已注册端点", "Endpoint %q not found; run /endpoints to list the registered ones"), id), "warning")
 			return nil
 		}
 
 		switch source {
 		case "custom-endpoints.json":
 			if ctx.HasUI() {
-				confirmed, err := ctx.Confirm("删除端点", fmt.Sprintf("从 custom-endpoints.json 删除 %q？", id))
+				confirmed, err := ctx.Confirm(i18n.T("删除端点", "Delete endpoint"), fmt.Sprintf(i18n.T("从 custom-endpoints.json 删除 %q？", "Delete %q from custom-endpoints.json?"), id))
 				ok, _ := confirmed.(bool)
 				if err != nil || !ok {
 					return nil
@@ -542,17 +544,17 @@ func Extension() *sdk.Extension {
 			}
 			delete(globalEntries, id)
 			if err := writeGlobal(globalStore); err != nil {
-				ctx.Notify("写入配置失败: "+err.Error(), "error")
+				ctx.Notify(i18n.T("写入配置失败: ", "Failed to write the config: ")+err.Error(), "error")
 				return nil
 			}
 			r.dropCache(id)
 			r.load(ctx.Cwd())
-			ctx.Notify(fmt.Sprintf("已删除端点 %q（已热更新）", id), "info")
+			ctx.Notify(fmt.Sprintf(i18n.T("已删除端点 %q（已热更新）", "Deleted endpoint %q (hot-reloaded)"), id), "info")
 			return nil
 
 		case "models.json":
 			if ctx.HasUI() {
-				confirmed, err := ctx.Confirm("删除 provider", fmt.Sprintf("从 models.json 删除 provider %q？", id))
+				confirmed, err := ctx.Confirm(i18n.T("删除 provider", "Delete provider"), fmt.Sprintf(i18n.T("从 models.json 删除 provider %q？", "Delete provider %q from models.json?"), id))
 				ok, _ := confirmed.(bool)
 				if err != nil || !ok {
 					return nil
@@ -582,12 +584,12 @@ func Extension() *sdk.Extension {
 					addCandidate(ep.ID)
 				}
 				if len(remaining) == 0 {
-					ctx.Notify(fmt.Sprintf("不能删除 %q：这是最后一个 provider，删掉后没有可用的默认 provider", id), "warning")
+					ctx.Notify(fmt.Sprintf(i18n.T("不能删除 %q：这是最后一个 provider，删掉后没有可用的默认 provider", "Cannot delete %q: it is the last provider and there would be no default left"), id), "warning")
 					return nil
 				}
 				next := remaining[0]
 				if ctx.HasUI() {
-					if chosenValue, ok, err := ctx.Select("该 provider 是当前默认，选择新的默认 provider", remaining); err == nil && ok {
+					if chosenValue, ok, err := ctx.Select(i18n.T("该 provider 是当前默认，选择新的默认 provider", "This provider is the current default; choose a new one"), remaining); err == nil && ok {
 						next, _ = chosenValue.(string)
 					}
 				}
@@ -595,26 +597,26 @@ func Extension() *sdk.Extension {
 				if modelID := providerModelFromSources(r, next, modelsEntries, globalEntries); modelID != "" {
 					settingsStore["defaultModel"] = modelID
 				} else {
-					ctx.Notify(fmt.Sprintf("默认 provider 已切换为 %q，但找不到它的模型 id，请运行 /model 选一个模型", next), "warning")
+					ctx.Notify(fmt.Sprintf(i18n.T("默认 provider 已切换为 %q，但找不到它的模型 id，请运行 /model 选一个模型", "Default provider switched to %q but its model id was not found; run /model to pick one"), next), "warning")
 				}
 				if err := writeJSONFile(settingsPath(), settingsStore); err != nil {
-					ctx.Notify("更新默认模型失败: "+err.Error(), "error")
+					ctx.Notify(i18n.T("更新默认模型失败: ", "Failed to update the default model: ")+err.Error(), "error")
 					return nil
 				}
-				ctx.Notify(fmt.Sprintf("默认 provider 已切换为 %q", next), "info")
+				ctx.Notify(fmt.Sprintf(i18n.T("默认 provider 已切换为 %q", "Default provider switched to %q"), next), "info")
 			}
 			delete(modelsEntries, id)
 			if err := writeJSONFile(modelsPath(), modelsStore); err != nil {
-				ctx.Notify("写入 models.json 失败: "+err.Error(), "error")
+				ctx.Notify(i18n.T("写入 models.json 失败: ", "Failed to write models.json: ")+err.Error(), "error")
 				return nil
 			}
 			r.dropCache(id)
 			r.load(ctx.Cwd())
-			ctx.Notify(fmt.Sprintf("已从 models.json 删除 provider %q（新会话生效）", id), "info")
+			ctx.Notify(fmt.Sprintf(i18n.T("已从 models.json 删除 provider %q（新会话生效）", "Deleted provider %q from models.json (applies to new sessions)"), id), "info")
 			return nil
 
 		default:
-			ctx.Notify(fmt.Sprintf("%q 的定义不在可写文件里（%s），请编辑对应文件后运行 /endpoints reload", id, source), "warning")
+			ctx.Notify(fmt.Sprintf(i18n.T("%q 的定义不在可写文件里（%s），请编辑对应文件后运行 /endpoints reload", "The definition of %q is not in a writable file (%s); edit that file and run /endpoints reload"), id, source), "warning")
 			return nil
 		}
 	})
