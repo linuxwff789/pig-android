@@ -182,7 +182,7 @@ fun ModelPickerDialog(vm: AppViewModel) {
                 } else {
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        packText("model.thinkingUnsupported", "当前模型不支持思考档位。"),
+                        packText("model.thinkingUnsupportedShort", "当前模型不支持思考档位。"),
                         style = MaterialTheme.typography.labelSmall,
                         color = scheme.onSurfaceVariant,
                     )
@@ -439,7 +439,7 @@ private fun ContextWindowDialog(
                         "provider 上报：{value}。上报不准时可手动指定，支持 128K / 1M；留空恢复自动检测。",
                     ).replace(
                         "{value}",
-                        if (model.contextWindow > 0) formatContext(model.contextWindow) else "未知",
+                        if (model.contextWindow > 0) formatContext(model.contextWindow) else packText("model.unknown", "未知"),
                     ),
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.onSurfaceVariant,
@@ -451,7 +451,9 @@ private fun ContextWindowDialog(
                     },
                     singleLine = true,
                     label = { Text("tokens") },
-                    placeholder = { Text("例如 131072 / 128K / 1M") },
+                    placeholder = {
+                        Text(packText("model.contextPlaceholder", "例如 131072 / 128K / 1M"))
+                    },
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = scheme.primary.copy(alpha = 0.7f),

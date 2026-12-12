@@ -711,6 +711,8 @@ data class AppUiState(
     val defaultModel: String = "",
     /** Settings dialog size: compact / standard / large / full. */
     val settingsSize: String = "standard",
+    /** Language preference: "" follows the system, otherwise `zh` / `en`. */
+    val lang: String = "",
     /** `compaction.reserveTokens` from settings.json (0 = unknown). */
     val compactionReserveTokens: Int = 0,
     /** `compaction.keepRecentTokens` from settings.json (0 = unknown). */

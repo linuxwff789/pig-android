@@ -186,15 +186,18 @@ object UpdateChecker {
                 ?: reset?.minus(System.currentTimeMillis() / 1000)
                 ?: -1
             val whenText = if (seconds > 0) {
-                "约 ${(seconds + 59) / 60} 分钟后"
+                I18n.t("update.retryIn", "约 {n} 分钟后")
+                    .replace("{n}", ((seconds + 59) / 60).toString())
             } else {
-                "稍后"
+                I18n.t("update.retryLater", "稍后")
             }
-            return IllegalStateException("GitHub 限流，${whenText}再试")
+            return IllegalStateException(
+                I18n.t("update.rateLimited", "GitHub 限流，{when}再试").replace("{when}", whenText),
+            )
         }
         return IllegalStateException(
             when (code) {
-                404 -> "没有找到发布记录"
+                404 -> I18n.t("update.notFound", "没有找到发布记录")
                 else -> "HTTP $code"
             },
         )

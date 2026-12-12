@@ -98,6 +98,7 @@ here and are copied through on save.
 {
   "name": "Pig default",
   "version": 1,
+  "language": "zh",
   "theme": "theme/colors.json",
   "layout": "layout/chat.json"
 }
@@ -105,6 +106,12 @@ here and are copied through on save.
 
 `theme` and `layout` are paths relative to the pack root. Both are optional; a
 missing file falls back to the built-in defaults and reports a warning.
+
+`language` is the language `strings.json` is written in (`zh`, `en`, or empty
+for "any"). The app only applies those strings while that language is selected,
+so a Chinese pack cannot relabel the English UI. It defaults to `zh`, which is
+what every pack written before this field existed contains. A pack that ships
+only one language can simply omit it.
 
 ## theme/colors.json
 
@@ -264,8 +271,10 @@ Optional drawer entries. The relay pushes it with the rest of the pack.
 
 All user-facing labels, placeholders, status text and accessibility
 descriptions. Keys are flat or nested; nested keys are flattened with dots
-(`{"header":{"online":"在线"}}` → `header.online`). Missing keys fall back to the
-built-in Chinese defaults, so a pack can override only a few strings.
+(`{"header":{"online":"在线"}}` → `header.online`). Missing keys fall back to
+the bundled table for the current interface language
+(`app/src/main/assets/i18n/<lang>.json`), so a pack can override only a few
+strings. The complete Chinese table doubles as the list of keys the app knows.
 
 ```json
 {

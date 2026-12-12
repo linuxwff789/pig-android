@@ -181,6 +181,7 @@ import com.linuxwff.pigapp.AppViewModel
 import com.linuxwff.pigapp.BackupExporter
 import com.linuxwff.pigapp.ChatMsg
 import com.linuxwff.pigapp.ExtensionRow
+import com.linuxwff.pigapp.I18n
 import com.linuxwff.pigapp.LocalPackInfo
 import com.linuxwff.pigapp.LogExporter
 import com.linuxwff.pigapp.PendingImage
@@ -852,7 +853,7 @@ private fun PigHeader(
                                 )
                             } else if (contextCompacted) {
                                 Text(
-                                    packText("header.compacted", "  ·  已压缩"),
+                                    "  ·  " + packText("header.compacted", "已压缩"),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = scheme.secondary,
                                 )
@@ -886,7 +887,7 @@ private fun PigHeader(
                             } else {
                                 cacheHitRate?.let { rate ->
                                     Text(
-                                        packText("header.cache", "  ·  缓存 {rate}%")
+                                        "  ·  " + packText("header.cache", "缓存 {rate}%")
                                             .replace("{rate}", "%.0f".format(rate)),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = scheme.onSurfaceVariant,
@@ -1379,7 +1380,7 @@ private fun SettingsDialog(
         val result = runCatching {
             context.contentResolver.openOutputStream(uri)?.use {
                 it.write(text.toByteArray(Charsets.UTF_8))
-            } ?: error("无法写入所选位置")
+            } ?: error(I18n.t("error.writeLocation", "无法写入所选位置"))
         }
         logFailed = result.isFailure
         logStatus = result.fold(
@@ -1508,6 +1509,39 @@ private fun SettingsDialog(
                                             colors = packChipColors(),
                                         )
                                     }
+                                }
+                            }
+                        }
+                        Column {
+                            Text(
+                                packText("settings.language", "语言"),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                packText(
+                                    "settings.languageHint",
+                                    "跟随系统；系统语言不是中文时使用英文",
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                listOf(
+                                    I18n.SYSTEM to packText("settings.langSystem", "跟随系统"),
+                                    I18n.ZH to packText("settings.langZh", "简体中文"),
+                                    I18n.EN to packText("settings.langEn", "English"),
+                                ).forEach { (id, label) ->
+                                    FilterChip(
+                                        selected = ui.lang == id,
+                                        onClick = { vm.setLang(id) },
+                                        label = { Text(label) },
+                                        shape = packChipShape(),
+                                        colors = packChipColors(),
+                                    )
                                 }
                             }
                         }
@@ -1937,9 +1971,12 @@ private fun SettingsDialog(
                             "custom" to if (thresholdPct in 1..99 &&
                                 thresholdPct !in listOf(50, 55, 60, 65, 70, 75, 80)
                             ) {
-                                "$thresholdPct%（自定义）"
+                                packText(
+                                    "settings.compactionThresholdCustomShort",
+                                    "{percent}%（自定义）",
+                                ).replace("{percent}", thresholdPct.toString())
                             } else {
-                                packText("settings.compactionThresholdCustom", "自定义…")
+                                packText("settings.compactionThresholdCustomChip", "自定义…")
                             },
                         )
                     },
@@ -4052,7 +4089,7 @@ private fun PackRow(
                 IconButton(onClick = onEdit, modifier = Modifier.size(30.dp)) {
                     Icon(
                         Icons.Default.Edit,
-                        contentDescription = packText("pack.edit", "编辑"),
+                        contentDescription = packText("a11y.edit", "编辑"),
                         modifier = Modifier.size(15.dp),
                         tint = scheme.primary,
                     )
@@ -5608,12 +5645,6 @@ private fun toolSurfaceColor(appearance: com.linuxwff.pigapp.UiToolCardAppearanc
     return base.copy(alpha = appearance.backgroundAlpha)
 }
 
-private val suggestions = listOf(
-    "这个项目是做什么的？",
-    "看看有哪些可以改进的地方",
-    "帮我跑一下测试",
-)
-
 @Composable
 private fun EmptyState(onSuggestion: (String) -> Unit, avatarSize: Int) {
     val scheme = MaterialTheme.colorScheme
@@ -6344,6 +6375,7 @@ private fun ToolCard(
         }
     }
     val toolStrings = LocalUiPack.current.strings
+    val toolLang = LocalLang.current
     // Wall-clock start (pig's call timestamp) and pig's measured runtime. A
     // running call ticks once a second so the card shows how long it has been
     // going instead of only a spinner.
@@ -6369,6 +6401,7 @@ private fun ToolCard(
         message.running,
         message.isError,
         toolStrings,
+        toolLang,
     ) {
         toolPresentation(
             name = message.toolName,
@@ -6377,7 +6410,7 @@ private fun ToolCard(
             detailsJson = message.toolDetails,
             isError = message.isError,
             running = message.running,
-            text = { key, fallback -> toolStrings.values[key] ?: fallback },
+            text = { key, fallback -> I18n.t(toolLang, key, fallback, toolStrings.values) },
         )
     }
     val scheme = MaterialTheme.colorScheme
@@ -7467,7 +7500,11 @@ private fun WebDavArchiveDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                                 style = MaterialTheme.typography.labelMedium,
                             )
                             Text(
-                                (if (backup.kind == "inc") "增量" else "完整") + " · " +
+                                (if (backup.kind == "inc") {
+                                    packText("webdav.kindIncremental", "增量")
+                                } else {
+                                    packText("webdav.kindFull", "完整")
+                                }) + " · " +
                                     webDavSize(backup.size) +
                                     if (backup.modified.isBlank()) "" else " · ${backup.modified.take(16)}",
                                 style = MaterialTheme.typography.labelSmall,
@@ -7841,7 +7878,9 @@ private fun Composer(
                                 if (busy) {
                                     packText("composer.steerPlaceholder", "插队指令…")
                                 } else {
-                                    layout.composerPlaceholder
+                                    layout.composerPlaceholder.ifBlank {
+                                        packText("composer.placeholder", "给 Pig 发消息…")
+                                    }
                                 },
                                 style = placeholderStyle,
                                 color = placeholderColor.copy(
@@ -8403,7 +8442,7 @@ private fun ExtensionManagerDialog(
         containerColor = scheme.surface,
         title = { Text(packText("ext.title", "插件")) },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text(packText("dialog.ok", "关闭")) }
+            TextButton(onClick = onDismiss) { Text(packText("dialog.close", "关闭")) }
         },
         dismissButton = {
             TextButton(onClick = vm::reloadExtensions) {

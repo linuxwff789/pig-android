@@ -154,7 +154,7 @@ class RelayClient(
                         // Waiting for a chunk/done frame that can never arrive
                         // used to hang for the full 10 min timeout while
                         // holding transferMutex and maintenanceBusy.
-                        failTransfers("连接已断开")
+                        failTransfers(I18n.t("error.disconnected", "连接已断开"))
                     }
                     runCatching { s?.close() }
                 }
@@ -214,7 +214,7 @@ class RelayClient(
                     .apply { if (!base.isNullOrBlank()) put("base", base) },
             )
             ) {
-                error("连接已断开")
+                error(I18n.t("error.disconnected", "连接已断开"))
             }
             val result = withTimeout(TRANSFER_TIMEOUT_MS) { done.await() }
             if (result.optString("type") == "relay_backup_error") {
@@ -261,7 +261,7 @@ class RelayClient(
                     .put("skipSafetyBackup", skipSafetyBackup),
             )
             ) {
-                error("连接已断开")
+                error(I18n.t("error.disconnected", "连接已断开"))
             }
             val accepted = withTimeout(READY_TIMEOUT_MS) { ready.await() }
             if (accepted.optString("type") == "relay_restore_error") {
@@ -282,7 +282,7 @@ class RelayClient(
                         .put("id", id)
                         .put("data", Base64.getEncoder().encodeToString(chunk)),
                 )
-                if (!queued) error("连接已断开")
+                if (!queued) error(I18n.t("error.disconnected", "连接已断开"))
                 sent += read
                 onProgress(sent, size)
             }
@@ -293,7 +293,7 @@ class RelayClient(
                     .put("id", id)
                     .put("sha256", sha),
             )) {
-                error("连接已断开")
+                error(I18n.t("error.disconnected", "连接已断开"))
             }
             val result = withTimeout(TRANSFER_TIMEOUT_MS) { done.await() }
             if (result.optString("type") == "relay_restore_error") {
@@ -408,7 +408,7 @@ class RelayClient(
         AppLog.event("relay", "close requested")
         // A transfer waiting for its completion frame must not hang for the
         // full timeout when the socket goes away under it.
-        failTransfers("连接已断开")
+        failTransfers(I18n.t("error.disconnected", "连接已断开"))
         generation++
         job?.cancel()
         job = null

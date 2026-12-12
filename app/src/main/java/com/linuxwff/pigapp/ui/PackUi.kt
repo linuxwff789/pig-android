@@ -28,8 +28,10 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
+import com.linuxwff.pigapp.I18n
 import com.linuxwff.pigapp.UiComponents
 import com.linuxwff.pigapp.UiTheme
+import com.linuxwff.pigapp.languageMatches
 
 /** The built-in icon names a UI pack can reference from `icons.json`. */
 fun packIconVector(name: String): ImageVector? = when (name.lowercase()) {
@@ -66,8 +68,15 @@ fun packIcon(key: String, fallback: String): ImageVector =
         ?: Icons.Default.Build
 
 @Composable
-fun packText(key: String, fallback: String): String =
-    LocalUiPack.current.strings.get(key, fallback)
+fun packText(key: String, fallback: String): String {
+    // Reading LocalLang subscribes the caller to language switches. An explicit
+    // UI-pack string still wins - but only when the pack targets this language:
+    // the pack the relay ships is written in Chinese.
+    val lang = LocalLang.current
+    val pack = LocalUiPack.current
+    val overrides = pack.strings.values.takeIf { pack.languageMatches(lang) }
+    return I18n.t(lang, key, fallback, overrides)
+}
 
 @Composable
 fun packComponents(): UiComponents = LocalUiPack.current.components

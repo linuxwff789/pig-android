@@ -72,7 +72,7 @@ object WebDavBackupFlow {
                 }
                 val name = done.optString("name")
                 if (name.isBlank() || !WebDavClient.isBackupName(name)) {
-                    error("relay 没有返回可用的备份文件名")
+                    error(I18n.t("webdav.relayNoName", "relay 没有返回可用的备份文件名"))
                 }
                 val entry = BackupEntry(
                     name = name,
@@ -132,7 +132,10 @@ object WebDavBackupFlow {
                 // Legacy archive or an index that predates this file: a full
                 // archive is self-contained, an increment is not.
                 if (name.startsWith(WebDavClient.INC_PREFIX)) {
-                    throw IllegalStateException("缺少备份索引，无法恢复增量 $name")
+                    throw IllegalStateException(
+                    I18n.t("webdav.missingIndex", "缺少备份索引，无法恢复增量 {name}")
+                        .replace("{name}", name),
+                )
                 }
                 chain = listOf(BackupEntry(name = name, kind = "full"))
             } else if (chain.first().kind != "full" || chain.last().name != name) {
@@ -140,7 +143,9 @@ object WebDavBackupFlow {
                 // or an interrupted prune). Applying what is left would produce
                 // a tree that never existed.
                 throw IllegalStateException(
-                    "备份链不完整（${chain.joinToString { it.name }}），无法恢复 $name",
+                    I18n.t("webdav.chainIncomplete", "备份链不完整（{chain}），无法恢复 {name}")
+                        .replace("{chain}", chain.joinToString { it.name })
+                        .replace("{name}", name),
                 )
             }
             val sizes = chain.associate { it.name to it.bytes }
@@ -153,7 +158,11 @@ object WebDavBackupFlow {
             var settingsFixed = 0
             try {
                 chain.forEachIndexed { position, entry ->
-                    val file = files[entry.name] ?: error("下载结果缺少 ${entry.name}")
+                    val file = files[entry.name]
+                        ?: error(
+                            I18n.t("webdav.downloadMissing", "下载结果缺少 {name}")
+                                .replace("{name}", entry.name),
+                        )
                     val done = file.inputStream().use { input ->
                         relay.restoreBackup(
                             input,

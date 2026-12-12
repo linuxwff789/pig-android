@@ -363,8 +363,13 @@ private fun ProviderCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            val baseUrlLabel = if (provider.baseUrl.isBlank()) {
+                packText("provider.noBaseUrl", "（没有 baseUrl）")
+            } else {
+                provider.baseUrl
+            }
             Text(
-                provider.baseUrl.ifBlank { "（没有 baseUrl）" },
+                baseUrlLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = scheme.onSurfaceVariant,
                 maxLines = 1,
@@ -552,7 +557,7 @@ private fun ProviderEditor(
                         if (initial?.hasKey == true) {
                             packText("provider.keySaved", "已保存，留空保持不变")
                         } else {
-                            "sk-… 或 \$ENV"
+                            packText("provider.keyPlaceholder", "sk-… 或 \$ENV")
                         },
                     )
                 },

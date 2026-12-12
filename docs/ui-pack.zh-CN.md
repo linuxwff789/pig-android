@@ -89,6 +89,7 @@ pack**（包括本地 pack）可以「复制」或「重命名」，复制出的
 {
   "name": "Pig default",
   "version": 1,
+  "language": "zh",
   "theme": "theme/colors.json",
   "layout": "layout/chat.json"
 }
@@ -96,6 +97,11 @@ pack**（包括本地 pack）可以「复制」或「重命名」，复制出的
 
 `theme` 和 `layout` 是相对于 pack 根目录的路径。两者都是可选的；缺少文件时会
 回退到内置默认值并报告一条警告。
+
+`language` 是 `strings.json` 所用的语言（`zh`、`en`，留空表示「任何语言」）。
+App 只在该语言被选中时应用这些文案，所以中文 pack 不会把英文界面改回中文。
+默认值是 `zh`，也就是在这个字段出现之前所有 pack 的实际内容。只提供一种语言
+的 pack 可以完全不写它。
 
 ## theme/colors.json
 
@@ -248,7 +254,8 @@ App 重启后优先级相同：pack 提供默认值，已保存的偏好（如�
 
 所有面向用户的标签、占位符、状态文案和无障碍描述。键可以是扁平或嵌套的；嵌套键
 用点展平（`{"header":{"online":"在线"}}` → `header.online`）。缺失的键回退到
-内置中文默认值，因此 pack 只需覆盖少量文案。
+当前界面语言的内置表（`app/src/main/assets/i18n/<lang>.json`），因此 pack 只需
+覆盖少量文案。完整的中文表同时就是 App 认识的键列表。
 
 ```json
 {

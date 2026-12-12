@@ -14,11 +14,18 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.linuxwff.pigapp.I18n
 import com.linuxwff.pigapp.UiPack
 import java.io.File
 
 /** The effective pack, so any component can read strings/components/extra tokens. */
 val LocalUiPack = staticCompositionLocalOf { UiPack() }
+
+/**
+ * The language code in use (`zh` / `en`). Reading this local in a composable
+ * subscribes it to language changes, which is what [packText] relies on.
+ */
+val LocalLang = staticCompositionLocalOf { I18n.ZH }
 
 /** Resolve a built-in family name or a materialized `assets/...` font file. */
 fun packFontFamily(pack: UiPack, name: String): FontFamily {
@@ -94,7 +101,11 @@ private fun pigTypography(pack: UiPack): Typography {
 
 /** Theme comes from the hot-reloaded UI pack; defaults match examples/ui-pack. */
 @Composable
-fun PigTheme(pack: UiPack, content: @Composable () -> Unit) {
+fun PigTheme(
+    pack: UiPack,
+    lang: String = I18n.current,
+    content: @Composable () -> Unit,
+) {
     val t = pack.theme
     val onPrimary = t.onPrimary
         ?: if (t.primary.luminance() > 0.55f) Color(0xFF0B0A12) else Color.White
@@ -102,7 +113,7 @@ fun PigTheme(pack: UiPack, content: @Composable () -> Unit) {
         ?: if (t.secondary.luminance() > 0.55f) Color(0xFF00202A) else Color.White
     val onAccent = t.onAccent
         ?: if (t.accent.luminance() > 0.55f) Color(0xFF04131A) else Color.White
-    CompositionLocalProvider(LocalUiPack provides pack) {
+    CompositionLocalProvider(LocalUiPack provides pack, LocalLang provides lang) {
     MaterialTheme(
         colorScheme = darkColorScheme(
             primary = t.primary,

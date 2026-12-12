@@ -115,10 +115,10 @@ data class UiSettingsSize(
 
 /** The four presets the app shipped before packs could declare their own. */
 val defaultSettingsSizes = listOf(
-    UiSettingsSize("compact", "紧凑", 0.78f, 0.60f),
-    UiSettingsSize("standard", "标准", 0.92f, 0.82f),
-    UiSettingsSize("large", "大", 0.97f, 0.94f),
-    UiSettingsSize("full", "全屏", 1f, 1f),
+    UiSettingsSize("compact", "", 0.78f, 0.60f),
+    UiSettingsSize("standard", "", 0.92f, 0.82f),
+    UiSettingsSize("large", "", 0.97f, 0.94f),
+    UiSettingsSize("full", "", 1f, 1f),
 )
 
 /**
@@ -151,7 +151,8 @@ data class UiLayout(
      * setting writes an explicit preference that wins over the pack.
      */
     val immersive: Boolean = true,
-    val composerPlaceholder: String = "给 Pig 发消息…",
+    /** Empty means "use the bundled composer.placeholder string". */
+    val composerPlaceholder: String = "",
     val composerMaxLines: Int = 6,
     val sendOnEnter: Boolean = true,
     /** Composer surface/input appearance. */
@@ -265,6 +266,13 @@ data class UiLayout(
 data class UiPack(
     val name: String = "Pig default",
     val version: Int = 1,
+    /**
+     * Language of `strings.json` (`zh` / `en` / empty = any). A pack written
+     * for one language must not override labels in the other: the relay ships
+     * a Chinese pack, and it would otherwise turn every English label back
+     * into Chinese.
+     */
+    val language: String = "zh",
     val theme: UiTheme = UiTheme(),
     val layout: UiLayout = UiLayout(),
     val types: TypeScale = TypeScale(),
@@ -279,6 +287,10 @@ data class UiPack(
     val files: Int = 0,
     val loadedAt: Long = 0L,
 )
+
+/** True when this pack's strings may override the given interface language. */
+fun UiPack.languageMatches(lang: String): Boolean =
+    language.isBlank() || I18n.normalize(language) == lang || language.equals(lang, true)
 
 /** Resolve a skin id to a pack whose theme is the selected skin (base if unknown). */
 fun UiPack.withSkin(id: String?): UiPack {
@@ -300,6 +312,7 @@ object UiPackParser {
             return Result(null, listOf("manifest.json 解析失败: ${e.message}"))
         }
         val name = manifest.optString("name", "UI pack").ifBlank { "UI pack" }
+        val language = manifest.optString("language", "zh").trim()
         val themePath = manifest.optString("theme", "theme/colors.json")
         val layoutPath = manifest.optString("layout", "layout/chat.json")
         val typographyPath = manifest.optString("typography", "theme/typography.json")
@@ -332,6 +345,7 @@ object UiPackParser {
             UiPack(
                 name = name,
                 version = manifest.optInt("version", 1),
+                language = language,
                 theme = theme,
                 layout = layout,
                 types = types,

@@ -51,7 +51,7 @@ object BackupExporter {
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-            ?: error("Download 里创建不了文件")
+            ?: error(I18n.t("error.createInDownload", "Download 里创建不了文件"))
         Target(uri, "Download/Pig/$name") { ok ->
             if (ok) {
                 runCatching {

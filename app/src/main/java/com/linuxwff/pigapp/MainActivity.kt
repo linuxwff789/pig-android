@@ -34,6 +34,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // The Activity is recreated when the system locale changes; re-resolve
+        // "follow the system" before the first frame is composed.
+        vm.syncSystemLocale()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -41,7 +44,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val immersive = vm.ui.immersive
             LaunchedEffect(immersive) { applyImmersive(immersive) }
-            PigTheme(vm.ui.uiPack) {
+            PigTheme(vm.ui.uiPack, I18n.resolve(vm.ui.lang)) {
                 PigApp(vm)
             }
         }

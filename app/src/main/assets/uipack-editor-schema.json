@@ -1070,7 +1070,7 @@
           ],
           "type": "string",
           "label": "占位文字",
-          "default": "给 Pig 发消息…"
+          "default": ""
         },
         {
           "key": "maxLines",

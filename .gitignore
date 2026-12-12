@@ -20,3 +20,6 @@ __pycache__/
 *.jks
 *.keystore
 keystore/
+
+# Translation cache (regenerate with tools/i18n_translate.py)
+tools/.i18n-cache.json

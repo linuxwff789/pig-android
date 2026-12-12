@@ -36,10 +36,10 @@ object LogExporter {
             put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Pig")
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
-        val uri = resolver.insert(collection, values) ?: error("Download 里创建不了文件")
+        val uri = resolver.insert(collection, values) ?: error(I18n.t("error.createInDownload", "Download 里创建不了文件"))
         resolver.openOutputStream(uri)?.use { stream ->
             stream.write(text.toByteArray(Charsets.UTF_8))
-        } ?: error("打不开输出流")
+        } ?: error(I18n.t("error.openOutput", "打不开输出流"))
         resolver.update(uri, ContentValues().apply {
             put(MediaStore.Downloads.IS_PENDING, 0)
         }, null, null)

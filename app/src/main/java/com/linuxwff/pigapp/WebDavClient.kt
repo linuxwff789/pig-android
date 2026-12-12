@@ -146,14 +146,17 @@ object WebDavClient {
 
     /** Throws with a message the settings dialog can show as-is. */
     fun test(config: WebDavConfig) {
-        require(config.ready) { "先填写服务器地址" }
+        require(config.ready) { I18n.t("webdav.noServer", "先填写服务器地址") }
         val dir = config.dirUrl()
         val response = request(config, "PROPFIND", dir, PROPFIND_BODY.toByteArray(), depth = "0")
         when {
             response.code in 200..299 -> Unit
             response.code == 404 -> ensureDir(config)
             response.code == 401 || response.code == 403 ->
-                error("认证失败（${response.code}），检查用户名或密码")
+                error(
+                    I18n.t("webdav.authFailed", "认证失败（{code}），检查用户名或密码")
+                        .replace("{code}", response.code.toString()),
+                )
             else -> error(errorText(response))
         }
     }
@@ -169,7 +172,7 @@ object WebDavClient {
             current = "$current/$segment"
             val created = request(config, "MKCOL", current)
             if (created.code !in 200..299 && created.code != 405) {
-                error("创建目录失败：${errorText(created)}")
+                error(I18n.t("webdav.mkdirFailed", "创建目录失败：{error}").replace("{error}", errorText(created)))
             }
         }
     }
@@ -183,20 +186,26 @@ object WebDavClient {
             file = file,
             contentType = "application/gzip",
         )
-        if (response.code !in 200..299) error("上传失败：${errorText(response)}")
+        if (response.code !in 200..299) {
+            error(I18n.t("webdav.uploadFailed", "上传失败：{error}").replace("{error}", errorText(response)))
+        }
     }
 
     fun list(config: WebDavConfig): List<WebDavBackup> {
         val response = request(config, "PROPFIND", config.dirUrl(), PROPFIND_BODY.toByteArray(), depth = "1")
         if (response.code == 404) return emptyList()
-        if (response.code !in 200..299) error("列目录失败：${errorText(response)}")
+        if (response.code !in 200..299) {
+            error(I18n.t("webdav.listFailed", "列目录失败：{error}").replace("{error}", errorText(response)))
+        }
         return parseList(response.body ?: "")
     }
 
     fun download(config: WebDavConfig, name: String, dest: File) {
         val response = request(config, "GET", "${config.dirUrl()}/${encodeName(name)}")
-        if (response.code !in 200..299) error("下载失败：${errorText(response)}")
-        val stream = response.stream ?: error("下载失败：没有响应内容")
+        if (response.code !in 200..299) {
+            error(I18n.t("webdav.downloadFailed", "下载失败：{error}").replace("{error}", errorText(response)))
+        }
+        val stream = response.stream ?: error(I18n.t("webdav.downloadEmpty", "下载失败：没有响应内容"))
         stream.use { input ->
             dest.outputStream().use { out -> input.copyTo(out) }
         }
@@ -221,9 +230,13 @@ object WebDavClient {
         if (response.code == 404) return null
         if (response.code !in 200..299) {
             error(
-                "读取备份索引失败（${response.code}）：${errorText(response)}\n" +
-                    "如果这是 AList 挂载的网盘（Google Drive 等），请确认该存储允许直接下载" +
-                    "（填 API key，或开启 WebDAV 代理），否则备份无法建立增量链。",
+                I18n.t(
+                    "webdav.indexReadFailed",
+                    "读取备份索引失败（{code}）：{error}\n" +
+                        "如果这是 AList 挂载的网盘（Google Drive 等），请确认该存储允许直接下载" +
+                        "（填 API key，或开启 WebDAV 代理），否则备份无法建立增量链。",
+                ).replace("{code}", response.code.toString())
+                    .replace("{error}", errorText(response)),
             )
         }
         val stream = response.stream ?: return null
@@ -240,7 +253,9 @@ object WebDavClient {
             body = index.toJson().toString().toByteArray(Charsets.UTF_8),
             contentType = "application/json",
         )
-        if (response.code !in 200..299) error("写入索引失败：${errorText(response)}")
+        if (response.code !in 200..299) {
+            error(I18n.t("webdav.indexWriteFailed", "写入索引失败：{error}").replace("{error}", errorText(response)))
+        }
     }
 
     /**
@@ -261,7 +276,9 @@ object WebDavClient {
         val invalid = sizes.keys.firstOrNull {
             !isBackupName(it) || it.contains('/') || it.contains('\\') || it.contains("..")
         }
-        if (invalid != null) error("备份索引里的文件名不合法：$invalid")
+        if (invalid != null) {
+            error(I18n.t("webdav.invalidIndexName", "备份索引里的文件名不合法：{name}").replace("{name}", invalid))
+        }
         val total = sizes.values.sum()
         val done = AtomicLong(0)
         val semaphore = Semaphore(concurrency.coerceAtLeast(1))
@@ -289,8 +306,10 @@ object WebDavClient {
 
     private fun downloadTo(config: WebDavConfig, name: String, dest: File, onChunk: (Long) -> Unit) {
         val response = request(config, "GET", "${config.dirUrl()}/${encodeName(name)}")
-        if (response.code !in 200..299) error("下载失败：${errorText(response)}")
-        val stream = response.stream ?: error("下载失败：没有响应内容")
+        if (response.code !in 200..299) {
+            error(I18n.t("webdav.downloadFailed", "下载失败：{error}").replace("{error}", errorText(response)))
+        }
+        val stream = response.stream ?: error(I18n.t("webdav.downloadEmpty", "下载失败：没有响应内容"))
         stream.use { input ->
             dest.outputStream().use { out ->
                 val buffer = ByteArray(64 * 1024)
@@ -333,7 +352,7 @@ object WebDavClient {
     fun delete(config: WebDavConfig, name: String) {
         val response = request(config, "DELETE", "${config.dirUrl()}/${encodeName(name)}")
         if (response.code !in 200..299 && response.code != 404) {
-            error("删除失败：${errorText(response)}")
+            error(I18n.t("webdav.deleteFailed", "删除失败：{error}").replace("{error}", errorText(response)))
         }
     }
 
@@ -370,7 +389,10 @@ object WebDavClient {
      */
     private fun pathHint(code: Int): String =
         if (code == 404 || code == 405) {
-            "（地址可能要写到 WebDAV 路径，例如 AList 用 /dav、群晖用 /webdav）"
+            I18n.t(
+                "webdav.pathHint",
+                "（地址可能要写到 WebDAV 路径，例如 AList 用 /dav、群晖用 /webdav）",
+            )
         } else {
             ""
         }
@@ -400,10 +422,18 @@ object WebDavClient {
         // credentials stay here: they belong to this server, not to Google.
         var crossHost = false
         if (!target.startsWith("http://") && !target.startsWith("https://")) {
-            error("服务器地址要以 http:// 或 https:// 开头：$target")
+            error(
+                I18n.t("webdav.badScheme", "服务器地址要以 http:// 或 https:// 开头：{url}")
+                    .replace("{url}", target),
+            )
         }
         if (target.startsWith("http://", true) && !config.allowHttp) {
-            error("明文 HTTP 未开启：在 WebDAV 设置里勾选「允许明文连接」，或改用 https://")
+            error(
+                I18n.t(
+                    "webdav.httpDisabled",
+                    "明文 HTTP 未开启：在 WebDAV 设置里勾选「允许明文连接」，或改用 https://",
+                ),
+            )
         }
         while (true) {
             val declared = contentType
@@ -431,7 +461,7 @@ object WebDavClient {
             if (response.code in REDIRECT_CODES && redirects < MAX_REDIRECTS) {
                 val location = response.header("Location")
                 response.close()
-                if (location.isNullOrBlank()) error("重定向缺少 Location")
+                if (location.isNullOrBlank()) error(I18n.t("webdav.redirectNoLocation", "重定向缺少 Location"))
                 val current = URL(target)
                 val next = if (location.startsWith("http")) URL(location) else URL(current, location)
                 if (!next.host.equals(current.host, ignoreCase = true)) {
@@ -439,14 +469,19 @@ object WebDavClient {
                     // file GET has a signed-URL meaning. The credentials are
                     // dropped for every later request of this loop.
                     if (method != "GET" && method != "HEAD") {
-                        error("服务器把 $method 重定向到其他主机（${next.host}），已拒绝")
+                        error(
+                            I18n.t(
+                                "webdav.redirectCrossHost",
+                                "服务器把 {method} 重定向到其他主机（{host}），已拒绝",
+                            ).replace("{method}", method).replace("{host}", next.host),
+                        )
                     }
                     crossHost = true
                 }
                 if (current.protocol.equals("https", true) &&
                     !next.protocol.equals("https", true)
                 ) {
-                    error("拒绝把 HTTPS 重定向到明文 HTTP")
+                    error(I18n.t("webdav.redirectDowngrade", "拒绝把 HTTPS 重定向到明文 HTTP"))
                 }
                 target = next.toString()
                 redirects++
@@ -504,13 +539,22 @@ object WebDavClient {
         val text = error.message ?: error.javaClass.simpleName
         return when {
             text.contains("Cleartext", ignoreCase = true) ->
-                "系统拦截了明文 HTTP（$text）：改用 https，或使用已允许明文的新版本"
+                I18n.t(
+                    "webdav.cleartextBlocked",
+                    "系统拦截了明文 HTTP（{detail}）：改用 https，或使用已允许明文的新版本",
+                ).replace("{detail}", text)
             error is javax.net.ssl.SSLException ->
-                "TLS/证书错误：$text（自签名证书请勾选「忽略证书错误」）"
-            error is java.net.UnknownHostException -> "域名解析失败：$text"
-            error is java.net.SocketTimeoutException -> "连接超时：$text"
-            error is java.net.ConnectException -> "连不上服务器：$text"
-            else -> "连接失败：$text"
+                I18n.t(
+                    "webdav.tlsError",
+                    "TLS/证书错误：{detail}（自签名证书请勾选「忽略证书错误」）",
+                ).replace("{detail}", text)
+            error is java.net.UnknownHostException ->
+                I18n.t("webdav.dnsError", "域名解析失败：{detail}").replace("{detail}", text)
+            error is java.net.SocketTimeoutException ->
+                I18n.t("webdav.timeout", "连接超时：{detail}").replace("{detail}", text)
+            error is java.net.ConnectException ->
+                I18n.t("webdav.unreachable", "连不上服务器：{detail}").replace("{detail}", text)
+            else -> I18n.t("webdav.connectFailed", "连接失败：{detail}").replace("{detail}", text)
         }
     }
 

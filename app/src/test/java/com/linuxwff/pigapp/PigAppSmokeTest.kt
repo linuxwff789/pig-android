@@ -33,7 +33,7 @@ class PigAppSmokeTest {
         val relay = FakeRelay()
         val vm = AppViewModel(app, relay)
         compose.setContent {
-            PigTheme(vm.ui.uiPack) { PigApp(vm) }
+            PigTheme(vm.ui.uiPack, I18n.ZH) { PigApp(vm) }
         }
         relay.emit(JSONObject()
             .put("type", "relay_hello")
@@ -115,7 +115,7 @@ class PigAppSmokeTest {
         val app: Application = ApplicationProvider.getApplicationContext()
         val relay = FakeRelay()
         val vm = AppViewModel(app, relay)
-        compose.setContent { PigTheme(vm.ui.uiPack) { PigApp(vm) } }
+        compose.setContent { PigTheme(vm.ui.uiPack, I18n.ZH) { PigApp(vm) } }
         relay.emit(JSONObject()
             .put("type", "relay_hello")
             .put("protocol", "relay/1")
@@ -166,7 +166,7 @@ class PigAppSmokeTest {
         )
         val relay = FakeRelay()
         val vm = AppViewModel(app, relay)
-        compose.setContent { PigTheme(vm.ui.uiPack) { PigApp(vm) } }
+        compose.setContent { PigTheme(vm.ui.uiPack, I18n.ZH) { PigApp(vm) } }
         relay.emit(JSONObject()
             .put("type", "relay_hello")
             .put("protocol", "relay/1")

@@ -77,6 +77,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.linuxwff.pigapp.AppViewModel
+import com.linuxwff.pigapp.I18n
 import com.linuxwff.pigapp.PackEditorSource
 import org.json.JSONArray
 import org.json.JSONObject
@@ -531,16 +532,25 @@ fun PackEditorDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(onClick = { close() }) {
-                        Icon(Icons.Default.Close, contentDescription = "关闭")
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = packText("editor.a11yClose", "关闭"),
+                        )
                     }
                     Column(Modifier.weight(1f)) {
-                        Text("UI 编辑器", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            buildString {
-                                append(source.name)
-                                if (source.protected) append(" · 受保护")
-                                if (modified > 0) append(" · $modified 项已改") else append(" · 未修改")
+                        Text(packText("editor.title", "UI 编辑器"), style = MaterialTheme.typography.titleMedium)
+                        val status = listOfNotNull(
+                            source.name,
+                            if (source.protected) packText("editor.protected", "受保护") else null,
+                            if (modified > 0) {
+                                packText("editor.modifiedCount", "{count} 项已改")
+                                    .replace("{count}", modified.toString())
+                            } else {
+                                packText("editor.unmodified", "未修改")
                             },
+                        ).joinToString(" · ")
+                        Text(
+                            status,
                             style = MaterialTheme.typography.labelSmall,
                             color = if (source.protected) {
                                 scheme.tertiary
@@ -556,26 +566,26 @@ fun PackEditorDialog(
                     IconButton(onClick = { showCopy = true }) {
                         Icon(
                             Icons.Default.ContentCopy,
-                            contentDescription = "复制为新 pack",
+                            contentDescription = packText("editor.copyAsNewPack", "复制为新 pack"),
                             tint = scheme.onSurfaceVariant,
                         )
                     }
                     IconButton(onClick = { preview = !preview }) {
                         Icon(
                             if (preview) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                            contentDescription = "实时预览",
+                            contentDescription = packText("editor.a11yPreview", "实时预览"),
                             tint = if (preview) scheme.primary else scheme.onSurfaceVariant,
                         )
                     }
                     IconButton(onClick = { exportZip.launch("ui-pack.zip") }) {
                         Icon(
                             Icons.Default.Upload,
-                            contentDescription = "导出 ZIP",
+                            contentDescription = packText("editor.a11yExportZip", "导出 ZIP"),
                             tint = scheme.onSurfaceVariant,
                         )
                     }
                     TextButton(onClick = { showSave = true }) {
-                        Text("保存", color = scheme.primary)
+                        Text(packText("editor.save", "保存"), color = scheme.primary)
                     }
                 }
 
@@ -599,17 +609,27 @@ fun PackEditorDialog(
                                 modifier = Modifier.size(16.dp),
                             )
                         },
-                        placeholder = { Text("搜索键名 / 标签 / 说明", style = MaterialTheme.typography.bodySmall) },
+                        placeholder = {
+                            Text(
+                                packText("editor.searchPlaceholder", "搜索键名 / 标签 / 说明"),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        },
                     )
                     FilterChip(
                         selected = onlyDirty,
                         onClick = { onlyDirty = !onlyDirty },
-                        label = { Text("已改", style = MaterialTheme.typography.labelSmall) },
+                        label = {
+                            Text(
+                                packText("editor.dirtyFilter", "已改"),
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        },
                     )
                     IconButton(onClick = { showHelp = !showHelp }) {
                         Icon(
                             Icons.Default.Info,
-                            contentDescription = "显示说明",
+                            contentDescription = packText("editor.a11yShowHelp", "显示说明"),
                             tint = if (showHelp) scheme.primary else scheme.onSurfaceVariant,
                         )
                     }
@@ -622,14 +642,24 @@ fun PackEditorDialog(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     TextButton(onClick = { expanded = schema.groups.map { it.id }.toSet() }) {
-                        Text("展开全部", style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            packText("editor.expandAll", "展开全部"),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
                     }
                     TextButton(onClick = { expanded = emptySet() }) {
-                        Text("收起全部", style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            packText("editor.collapseAll", "收起全部"),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
                     }
                     Spacer(Modifier.weight(1f))
                     Text(
-                        if (preview) "实时预览已开" else "预览已关",
+                        if (preview) {
+                            packText("editor.previewOn", "实时预览已开")
+                        } else {
+                            packText("editor.previewOff", "预览已关")
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = scheme.onSurfaceVariant,
                     )
@@ -679,7 +709,10 @@ fun PackEditorDialog(
                     }
 
                     item(key = "raw-header") {
-                        SectionHeader("结构 / 原始 JSON", "节点树、列表与映射在这里编辑")
+                        SectionHeader(
+                            packText("editor.rawSection", "结构 / 原始 JSON"),
+                            packText("editor.rawSectionDesc", "节点树、列表与映射在这里编辑"),
+                        )
                     }
                     items(schema.raw, key = { "raw:${it.id}" }) { entry ->
                         val value = state.rawValue(entry)
@@ -691,7 +724,11 @@ fun PackEditorDialog(
                                 ""
                             },
                             desc = entry.desc,
-                            preview = if (value == null) "未设置" else asText(value),
+                            preview = if (value == null) {
+                                packText("editor.unset", "未设置")
+                            } else {
+                                asText(value)
+                            },
                             onEdit = {
                                 rawTarget = RawTarget(entry.title, prettyJson(value)) { text ->
                                     val parsed = runCatching { JSONObject("{\"v\":$text}") }.getOrNull()
@@ -710,13 +747,17 @@ fun PackEditorDialog(
                     }
 
                     item(key = "files-header") {
-                        SectionHeader("其他文件", "windows/*.json 等；资源文件只读")
+                        SectionHeader(
+                            packText("editor.filesSection", "其他文件"),
+                            packText("editor.filesSectionDesc", "windows/*.json 等；资源文件只读"),
+                        )
                     }
                     items(state.extraJsonFiles(), key = { "file:$it" }) { file ->
                         val text = state.extraText(file)
                         RawRow(
                             title = file,
-                            subtitle = "${text.length} 字符",
+                            subtitle = packText("editor.charCount", "{count} 字符")
+                                .replace("{count}", text.length.toString()),
                             desc = null,
                             preview = text.take(160).replace("\n", " "),
                             onEdit = {
@@ -731,7 +772,10 @@ fun PackEditorDialog(
                             title = asset,
                             subtitle = "assets",
                             desc = null,
-                            preview = "只读资源（字体会在保存时原样复制）",
+                            preview = packText(
+                                "editor.readOnlyAssets",
+                                "只读资源（字体会在保存时原样复制）",
+                            ),
                             onEdit = null,
                         )
                     }
@@ -746,21 +790,34 @@ fun PackEditorDialog(
         val protectedPack = source.protected
         PackAlertDialog(
             onDismissRequest = { showSave = false },
-            title = { Text(if (protectedPack) "另存为新 pack" else "保存") },
+            title = {
+                Text(
+                    if (protectedPack) {
+                        packText("editor.saveAsNewPack", "另存为新 pack")
+                    } else {
+                        packText("editor.save", "保存")
+                    },
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
                         singleLine = true,
-                        label = { Text("方案名称") },
+                        label = { Text(packText("editor.packName", "方案名称")) },
                     )
                     Text(
                         if (protectedPack) {
-                            "默认主题受保护，不会改动原 pack；保存会复制出一份可编辑的本地 pack。"
+                            packText(
+                                "editor.protectedSaveHint",
+                                "默认主题受保护，不会改动原 pack；保存会复制出一份可编辑的本地 pack。",
+                            )
                         } else {
-                            "保存会直接更新「${source.name}」，名称也可以在这里改。" +
-                                "想给 Termux 用可以「导出」成 ZIP。"
+                            packText(
+                                "editor.saveHint",
+                                "保存会直接更新「{name}」，名称也可以在这里改。想给 Termux 用可以「导出」成 ZIP。",
+                            ).replace("{name}", source.name)
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = scheme.onSurfaceVariant,
@@ -783,34 +840,38 @@ fun PackEditorDialog(
                             }
                         }
                     },
-                ) { Text("保存") }
+                ) { Text(packText("editor.save", "保存")) }
             },
             dismissButton = {
-                TextButton(onClick = { showSave = false }) { Text("取消") }
+                TextButton(onClick = { showSave = false }) { Text(packText("editor.cancel", "取消")) }
             },
         )
     }
 
     if (showCopy) {
-        var name by remember {
-            mutableStateOf(
-                derivedCopyName(source.name, vm.ui.localPacks.map { it.name } + source.name),
-            )
-        }
+        val defaultCopyName = derivedCopyName(
+            source.name,
+            vm.ui.localPacks.map { it.name } + source.name,
+            suffix = packText("editor.copySuffix", "{name} 副本"),
+            indexedSuffix = packText("editor.copySuffixIndexed", "{name} 副本 {index}"),
+        )
+        var name by remember { mutableStateOf(defaultCopyName) }
         PackAlertDialog(
             onDismissRequest = { showCopy = false },
-            title = { Text("复制为新 pack") },
+            title = { Text(packText("editor.copyAsNewPack", "复制为新 pack")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
                         singleLine = true,
-                        label = { Text("方案名称") },
+                        label = { Text(packText("editor.packName", "方案名称")) },
                     )
                     Text(
-                        "把当前草稿复制成一个新的本地 pack，并继续在编辑器里打开它；" +
-                            "原 pack 不会被修改。",
+                        packText(
+                            "editor.copyHint",
+                            "把当前草稿复制成一个新的本地 pack，并继续在编辑器里打开它；原 pack 不会被修改。",
+                        ),
                         style = MaterialTheme.typography.labelSmall,
                         color = scheme.onSurfaceVariant,
                     )
@@ -824,10 +885,10 @@ fun PackEditorDialog(
                             if (id != null) adopt(id)
                         }
                     },
-                ) { Text("复制") }
+                ) { Text(packText("editor.copy", "复制")) }
             },
             dismissButton = {
-                TextButton(onClick = { showCopy = false }) { Text("取消") }
+                TextButton(onClick = { showCopy = false }) { Text(packText("editor.cancel", "取消")) }
             },
         )
     }
@@ -890,7 +951,7 @@ private fun GroupHeader(
         }
         if (dirty > 0) {
             Text(
-                "$dirty 项",
+                packText("editor.dirtyCount", "{count} 项").replace("{count}", dirty.toString()),
                 style = MaterialTheme.typography.labelSmall,
                 color = scheme.primary,
             )
@@ -960,7 +1021,7 @@ private fun FieldRow(
                 IconButton(onClick = onReset, modifier = Modifier.size(26.dp)) {
                     Icon(
                         Icons.Default.Refresh,
-                        contentDescription = "重置",
+                        contentDescription = packText("editor.a11yReset", "重置"),
                         modifier = Modifier.size(14.dp),
                         tint = scheme.onSurfaceVariant,
                     )
@@ -1022,7 +1083,11 @@ private fun ColorField(
         )
         Spacer(Modifier.width(10.dp))
         Text(
-            if (field.nullable && !isSet) "自动" else text.ifBlank { "未设置" },
+            if (field.nullable && !isSet) {
+                packText("editor.auto", "自动")
+            } else {
+                text.ifBlank { packText("editor.unset", "未设置") }
+            },
             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
             color = if (field.nullable && !isSet) scheme.onSurfaceVariant else scheme.onSurface,
         )
@@ -1062,7 +1127,7 @@ private fun OptionField(field: EditorField, value: Any?, onSet: (Any?) -> Unit) 
                 Spacer(Modifier.width(8.dp))
             }
             Text(
-                text.ifBlank { "自动" },
+                text.ifBlank { packText("editor.auto", "自动") },
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
@@ -1112,12 +1177,14 @@ private fun NumberField(
     if (field.nullable && !isSet) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "自动（继承）",
+                packText("editor.autoInherit", "自动（继承）"),
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = { onSet(fallback) }) { Text("设置") }
+            TextButton(onClick = { onSet(fallback) }) {
+                Text(packText("editor.set", "设置"))
+            }
         }
         return
     }
@@ -1174,7 +1241,7 @@ private fun FontField(
             placeholder = { Text("sans / serif / mono / assets/fonts/x.ttf") },
         )
         Box {
-            TextButton(onClick = { open = true }) { Text("预设") }
+            TextButton(onClick = { open = true }) { Text(packText("editor.presets", "预设")) }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 (listOf("sans", "serif", "mono", "cursive") + fontOptions).forEach { option ->
                     DropdownMenuItem(
@@ -1198,11 +1265,11 @@ private fun JsonField(field: EditorField, value: Any?, onSet: (Any?) -> Unit) {
         OutlinedButton(onClick = { editing = true }) {
             Icon(Icons.Default.Code, contentDescription = null, modifier = Modifier.size(15.dp))
             Spacer(Modifier.width(6.dp))
-            Text("编辑 JSON")
+            Text(packText("editor.editJson", "编辑 JSON"))
         }
         Spacer(Modifier.width(8.dp))
         Text(
-            if (value == null) "未设置" else asText(value).replace("\n", " "),
+            if (value == null) packText("editor.unset", "未设置") else asText(value).replace("\n", " "),
             style = MaterialTheme.typography.labelSmall,
             color = scheme.onSurfaceVariant,
             maxLines = 1,
@@ -1300,6 +1367,8 @@ private fun RawJsonDialog(
     var text by remember { mutableStateOf(initial) }
     var error by remember { mutableStateOf<String?>(null) }
     val scheme = MaterialTheme.colorScheme
+    // Read inside the composable scope: the click handler below is not composable.
+    val parseFailed = packText("editor.jsonParseFailed", "JSON 解析失败")
     PackAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, style = MaterialTheme.typography.titleSmall) },
@@ -1321,7 +1390,10 @@ private fun RawJsonDialog(
                     Text(error!!, style = MaterialTheme.typography.labelSmall, color = scheme.error)
                 }
                 Text(
-                    "留空表示移除该键；内容必须是合法 JSON。",
+                    packText(
+                        "editor.rawDialogHint",
+                        "留空表示移除该键；内容必须是合法 JSON。",
+                    ),
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.onSurfaceVariant,
                 )
@@ -1331,13 +1403,13 @@ private fun RawJsonDialog(
             TextButton(
                 onClick = {
                     if (!onApply(text.trim())) {
-                        error = "JSON 解析失败"
+                        error = parseFailed
                     }
                 },
-            ) { Text("应用") }
+            ) { Text(packText("editor.apply", "应用")) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(onClick = onDismiss) { Text(packText("editor.cancel", "取消")) }
         },
     )
 }
@@ -1371,7 +1443,11 @@ private fun NumberDialog(
                     textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                 )
                 Text(
-                    "范围 " + if (isInt) "${min.toLong()}–${max.toLong()}" else "$min–$max",
+                    packText("editor.range", "范围 {range}")
+                        .replace(
+                            "{range}",
+                            if (isInt) "${min.toLong()}–${max.toLong()}" else "$min–$max",
+                        ),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1383,9 +1459,9 @@ private fun NumberDialog(
                     val value = parsed ?: return@TextButton
                     onApply(if (isInt) kotlin.math.round(value) else value)
                 },
-            ) { Text("确定") }
+            ) { Text(packText("editor.confirm", "确定")) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(packText("editor.cancel", "取消")) } },
     )
 }
 
@@ -1450,7 +1526,7 @@ private fun ColorPickerDialog(
                         .border(1.dp, scheme.outline.copy(alpha = 0.5f), RoundedCornerShape(6.dp)),
                 )
                 Spacer(Modifier.width(8.dp))
-                Text("颜色", style = MaterialTheme.typography.titleSmall)
+                Text(packText("editor.color", "颜色"), style = MaterialTheme.typography.titleSmall)
             }
         },
         text = {
@@ -1559,19 +1635,19 @@ private fun ColorPickerDialog(
                     singleLine = true,
                     isError = !valid,
                     textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    label = { Text("#RRGGBB 或 #AARRGGBB") },
+                    label = { Text(packText("editor.hexFormat", "#RRGGBB 或 #AARRGGBB")) },
                 )
             }
         },
         confirmButton = {
-            TextButton(onClick = { if (valid) onPick(hex) }) { Text("确定") }
+            TextButton(onClick = { if (valid) onPick(hex) }) { Text(packText("editor.confirm", "确定")) }
         },
         dismissButton = {
             Row {
                 if (nullable) {
-                    TextButton(onClick = { onPick(null) }) { Text("自动") }
+                    TextButton(onClick = { onPick(null) }) { Text(packText("editor.auto", "自动")) }
                 }
-                TextButton(onClick = onDismiss) { Text("取消") }
+                TextButton(onClick = onDismiss) { Text(packText("editor.cancel", "取消")) }
             }
         },
     )
@@ -1596,17 +1672,29 @@ private fun hexString(color: Color): String {
 }
 
 /**
- * Name used when a pack is duplicated: "<name> 副本", then "<name> 副本 2", ...
+ * Name used when a pack is duplicated: suffix templates default to
+ * `packText("editor.copySuffix", "{name} 副本")` then
+ * `packText("editor.copySuffixIndexed", "{name} 副本 {index}")`.
  * Re-copying an existing copy walks back to its stem so names do not stack.
  */
-internal fun derivedCopyName(base: String, existing: Collection<String>): String {
+internal fun derivedCopyName(
+    base: String,
+    existing: Collection<String>,
+    suffix: String = I18n.t("editor.copySuffix", "{name} 副本"),
+    indexedSuffix: String = I18n.t("editor.copySuffixIndexed", "{name} 副本 {index}"),
+): String {
     val clean = base.trim().ifBlank { "UI pack" }
-    val stem = clean.replace(Regex("\\s*副本(\\s+\\d+)?$"), "").ifBlank { clean }
+    val marker = suffix.substringAfterLast("{name}").trim()
+    val stem = if (marker.isNotBlank()) {
+        clean.replace(Regex("\\s*" + Regex.escape(marker) + "(\\s+\\d+)?$"), "")
+    } else {
+        clean
+    }.ifBlank { clean }
     val names = existing.map { it.trim() }.toSet()
-    var candidate = "$stem 副本"
+    var candidate = suffix.replace("{name}", stem)
     var index = 2
     while (candidate in names) {
-        candidate = "$stem 副本 $index"
+        candidate = indexedSuffix.replace("{name}", stem).replace("{index}", index.toString())
         index++
     }
     return candidate

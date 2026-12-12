@@ -288,26 +288,30 @@ class AppViewModel @JvmOverloads constructor(
     private val pendingToolPartials = mutableMapOf<String, String>()
 
     private fun builtinCommands(pack: UiPack = ui.uiPack): List<UiCommand> = listOf(
-        UiCommand("compact", pack.strings.get("commands.compact", "压缩上下文")),
-        UiCommand("new", pack.strings.get("commands.new", "新建会话")),
-        UiCommand("name", pack.strings.get("commands.name", "重命名会话：/name 名称")),
+        UiCommand("compact", I18n.t("commands.compact", "压缩上下文", pack)),
+        UiCommand("new", I18n.t("commands.new", "新建会话", pack)),
+        UiCommand("name", I18n.t("commands.name", "重命名会话：/name 名称", pack)),
         UiCommand(
             "thinking",
-            pack.strings.get("commands.thinking", "思考档位：/thinking <级别>"),
+            I18n.t("commands.thinking", "思考档位：/thinking <级别>", pack),
         ),
-        UiCommand("model", pack.strings.get("commands.model", "选择模型")),
-        UiCommand("stop", pack.strings.get("commands.stop", "中止当前输出")),
+        UiCommand("model", I18n.t("commands.model", "选择模型", pack)),
+        UiCommand("stop", I18n.t("commands.stop", "中止当前输出", pack)),
     )
 
     init {
         current = this
         AppLog.attach(getApplication<Application>())
+        I18n.init(getApplication<Application>())
         // Re-apply the periodic WebDAV job from the stored config: an updated
         // APK may change its constraints/initial delay, and the old request
         // (enqueued by a version that connected alongside the app) must not
         // keep running with its previous shape.
         runCatching { WebDavScheduler.apply(getApplication(), WebDavConfig.from(prefs)) }
-        ui = ui.copy(webdavReady = WebDavConfig.from(prefs).ready)
+        ui = ui.copy(
+            webdavReady = WebDavConfig.from(prefs).ready,
+            lang = I18n.preference,
+        )
         AppLog.fact("relay", "127.0.0.1:$port")
         ui = ui.copy(
             commands = builtinCommands(),
@@ -568,7 +572,7 @@ class AppViewModel @JvmOverloads constructor(
                                 viewModelScope.launch { ui = ui.copy(maintenanceSent = sent) }
                             }
                         }
-                    } ?: error("打不开输出流")
+                    } ?: error(I18n.t("error.openOutput", "打不开输出流"))
                 }
             }
             target?.finish(result.isSuccess)
@@ -634,7 +638,7 @@ class AppViewModel @JvmOverloads constructor(
                 }.getOrNull() ?: -1L
             },
             open = {
-                ctx.contentResolver.openInputStream(uri) ?: error("打不开备份文件")
+                ctx.contentResolver.openInputStream(uri) ?: error(I18n.t("error.openBackup", "打不开备份文件"))
             },
         )
     }
@@ -900,7 +904,7 @@ class AppViewModel @JvmOverloads constructor(
         }
         if (ui.webdavBusy || ui.maintenanceBusy) {
             AppLog.event("webdav", "backup skipped: busy=${ui.webdavBusy} maintenance=${ui.maintenanceBusy}")
-            val text = str("webdav.working", "处理中…")
+            val text = str("webdav.busy", "处理中…")
             if (notify) bubble(text)
             return
         }
@@ -991,7 +995,8 @@ class AppViewModel @JvmOverloads constructor(
             val dependents = index?.entries?.filter { it.base == name }.orEmpty()
             if (dependents.isNotEmpty()) {
                 throw IllegalStateException(
-                    "有更新的增量备份依赖它：${dependents.joinToString { it.name }}",
+                    I18n.t("error.backupHasDependents", "有更新的增量备份依赖它：{names}")
+                        .replace("{names}", dependents.joinToString { it.name }),
                 )
             }
             AppLog.event("webdav", "delete $name")
@@ -1019,7 +1024,7 @@ class AppViewModel @JvmOverloads constructor(
         if (name.contains('/') || name.contains('\\') || name.contains("..")) {
             ui = ui.copy(
                 webdavBusy = false,
-                webdavMessage = "备份文件名不合法",
+                webdavMessage = I18n.t("webdav.invalidBackupName", "备份文件名不合法"),
                 webdavMessageError = true,
             )
             return
@@ -1055,7 +1060,7 @@ class AppViewModel @JvmOverloads constructor(
         }
         ui = ui.copy(
             webdavBusy = true,
-            webdavMessage = str("webdav.working", "处理中…"),
+            webdavMessage = str("webdav.busy", "处理中…"),
             webdavMessageError = false,
         )
         viewModelScope.launch {
@@ -1575,8 +1580,9 @@ class AppViewModel @JvmOverloads constructor(
                     )
                     val deleted = when {
                         !uninstallPurge -> ""
-                        backup != null -> "，~/.pig 已删除（备份：${backup.substringAfterLast('/')}）"
-                        else -> "，并删除了 ~/.pig 数据"
+                        backup != null -> I18n.t("uninstall.deletedWithBackup", "，~/.pig 已删除（备份：{name}）")
+                            .replace("{name}", backup.substringAfterLast('/'))
+                        else -> I18n.t("uninstall.deletedData", "，并删除了 ~/.pig 数据")
                     }
                     ui = ui.copy(
                         connected = false,
@@ -1788,7 +1794,7 @@ class AppViewModel @JvmOverloads constructor(
         }
         val files = loadPackFiles(id)
         if (files == null || files.first.isEmpty()) {
-            ui = ui.copy(toast = str("toast.packMissing", "皮肤包不存在：{id}").replace("{id}", id))
+            ui = ui.copy(toast = str("toast.skinMissing", "皮肤包不存在：{id}").replace("{id}", id))
             refreshLocalPacks()
             return
         }
@@ -1860,7 +1866,7 @@ class AppViewModel @JvmOverloads constructor(
                             ) {
                                 entries++
                                 if (entries > PACK_IMPORT_MAX_ENTRIES) {
-                                    error("压缩包条目太多（上限 $PACK_IMPORT_MAX_ENTRIES）")
+                                    error(I18n.t("pack.tooManyEntries", "压缩包条目太多（上限 {max}）").replace("{max}", PACK_IMPORT_MAX_ENTRIES.toString()))
                                 }
                                 val target = File(staging, name)
                                 target.parentFile?.mkdirs()
@@ -1873,10 +1879,13 @@ class AppViewModel @JvmOverloads constructor(
                                         fileBytes += read
                                         total += read
                                         if (fileBytes > PACK_IMPORT_MAX_FILE) {
-                                            error("压缩包里有单个文件过大")
+                                            error(I18n.t("pack.entryTooLarge", "压缩包里有单个文件过大"))
                                         }
                                         if (total > PACK_IMPORT_MAX_BYTES) {
-                                            error("压缩包解压后过大（上限 ${PACK_IMPORT_MAX_BYTES / 1024 / 1024} MB）")
+                                            error(
+                                            I18n.t("pack.extractedTooLarge", "压缩包解压后过大（上限 {mb} MB）")
+                                                .replace("{mb}", (PACK_IMPORT_MAX_BYTES / 1024 / 1024).toString()),
+                                        )
                                         }
                                         out.write(buffer, 0, read)
                                     }
@@ -1886,7 +1895,7 @@ class AppViewModel @JvmOverloads constructor(
                             entry = zip.nextEntry
                         }
                     }
-                } ?: error("无法读取文件")
+                } ?: error(I18n.t("pack.unreadable", "无法读取文件"))
                 // Some exports wrap everything in one top-level directory.
                 var root = staging
                 val kids = staging.listFiles().orEmpty()
@@ -1897,7 +1906,7 @@ class AppViewModel @JvmOverloads constructor(
                 } else if (kids.size == 1 && kids[0].isDirectory) {
                     root = kids[0]
                 }
-                require(File(root, "manifest.json").isFile) { "压缩包里没有 manifest.json" }
+                require(File(root, "manifest.json").isFile) { I18n.t("pack.noManifestInZip", "压缩包里没有 manifest.json") }
                 installPack(root)
             }
             staging.deleteRecursively()
@@ -1929,7 +1938,7 @@ class AppViewModel @JvmOverloads constructor(
                 var root = staging
                 val kids = staging.listFiles().orEmpty()
                 if (kids.size == 1 && kids[0].isDirectory) root = kids[0]
-                require(File(root, "manifest.json").isFile) { "目录里没有 manifest.json" }
+                require(File(root, "manifest.json").isFile) { I18n.t("pack.noManifestInDir", "目录里没有 manifest.json") }
                 installPack(root)
             }
             staging.deleteRecursively()
@@ -2076,7 +2085,7 @@ class AppViewModel @JvmOverloads constructor(
                 val canOverwrite = !overwriteId.isNullOrBlank() &&
                     !overwriteId.startsWith(BUNDLED_PREFIX)
                 val id = if (canOverwrite) {
-                    require(File(packsDir, overwriteId!!).isDirectory) { "pack 不存在" }
+                    require(File(packsDir, overwriteId!!).isDirectory) { I18n.t("pack.notFound", "pack 不存在") }
                     overwriteId
                 } else {
                     val base = slug(cleanName)
@@ -2158,7 +2167,7 @@ class AppViewModel @JvmOverloads constructor(
         }
         val dir = File(packsDir, id)
         if (!dir.isDirectory) {
-            ui = ui.copy(toast = str("toast.packDeleted", "pack 不存在：{name}").replace("{name}", id))
+            ui = ui.copy(toast = str("toast.packMissing", "pack 不存在：{name}").replace("{name}", id))
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -2208,7 +2217,7 @@ class AppViewModel @JvmOverloads constructor(
                             zip.closeEntry()
                         }
                     }
-                } ?: error("无法写入")
+                } ?: error(I18n.t("pack.writeFailed", "无法写入"))
             }
             withContext(Dispatchers.Main) {
                 ui = ui.copy(
@@ -2227,11 +2236,11 @@ class AppViewModel @JvmOverloads constructor(
     private fun safePackFile(root: File, rel: String): File {
         val clean = rel.replace('\\', '/').trimStart('/')
         require(clean.isNotBlank() && clean.split('/').none { it == ".." || it.isBlank() }) {
-            "非法文件路径：$rel"
+            I18n.t("pack.invalidPath", "非法文件路径：{path}").replace("{path}", rel)
         }
         val file = File(root, clean)
         require(file.canonicalPath.startsWith(root.canonicalPath + File.separator)) {
-            "非法文件路径：$rel"
+            I18n.t("pack.invalidPath", "非法文件路径：{path}").replace("{path}", rel)
         }
         return file
     }
@@ -2315,7 +2324,7 @@ class AppViewModel @JvmOverloads constructor(
         var entries = 0
         var total = 0L
         fun walk(docUri: Uri, dir: File, depth: Int) {
-            if (depth > PACK_IMPORT_MAX_DEPTH) error("目录层级过深（上限 $PACK_IMPORT_MAX_DEPTH 层）")
+            if (depth > PACK_IMPORT_MAX_DEPTH) error(I18n.t("pack.tooDeep", "目录层级过深（上限 {max} 层）").replace("{max}", PACK_IMPORT_MAX_DEPTH.toString()))
             val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, DocumentsContract.getDocumentId(docUri))
             resolver.query(
                 childrenUri,
@@ -2341,7 +2350,7 @@ class AppViewModel @JvmOverloads constructor(
                     } else {
                         entries++
                         if (entries > PACK_IMPORT_MAX_ENTRIES) {
-                            error("目录里的文件太多（上限 $PACK_IMPORT_MAX_ENTRIES）")
+                            error(I18n.t("pack.tooManyFiles", "目录里的文件太多（上限 {max}）").replace("{max}", PACK_IMPORT_MAX_ENTRIES.toString()))
                         }
                         try {
                             resolver.openInputStream(childUri)?.use { input ->
@@ -2354,10 +2363,13 @@ class AppViewModel @JvmOverloads constructor(
                                         fileBytes += read
                                         total += read
                                         if (fileBytes > PACK_IMPORT_MAX_FILE) {
-                                            error("目录里有单个文件过大")
+                                            error(I18n.t("pack.fileTooLarge", "目录里有单个文件过大"))
                                         }
                                         if (total > PACK_IMPORT_MAX_BYTES) {
-                                            error("目录内容过大（上限 ${PACK_IMPORT_MAX_BYTES / 1024 / 1024} MB）")
+                                            error(
+                                            I18n.t("pack.dirTooLarge", "目录内容过大（上限 {mb} MB）")
+                                                .replace("{mb}", (PACK_IMPORT_MAX_BYTES / 1024 / 1024).toString()),
+                                        )
                                         }
                                         out.write(buffer, 0, read)
                                     }
@@ -3137,6 +3149,23 @@ class AppViewModel @JvmOverloads constructor(
         ui = ui.copy(settingsSize = size)
     }
 
+    /**
+     * Switch the interface language: "" follows the system, `zh` / `en` pin one.
+     * `ui.lang` keeps the preference (so the settings dialog can show it) and
+     * the theme resolves it to a concrete code for every composition.
+     */
+    fun setLang(pref: String) {
+        val normalized = I18n.normalize(pref)
+        if (normalized == ui.lang) return
+        I18n.setPreference(getApplication(), normalized)
+        ui = ui.copy(lang = normalized, commands = builtinCommands())
+    }
+
+    /** Re-resolve the system language after the Activity is recreated. */
+    fun syncSystemLocale() {
+        if (I18n.preference == I18n.SYSTEM) I18n.init(getApplication())
+    }
+
     fun setThinkingLevel(level: String) {
         if (level.isBlank()) return
         // An explicit tap wins over the level the previous run of this model
@@ -3301,7 +3330,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Ask pig for the current context usage; refreshed on connect, session switch and after each turn. */
     private fun str(key: String, fallback: String): String =
-        ui.uiPack.strings.get(key, fallback)
+        I18n.t(key, fallback, ui.uiPack)
 
     /**
      * PiG reads models.json (and the provider catalog) once at start, so a pin
@@ -7856,9 +7885,9 @@ class AppViewModel @JvmOverloads constructor(
         var current: AppViewModel? = null
             private set
 
-        /** UI-pack string lookup for services / launchers outside a composition. */
+        /** UI-pack / built-in string lookup for services and launchers outside a composition. */
         fun packString(key: String, fallback: String): String =
-            current?.ui?.uiPack?.strings?.values?.get(key) ?: fallback
+            I18n.t(key, fallback, current?.ui?.uiPack)
     }
 }
 
