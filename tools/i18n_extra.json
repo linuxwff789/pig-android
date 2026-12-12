@@ -2,5 +2,6 @@
   "settings.size.compact": "紧凑",
   "settings.size.standard": "标准",
   "settings.size.large": "大",
-  "settings.size.full": "全屏"
+  "settings.size.full": "全屏",
+  "nav.providers": "模型供应商"
 }

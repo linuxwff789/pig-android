@@ -263,6 +263,9 @@
     "title": "选择模型",
     "unknown": "未知"
   },
+  "nav": {
+    "providers": "模型供应商"
+  },
   "notification": {
     "alertsChannel": "需要处理",
     "alertsChannelDesc": "扩展在等确认、请求失败",

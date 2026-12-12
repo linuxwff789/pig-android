@@ -184,6 +184,7 @@ import com.linuxwff.pigapp.ExtensionRow
 import com.linuxwff.pigapp.I18n
 import com.linuxwff.pigapp.LocalPackInfo
 import com.linuxwff.pigapp.LogExporter
+import com.linuxwff.pigapp.NavItem
 import com.linuxwff.pigapp.PendingImage
 import com.linuxwff.pigapp.QueuedMessage
 import com.linuxwff.pigapp.RelayLauncher
@@ -1318,6 +1319,23 @@ private fun statCount(tokens: Long): String = when {
 private fun statCost(cost: Double): String =
     if (cost <= 0.0) "—" else "\$" + "%.4f".format(cost).trimEnd('0').trimEnd('.')
 
+/** Built-in nav labels the relay's pack ships; a custom label stays as written. */
+private fun builtinNavLabel(id: String): String? = when (id) {
+    "providers" -> "模型供应商"
+    else -> null
+}
+
+/** Localise a pack nav entry: known ids follow the interface language. */
+@Composable
+private fun packNavLabel(item: NavItem): String {
+    val builtin = builtinNavLabel(item.id)
+    return if (item.label.isBlank() || item.label == builtin) {
+        packText("nav.${item.id}", builtin ?: item.label)
+    } else {
+        item.label
+    }
+}
+
 /** The Chinese labels the app shipped before packs could declare their own sizes. */
 private fun builtinSettingsSizeLabel(id: String): String? = when (id) {
     "compact" -> "紧凑"
@@ -2422,7 +2440,14 @@ private fun SettingsDialog(
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text(item.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            // The pack's label is often the Chinese default; look it up
+                            // by id so a built-in entry follows the interface language,
+                            // while a hand-written label stays untouched.
+                            Text(
+                                packNavLabel(item),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
@@ -3402,7 +3427,11 @@ private fun DrawerContent(
                         modifier = Modifier.size(buttonIcon.dp),
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text(item.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        packNavLabel(item),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }

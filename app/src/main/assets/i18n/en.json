@@ -263,6 +263,9 @@
     "title": "Select model",
     "unknown": "Unknown"
   },
+  "nav": {
+    "providers": "Model providers"
+  },
   "notification": {
     "alertsChannel": "Needs attention",
     "alertsChannelDesc": "Extension awaiting confirmation, request failed",
