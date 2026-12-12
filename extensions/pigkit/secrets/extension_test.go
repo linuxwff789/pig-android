@@ -1,6 +1,7 @@
 package secrets
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -102,5 +103,46 @@ func TestParseYAMLReadsPlainAndRegex(t *testing.T) {
 	}
 	if entries[1].re == nil {
 		t.Fatalf("regex rule = %+v", entries[1])
+	}
+}
+
+// A user regex such as [A-Z0-9]{12} must not rewrite the hash inside a
+// placeholder, whether the placeholder came from an earlier rule or was
+// already in the text.
+func TestRulesCannotRewritePlaceholders(t *testing.T) {
+	hashRule := rule{re: regexp.MustCompile(`[A-Z0-9]{12}`), friendly: "HASH"}
+	e := testEngine(
+		rule{text: "sk-live-1234567890", friendly: "KEY"},
+		hashRule,
+	)
+	got, _ := e.maskString("use sk-live-1234567890")
+	if strings.Count(got, "$$") != 2 {
+		t.Fatalf("placeholder was rewritten: %q", got)
+	}
+	if !strings.Contains(got, "$$KEY_") {
+		t.Fatalf("placeholder missing: %q", got)
+	}
+	if strings.Contains(got, "$$HASH_") {
+		t.Fatalf("hash rule matched the placeholder: %q", got)
+	}
+}
+
+func TestExistingPlaceholderIsLeftAlone(t *testing.T) {
+	e := testEngine(rule{re: regexp.MustCompile(`[A-Z0-9]{12}`), friendly: "HASH"})
+	text := "keep $$OPENAI_API_KEY_HRECTVYGHIIX$$ as is"
+	got, changed := e.maskString(text)
+	if changed || got != text {
+		t.Fatalf("existing placeholder changed: %q", got)
+	}
+}
+
+func TestLiteralSecretInsidePlaceholderIsNotTouched(t *testing.T) {
+	// A secret that happens to look like the placeholder alphabet must not
+	// rewrite the placeholder text it appears in.
+	e := testEngine(rule{text: "ABCDEFGHIJKL", friendly: "LIT"})
+	text := "$$KEY_ABCDEFGHIJKL$$"
+	got, changed := e.maskString(text)
+	if changed || got != text {
+		t.Fatalf("placeholder rewritten: %q", got)
 	}
 }

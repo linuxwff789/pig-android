@@ -38,7 +38,9 @@
   friendlyName: CompanyToken
 ```
 
-少于 8 个字符的值不处理；`mode: replace` 的条目会被跳过。key 是 32 字节随机值，
+少于 8 个字符的值不处理；`mode: replace` 的条目会被跳过。规则依次执行时，文本里已有的
+占位符、以及前面规则刚生成的占位符，都会先换成不透明哨兵，后面规则（比如
+`[A-Z0-9]{12}` 这类形态）就不会改写占位符里的 hash。key 是 32 字节随机值，
 存在 `~/.pig/state/secret-placeholder.key`（`0600`，relay 首次使用时创建，扩展读取）。
 
 ## 映射只在内存里

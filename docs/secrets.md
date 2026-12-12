@@ -42,7 +42,9 @@ Rules come from:
 ```
 
 Values shorter than 8 characters are left alone; `mode: replace` entries are
-skipped. The key is random 32 bytes in `~/.pig/state/secret-placeholder.key`
+skipped. While the rules run, every placeholder already in the text — and every
+one produced by an earlier rule — is hidden behind an opaque sentinel, so a later
+rule (say a `[A-Z0-9]{12}` shape) cannot rewrite the hash inside it. The key is random 32 bytes in `~/.pig/state/secret-placeholder.key`
 (`0600`, created by the relay on first use, read by the extension).
 
 ## The mapping lives in memory

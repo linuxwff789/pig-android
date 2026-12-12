@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,10 @@ const (
 )
 
 var credentialEnvRe = regexp.MustCompile(`(?i)(?:KEY|SECRET|TOKEN|PASSWORD|PASS|AUTH|CREDENTIAL|PRIVATE|OAUTH)(?:_|$)`)
+
+// placeholderRe finds an already masked value so a later rule cannot rewrite
+// the hash inside it (a user regex such as [A-Z0-9]{12} would).
+var placeholderRe = regexp.MustCompile(`\$\$[A-Z0-9_]+\$\$`)
 
 // Built-in token shapes, matching the relay's display masking.
 var builtinSecretRe = regexp.MustCompile(
@@ -168,9 +173,20 @@ func (e *engine) maskLocked(value any) {
 
 // maskString replaces secrets and records their placeholders. It returns the
 // original string when nothing matched.
+//
+// Every placeholder — one that was already in the text and one produced by an
+// earlier rule — is swapped for an opaque sentinel while the remaining rules
+// run, so a rule can never match part of a placeholder and produce a nested or
+// broken one. This is the origin mask oh-my-pi keeps as a parallel string.
 func (e *engine) maskString(text string) (string, bool) {
 	if len(text) < minSecretLen {
 		return text, false
+	}
+	keeper := &placeholderKeeper{}
+	if strings.Contains(text, "$$") {
+		text = placeholderRe.ReplaceAllStringFunc(text, func(match string) string {
+			return keeper.add(match)
+		})
 	}
 	changed := false
 	for _, rule := range e.rules {
@@ -178,7 +194,7 @@ func (e *engine) maskString(text string) (string, bool) {
 			if !strings.Contains(text, rule.text) {
 				continue
 			}
-			text = strings.ReplaceAll(text, rule.text, e.remember(rule.text, rule.friendly))
+			text = strings.ReplaceAll(text, rule.text, keeper.add(e.remember(rule.text, rule.friendly)))
 			changed = true
 			continue
 		}
@@ -190,11 +206,36 @@ func (e *engine) maskString(text string) (string, bool) {
 				return match
 			}
 			changed = true
-			return e.remember(match, rule.friendly)
+			return keeper.add(e.remember(match, rule.friendly))
 		})
 	}
-	return text, changed
+	return keeper.restore(text), changed
 }
+
+// placeholderKeeper hides placeholders behind sentinels while rules run.
+type placeholderKeeper struct {
+	items []string
+}
+
+func (k *placeholderKeeper) add(value string) string {
+	k.items = append(k.items, value)
+	return "\x00" + strconv.Itoa(len(k.items)-1) + "\x00"
+}
+
+func (k *placeholderKeeper) restore(text string) string {
+	if len(k.items) == 0 {
+		return text
+	}
+	return sentinelRe.ReplaceAllStringFunc(text, func(match string) string {
+		index, err := strconv.Atoi(match[1 : len(match)-1])
+		if err != nil || index < 0 || index >= len(k.items) {
+			return match
+		}
+		return k.items[index]
+	})
+}
+
+var sentinelRe = regexp.MustCompile("\x00([0-9]+)\x00")
 
 // remember returns the stable placeholder for a secret and keeps the reverse
 // mapping for tool_call.
