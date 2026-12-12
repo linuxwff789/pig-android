@@ -146,8 +146,8 @@ func TestInstallEmbeddedPigkitExtractsAndRegisters(t *testing.T) {
 		t.Fatal(err)
 	}
 	packages := stringList(entries["packages"])
-	if len(packages) != 9 {
-		t.Fatalf("packages = %v, want the plan entry plus 8 pigkit ones", packages)
+	if len(packages) != 10 {
+		t.Fatalf("packages = %v, want the plan entry plus 9 pigkit ones", packages)
 	}
 	if packages[0] != "../../dev/pig-android/extensions/plan" {
 		t.Fatalf("existing entry was not preserved: %v", packages)

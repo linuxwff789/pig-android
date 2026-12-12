@@ -293,7 +293,7 @@ func normalizeModel(raw any, defaults ...map[string]any) (map[string]any, error)
 	}
 	id, _ := base["id"].(string)
 	if id == "" {
-		return nil, fmt.Errorf(i18n.T("model 缺少 id", "model is missing an id"))
+		return nil, fmt.Errorf("%s", i18n.T("model 缺少 id", "model is missing an id"))
 	}
 	merged := map[string]any{
 		"id":            id,

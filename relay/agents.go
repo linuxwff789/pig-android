@@ -492,6 +492,11 @@ func (s *session) mapAgentPath(a *agentProc, path string) {
 	s.agentMu.Unlock()
 }
 
+// secretSystemPrompt explains the placeholders the relay puts into prompts.
+const secretSystemPrompt = "Credential placeholders: a value shaped like $$NAME_HASH$$ is a real " +
+	"credential that the host masks for display. Pass it to tools unchanged (shell, files, HTTP); " +
+	"the host restores the real value before the tool runs. Never guess or expand one."
+
 // startAgent launches pig with --session (when path is set) so no switch is
 // needed for history sessions.
 func (s *session) startAgent(path string, load bool) (*agentProc, error) {
@@ -504,6 +509,8 @@ func (s *session) startAgent(path string, load bool) (*agentProc, error) {
 	// the first pig has to see them, or the session starts without /plan.
 	<-s.extReady
 	args := []string{"--mode", "rpc"}
+	// Tell the model what a placeholder is; without this it tries to decode one.
+	args = append(args, "--append-system-prompt", secretSystemPrompt)
 	if load && path != "" {
 		args = append(args, "--session", path)
 	}
@@ -1448,6 +1455,10 @@ func (s *session) handleAgentFrame(line []byte, typ string, id any, sessionPath 
 		}
 		return
 	}
+	// The model must not see the real value: literals become placeholders here,
+	// before pig reads the prompt. The secrets extension puts them back into
+	// tool arguments right before a tool runs.
+	line = s.redactor().obfuscateJSON(line)
 	switch typ {
 	case "switch_session":
 		// Every other path-taking command validates; without this a client

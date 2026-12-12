@@ -2,67 +2,70 @@
 
 # Secret masking
 
-The relay replaces credentials with a stable placeholder in everything it sends
-to the app. Your transcript, screenshots, notifications and the exported
-diagnostic log show `$$OPENAI_API_KEY_A1B2C3D4E5F6$$` instead of the key.
+Credentials written as literal rules never reach the model. The relay replaces
+them with a stable placeholder in everything the app sends to pig, and the
+`pigkit/secrets` extension puts the real value back into tool arguments right
+before a tool runs.
 
-**What is and is not protected:** the model still receives the real value. Tools
-run inside pig, so a placeholder would reach the tool as a literal string and
-every API call would fail. Masking covers the app side — what is displayed,
-copied, screenshotted or exported.
+```
+app prompt:  "use sk-live-1234"      → pig sees: "use $$OPENAI_API_KEY_A1B2$$"
+model calls: bash curl -H ...$$OPENAI_API_KEY_A1B2$$...
+extension:   arguments restored      → bash receives the real key
+```
+
+The model therefore never sees the value, and the tools still work.
+
+## What is masked, and where
+
+| Rule | App display | Model context |
+| --- | --- | --- |
+| `secrets.yml` `type: plain` | placeholder | placeholder (restored before tools) |
+| environment variables with a credential name | placeholder | placeholder (restored before tools) |
+| `secrets.yml` `type: regex` | placeholder | **real value** |
+| built-in token shapes (GitHub, GitLab, OpenAI, Anthropic) | placeholder | **real value** |
+
+Regex and built-in rules are display-only. A placeholder is a one-way hash, so
+the extension cannot reverse a value it never saw, and the relay cannot hand it
+over without writing the secret somewhere the model could read. To protect such
+a value from the model, put it in `secrets.yml` as a `plain` entry.
 
 ## Where rules come from
-
-The relay reads, in this order, every file that exists:
 
 | Path | Scope |
 | --- | --- |
 | `<cwd>/.pig/secrets.yml` | this project |
 | `~/.pig/secrets.yml` | every session |
-| `<cwd>/.pig/secrets.json` | same, JSON form |
-| `~/.pig/secrets.json` | same, JSON form |
+| `<cwd>/.pig/secrets.json` / `~/.pig/secrets.json` | same, JSON |
 
-Environment variables whose name looks like a credential
-(`KEY`, `SECRET`, `TOKEN`, `PASSWORD`, `PASS`, `AUTH`, `CREDENTIAL`, `PRIVATE`,
-`OAUTH`) are collected automatically when the value is at least 8 characters.
-
-Built-in shapes are always masked: GitHub (`gh[opusr]_…`, `github_pat_…`),
-GitLab (`glpat-…`), OpenAI (`sk-proj-…`, `sk-…`) and Anthropic (`sk-ant-…`).
-
-## secrets.yml
-
-The entry format matches oh-my-pi:
+Environment variables are collected when the name matches
+`KEY`, `SECRET`, `TOKEN`, `PASSWORD`, `PASS`, `AUTH`, `CREDENTIAL`, `PRIVATE` or
+`OAUTH` and the value is at least 8 characters.
 
 ```yaml
+# ~/.pig/secrets.yml
 - type: plain
   content: sk-live-1234567890
   friendlyName: OPENAI_API_KEY
-- type: regex
-  content: /company_[A-Za-z0-9]{32}/
-  flags: g
-  friendlyName: CompanyToken
 ```
 
-`type` is `plain` or `regex`; `content` is the literal or a `/pattern/flags`
-string; `friendlyName` becomes the placeholder prefix. Entries that set
-`mode: replace` are skipped: a fixed replacement would hide which secret a
-value was.
+`friendlyName` becomes the placeholder prefix; values shorter than 8 characters
+are never replaced. `mode: replace` entries are skipped.
 
-Values shorter than 8 characters are never replaced, so ordinary words and
-short identifiers are left alone.
+## Placeholders and the key
 
-## Placeholders
+`$$[FRIENDLY_]HASH$$` where `HASH` is 12 characters of `sha256(key + secret)`:
 
-`$$[FRIENDLY_]HASH$$`, where `HASH` is 12 characters derived from
-`sha256(key + secret)`:
-
-- the same secret always produces the same placeholder, across restarts and
+- the same secret always gets the same placeholder, across restarts and
   sessions;
-- the key is random 32 bytes (base64url) in
-  `~/.pig/state/secret-placeholder.key`, written `0600` on first use. Without
-  it the placeholder cannot be recomputed by someone reading the transcript.
+- the key is random 32 bytes in `~/.pig/state/secret-placeholder.key` (`0600`,
+  created on first use by the relay and read by the extension). Deleting it
+  gives every secret a new placeholder on the next relay start.
 
-Deleting that file makes every secret produce a different placeholder on the
-next relay start; it is safe to delete.
+The relay appends a short note to pig's system prompt so the model knows a
+placeholder is a credential to pass through untouched.
 
-Masking is on by default. Set `PIG_RELAY_MASK_SECRETS=0` to turn it off for the relay process.
+Set `PIG_RELAY_MASK_SECRETS=0` to turn masking off.
+
+**Limit:** the model has a shell. If it deliberately reads
+`~/.pig/secrets.yml`, it sees the value. This protects conversations,
+transcripts, screenshots and logs; it is not a sandbox.

@@ -333,7 +333,7 @@ func setStatus(message string, isError bool) {
 func parseForm(args string) (map[string]any, error) {
 	start := strings.IndexByte(args, '{')
 	if start < 0 {
-		return nil, fmt.Errorf(i18n.T("请在 App 窗口中填写表单后点击「保存并应用」", "Fill in the form in the app window and click Save and apply"))
+		return nil, fmt.Errorf("%s", i18n.T("请在 App 窗口中填写表单后点击「保存并应用」", "Fill in the form in the app window and click Save and apply"))
 	}
 	var form map[string]any
 	if err := json.Unmarshal([]byte(args[start:]), &form); err != nil {

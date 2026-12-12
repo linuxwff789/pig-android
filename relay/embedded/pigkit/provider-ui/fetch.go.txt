@@ -77,7 +77,7 @@ func runShell(command string) string {
 func fetchProviderModels(def map[string]any) ([]any, error) {
 	base := strings.TrimRight(str(def, "baseUrl"), "/")
 	if base == "" {
-		return nil, fmt.Errorf(i18n.T("baseUrl 为空", "baseUrl is empty"))
+		return nil, fmt.Errorf("%s", i18n.T("baseUrl 为空", "baseUrl is empty"))
 	}
 	url := str(def, "modelsUrl")
 	if url == "" {

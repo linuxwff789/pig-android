@@ -31,6 +31,16 @@ func TestPlaceholderIsStableAndUnguessable(t *testing.T) {
 	}
 }
 
+// The extension recomputes the placeholder from the same key; if the two
+// algorithms drift, tool arguments keep the placeholder and every API call
+// fails.
+func TestPlaceholderMatchesTheExtension(t *testing.T) {
+	r := testRedactor(secretRule{text: "sk-abcdef1234567890", friendly: "OPENAI_API_KEY"})
+	if got := r.placeholder("sk-abcdef1234567890", "OPENAI_API_KEY"); got != "$$OPENAI_API_KEY_HRECTVYGHIIX$$" {
+		t.Fatalf("placeholder = %q", got)
+	}
+}
+
 func TestRedactPrefersTheLongestMatch(t *testing.T) {
 	short := "abcdefgh"
 	long := "abcdefgh12345678"
@@ -134,5 +144,43 @@ func TestRegexRuleRedactsMatches(t *testing.T) {
 	got := r.redact("token company_abcdefghijklmnopqrstuvwxyz012345 ok")
 	if strings.Contains(got, "company_") {
 		t.Fatalf("regex secret leaked: %q", got)
+	}
+}
+
+func TestObfuscateReplacesLiteralsOnly(t *testing.T) {
+	re, err := compileSecretRegex(`sk-[a-z0-9]{10,}`, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := testRedactor(
+		secretRule{text: "literal-secret-123", friendly: "LIT"},
+		secretRule{regex: re, friendly: "RX"},
+	)
+	out := r.obfuscate("a literal-secret-123 and sk-abcdefghij")
+	if strings.Contains(out, "literal-secret-123") {
+		t.Fatalf("literal not replaced: %q", out)
+	}
+	if !strings.Contains(out, "sk-abcdefghij") {
+		t.Fatalf("regex rule must stay reversible=display-only: %q", out)
+	}
+}
+
+func TestObfuscateJSONLeavesCleanPayloadAlone(t *testing.T) {
+	r := testRedactor(secretRule{text: "literal-secret-123"})
+	payload := []byte(`{"type":"get_state","id":"1"}`)
+	if got := r.obfuscateJSON(payload); string(got) != string(payload) {
+		t.Fatalf("payload rewritten: %s", got)
+	}
+}
+
+func TestObfuscateJSONRewritesPrompt(t *testing.T) {
+	r := testRedactor(secretRule{text: "literal-secret-123", friendly: "LIT"})
+	payload := []byte(`{"type":"send_prompt","text":"use literal-secret-123 please"}`)
+	out := r.obfuscateJSON(payload)
+	if strings.Contains(string(out), "literal-secret-123") {
+		t.Fatalf("secret leaked to pig: %s", out)
+	}
+	if !strings.Contains(string(out), "$$LIT_") {
+		t.Fatalf("placeholder missing: %s", out)
 	}
 }

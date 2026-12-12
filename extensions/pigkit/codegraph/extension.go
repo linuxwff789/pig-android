@@ -502,7 +502,7 @@ func Extension() *sdk.Extension {
 	// twice, which is what made a new conversation wait about a minute.
 	e.OnSessionStart(func(ctx sdk.Context, _ map[string]any) (any, error) {
 		if _, err := exec.LookPath("codegraph"); err != nil {
-			ctx.Notify(notFoundMsg, "warning")
+			ctx.Notify(notFoundMsg(), "warning")
 			return nil, nil
 		}
 		syncIndexAsync(ctx)
