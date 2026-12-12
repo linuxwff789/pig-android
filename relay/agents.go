@@ -184,7 +184,9 @@ func (s *session) send(v any) error {
 	if out == nil {
 		return nil
 	}
-	return out.send(v)
+	// The app never needs the real value: secrets are replaced with a stable
+	// placeholder on the way out (see secrets.go).
+	return out.send(s.redactor().redactFrame(v))
 }
 
 func (s *session) sendRaw(payload []byte) error {
@@ -192,7 +194,7 @@ func (s *session) sendRaw(payload []byte) error {
 	if out == nil {
 		return nil
 	}
-	return out.sendRaw(payload)
+	return out.sendRaw(s.redactor().redactJSON(payload))
 }
 
 // dropOutput closes the current client connection after a write failure. There
