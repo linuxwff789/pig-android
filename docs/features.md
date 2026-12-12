@@ -93,11 +93,14 @@ the same loopback socket (protocol: `docs/protocol.md`).
 - **导出备份** writes a gzipped tar to `Download/Pig/pig-backup-<time>.tar.gz`
   on Android 10+ (MediaStore, no permission); older releases use the system save
   dialog. Two switches choose what goes in: **会话记录** (the bulk - tens of MB)
-  and **UI pack**; API keys, `models.json`, `settings.json`,
+  and **UI pack**; API keys, `secrets.yml`, `models.json`, `settings.json`,
   `custom-endpoints.json`, extensions and `~/.pig/state` are always included.
+  The root is the whole `~/.pig` tree, so a file added next to the config is
+  saved instead of being silently left out.
   The file therefore contains **plaintext secrets** - the dialog says so before
-  the first export. Binaries, `~/.pig/cache` (compiled Go extension runners),
-  crash output, logs and symlinks are skipped. So are copies the relay itself
+  the first export. The `pig` binary and `~/.pig/pig.bak-*`, `~/.pig/cache`
+  (compiled Go extension runners), `~/.pig/docs`, `~/.pig/backup(s)` and
+  `~/.pig/ui-pack-backups`, crash output, logs and symlinks are skipped. So are copies the relay itself
   wrote and recreates at start (`.embedded-hash` directories such as
   `agent/pigkit/<pkg>` and `agent/extensions/plan`); user packages without that
   marker stay in the archive.

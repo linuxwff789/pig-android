@@ -143,16 +143,22 @@ func (s *session) newBackupFilter(includeSessions, includeUI bool) backupFilter 
 }
 
 func (f backupFilter) roots() []string {
-	roots := []string{f.agentDir, f.stateDir}
-	if f.includeUI && f.uiDir != "" {
-		roots = append(roots, f.uiDir)
-	}
-	return roots
+	// One root: the whole ~/.pig tree. Regenerable and shipped content is
+	// skipped below, so a file a user drops next to the config (secrets.yml, a
+	// script) is included instead of being silently left out.
+	return []string{filepath.Dir(f.agentDir)}
 }
 
 func (f backupFilter) skipDir(path, name string) bool {
 	switch name {
 	case "node_modules", "__pycache__", ".git", "crash-output", "backups":
+		return true
+	case "backup", "cache", "tmp", "docs", "ui-pack-backups":
+		// Relay/maker output, caches and the shipped docs are rebuilt from the
+		// install; they only make the archive bigger.
+		return true
+	}
+	if !f.includeUI && f.uiDir != "" && path == f.uiDir {
 		return true
 	}
 	// Sessions are the bulk of the archive (tens of MB); a config-only backup
@@ -179,6 +185,10 @@ func (f backupFilter) relayManaged(path string) bool {
 func (f backupFilter) skipFile(path, name string) bool {
 	if strings.HasSuffix(name, ".log") || strings.HasSuffix(name, ".sock") ||
 		strings.HasSuffix(name, ".pid") || name == ".DS_Store" {
+		return true
+	}
+	// The pig binary and its ad-hoc backups are installed, not configured.
+	if name == "pig" || strings.HasPrefix(name, "pig.bak-") || strings.HasPrefix(name, "pig-") {
 		return true
 	}
 	// The marker and the module file are recreated with the embedded sources.

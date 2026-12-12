@@ -321,3 +321,50 @@ func TestBackupSkipsRelayManagedSources(t *testing.T) {
 		}
 	}
 }
+
+func backupArchiveNames(t *testing.T, s *session, sessions, ui bool) map[string]bool {
+	t.Helper()
+	var buf bytes.Buffer
+	if _, err := s.newBackupFilter(sessions, ui).write(&buf); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	gz, err := gzip.NewReader(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if err != nil {
+			break
+		}
+		names[hdr.Name] = true
+	}
+	return names
+}
+
+// A config file next to ~/.pig/agent (where secrets.yml lives) must be saved,
+// while the pig binary, caches and shipped docs are not.
+func TestBackupTakesWholePigTree(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, filepath.Join(home, ".pig", "secrets.yml"), "content: sk-live-1234567890")
+	writeFile(t, filepath.Join(home, ".pig", "pig.bak-1.0.0"), "binary")
+	writeFile(t, filepath.Join(home, ".pig", "cache", "big.bin"), "cache")
+	writeFile(t, filepath.Join(home, ".pig", "docs", "readme.md"), "docs")
+	writeFile(t, filepath.Join(home, ".pig", "backup", "old.tar.zst"), "backup")
+	writeFile(t, filepath.Join(home, ".pig", "agent", "settings.json"), "{}")
+
+	names := backupArchiveNames(t, testSession(t, home), false, false)
+	if !names[".pig/secrets.yml"] {
+		t.Fatalf("secrets.yml missing: %v", names)
+	}
+	if !names[".pig/agent/settings.json"] {
+		t.Fatalf("agent settings missing: %v", names)
+	}
+	for _, bad := range []string{".pig/pig.bak-1.0.0", ".pig/cache/big.bin", ".pig/docs/readme.md", ".pig/backup/old.tar.zst"} {
+		if names[bad] {
+			t.Fatalf("%s should be excluded: %v", bad, names)
+		}
+	}
+}

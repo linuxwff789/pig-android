@@ -75,10 +75,13 @@ app 的设计目标是能在锁屏、Doze 和进程被杀后存活：
 - **导出备份** 在 Android 10+ 把 gzip tar 写到
   `Download/Pig/pig-backup-<时间>.tar.gz`（MediaStore，不需要权限）；更老的系统
   走系统保存对话框。两个开关决定内容：**会话记录**（体积大头，几十 MB）和
-  **UI pack**；API key、`models.json`、`settings.json`、
-  `custom-endpoints.json`、扩展和 `~/.pig/state` 始终包含。因此文件里有
-  **明文密钥** —— 第一次导出前对话框会明确提示。二进制、`~/.pig/cache`（编译好的
-  Go 扩展 runner）、崩溃输出、日志和符号链接不打包。relay 自己写的、启动时会重建的
+  **UI pack**；API key、`secrets.yml`、`models.json`、`settings.json`、
+  `custom-endpoints.json`、扩展和 `~/.pig/state` 始终包含。备份根是整个
+  `~/.pig`，所以放在配置旁边的文件也会被收进来，而不是被悄悄漏掉。因此文件里有
+  **明文密钥** —— 第一次导出前对话框会明确提示。`pig` 本体和
+  `~/.pig/pig.bak-*`、`~/.pig/cache`（编译好的 Go 扩展 runner）、
+  `~/.pig/docs`、`~/.pig/backup(s)`、`~/.pig/ui-pack-backups`、
+  崩溃输出、日志和符号链接不打包。relay 自己写的、启动时会重建的
   副本也不打包（带 `.embedded-hash` 的目录，如 `agent/pigkit/<pkg>` 和
   `agent/extensions/plan`）；没有 marker 的用户包会保留。
 - **导入备份** 选择一个 `.tar.gz` 并确认一次。relay 先校验 checksum，把当前
