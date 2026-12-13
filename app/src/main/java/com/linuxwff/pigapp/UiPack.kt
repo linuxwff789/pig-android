@@ -130,6 +130,16 @@ data class UiSettingsLayout(
     val defaultSize: String = "standard",
     val sizes: List<UiSettingsSize> = defaultSettingsSizes,
     val showSizeSwitcher: Boolean = true,
+    /**
+     * Group card background, a theme token. `surfaceVariant` on the dialog's
+     * `surface` is one step up from the page, which is what makes a group
+     * read as a group. `none` gives the old flat look.
+     */
+    val cardColor: String = "surfaceVariant",
+    /** Group card corner radius in dp; 0 follows [UiTheme.cornerRadius]. */
+    val cardRadius: Int = 0,
+    /** Group heading colour, a theme token. */
+    val sectionColor: String = "primary",
 ) {
     /** The entry to use for [id], falling back to the pack default, then first. */
     fun resolve(id: String): UiSettingsSize =
@@ -1101,6 +1111,16 @@ object UiPackParser {
     ): UiSettingsLayout {
         val d = UiSettingsLayout()
         if (json == null) return d
+        fun token(key: String, fallback: String): String =
+            json.optString(key, fallback).takeIf { it.isNotBlank() } ?: fallback
+        val cardColor = token("cardColor", d.cardColor)
+        val cardRadius = json.optInt("cardRadius", d.cardRadius).coerceIn(0, 40)
+        val sectionColor = token("sectionColor", d.sectionColor)
+        fun withCard(layout: UiSettingsLayout) = layout.copy(
+            cardColor = cardColor,
+            cardRadius = cardRadius,
+            sectionColor = sectionColor,
+        )
         fun fraction(key: String, fallback: Float): Float =
             json.optDouble(key, fallback.toDouble()).toFloat().coerceIn(0.3f, 1f)
 
@@ -1130,28 +1150,32 @@ object UiPackParser {
         }
         if (sizes.isEmpty() && (json.has("width") || json.has("height"))) {
             // A single fixed size: no chips, the dialog is always this big.
-            return UiSettingsLayout(
-                defaultSize = "pack",
-                sizes = listOf(
-                    UiSettingsSize(
-                        "pack",
-                        json.optString("label").trim(),
-                        fraction("width", 0.92f),
-                        fraction("height", 0.82f),
+            return withCard(
+                UiSettingsLayout(
+                    defaultSize = "pack",
+                    sizes = listOf(
+                        UiSettingsSize(
+                            "pack",
+                            json.optString("label").trim(),
+                            fraction("width", 0.92f),
+                            fraction("height", 0.82f),
+                        ),
                     ),
+                    showSizeSwitcher = false,
                 ),
-                showSizeSwitcher = false,
             )
         }
-        if (sizes.isEmpty()) return d
+        if (sizes.isEmpty()) return withCard(d)
         val defaultSize = json.optString("defaultSize", d.defaultSize).trim()
         if (defaultSize.isNotBlank() && sizes.none { it.id == defaultSize }) {
             warnings.add("settings.defaultSize=$defaultSize 不在 sizes 中")
         }
-        return UiSettingsLayout(
-            defaultSize = defaultSize.takeIf { id -> sizes.any { it.id == id } } ?: sizes[0].id,
-            sizes = sizes,
-            showSizeSwitcher = json.optBoolean("showSizeSwitcher", sizes.size > 1),
+        return withCard(
+            UiSettingsLayout(
+                defaultSize = defaultSize.takeIf { id -> sizes.any { it.id == id } } ?: sizes[0].id,
+                sizes = sizes,
+                showSizeSwitcher = json.optBoolean("showSizeSwitcher", sizes.size > 1),
+            ),
         )
     }
 

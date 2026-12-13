@@ -202,6 +202,7 @@ import com.linuxwff.pigapp.UpdateChecker
 import com.linuxwff.pigapp.UpdateInfo
 import com.linuxwff.pigapp.UiLayout
 import com.linuxwff.pigapp.UiRequest
+import com.linuxwff.pigapp.UiSettingsLayout
 import com.linuxwff.pigapp.UiSkin
 import com.linuxwff.pigapp.UiToolCardAppearance
 import com.linuxwff.pigapp.WebDavClient
@@ -1578,6 +1579,7 @@ private fun SettingsDialog(
                     if (settingsTab == 0) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 SettingsSection(
+                                    settings = ui.uiPack.layout.settings,
                                     title = packText("settings.section.appearance", "外观与语言"),
                                     modifier = Modifier.padding(horizontal = 16.dp),
                                 ) {
@@ -1664,6 +1666,7 @@ private fun SettingsDialog(
                                             }
                                 }
                                 SettingsSection(
+                                    settings = ui.uiPack.layout.settings,
                                     title = packText("settings.section.connection", "连接"),
                                     modifier = Modifier.padding(horizontal = 16.dp),
                                 ) {
@@ -1802,6 +1805,7 @@ private fun SettingsDialog(
                     if (settingsTab == 1) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 SettingsSection(
+                                    settings = ui.uiPack.layout.settings,
                                     title = packText("settings.section.session", "会话行为"),
                                     modifier = Modifier.padding(horizontal = 16.dp),
                                 ) {
@@ -1950,6 +1954,7 @@ private fun SettingsDialog(
                                     }
                                 }
                                 SettingsSection(
+                                    settings = ui.uiPack.layout.settings,
                                     title = packText("settings.section.tuning", "压缩与重试"),
                                     modifier = Modifier.padding(horizontal = 16.dp),
                                 ) {
@@ -2091,6 +2096,7 @@ private fun SettingsDialog(
                     if (settingsTab == 2) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 SettingsSection(
+                                    settings = ui.uiPack.layout.settings,
                                     title = packText("settings.section.display", "显示与后台"),
                                     modifier = Modifier.padding(horizontal = 16.dp),
                                 ) {
@@ -2156,6 +2162,7 @@ private fun SettingsDialog(
                                     )
                                 }
                                 SettingsSection(
+                                    settings = ui.uiPack.layout.settings,
                                     title = packText("settings.section.data", "数据与扩展"),
                                     modifier = Modifier.padding(horizontal = 16.dp),
                                 ) {
@@ -2374,6 +2381,7 @@ private fun SettingsDialog(
                                     }
                                 }
                                 SettingsSection(
+                                    settings = ui.uiPack.layout.settings,
                                     title = packText("settings.section.maintenance", "备份与维护"),
                                     modifier = Modifier.padding(horizontal = 16.dp),
                                 ) {
@@ -2546,6 +2554,7 @@ private fun SettingsDialog(
                     if (settingsTab == 3) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 SettingsSection(
+                                    settings = ui.uiPack.layout.settings,
                                     title = packText("settings.section.about", "关于"),
                                     modifier = Modifier.padding(horizontal = 16.dp),
                                 ) {
@@ -2651,51 +2660,47 @@ private fun SettingsDialog(
                                             )
                                         }
                                     }
-                                }
-                                SettingsSection(
-                                    title = packText("settings.section.diagnostics", "诊断"),
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                ) {
+ 
+                                Text(
+                                    packText(
+                                        "settings.updateTermuxHint",
+                                        "App 检查的是 GitHub 最新 Release；pig / pig-relay 用上面的安装命令在 Termux 里更新，更新后到设置顶部点「重启 relay」。",
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = scheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    packText("settings.packInfo", "UI pack: {name} v{version} · {files} files")
+                                        .replace("{name}", ui.uiPack.name)
+                                        .replace("{version}", ui.uiPack.version.toString())
+                                        .replace("{files}", ui.uiPackFiles.toString()),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = scheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    packText("settings.packHash", "{hash} · cwd {cwd}")
+                                        .replace(
+                                            "{hash}",
+                                            ui.uiPackHash.take(8).ifBlank { packText("settings.noPack", "no pack") },
+                                        )
+                                        .replace("{cwd}", vm.cwd),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = scheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                )
+                                if (ui.sessionId.isNotBlank()) {
                                     Text(
-                                        packText(
-                                            "settings.updateTermuxHint",
-                                            "App 检查的是 GitHub 最新 Release；pig / pig-relay 用上面的安装命令在 Termux 里更新，更新后到设置顶部点「重启 relay」。",
-                                        ),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = scheme.onSurfaceVariant,
-                                    )
-                                    Text(
-                                        packText("settings.packInfo", "UI pack: {name} v{version} · {files} files")
-                                            .replace("{name}", ui.uiPack.name)
-                                            .replace("{version}", ui.uiPack.version.toString())
-                                            .replace("{files}", ui.uiPackFiles.toString()),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = scheme.onSurfaceVariant,
-                                    )
-                                    Text(
-                                        packText("settings.packHash", "{hash} · cwd {cwd}")
-                                            .replace(
-                                                "{hash}",
-                                                ui.uiPackHash.take(8).ifBlank { packText("settings.noPack", "no pack") },
-                                            )
-                                            .replace("{cwd}", vm.cwd),
+                                        packText("settings.sessionInfo", "会话 {id} · {file}")
+                                            .replace("{id}", ui.sessionId.take(8))
+                                            .replace("{file}", ui.sessionFile.substringAfterLast('/')),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = scheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
-                                    if (ui.sessionId.isNotBlank()) {
-                                        Text(
-                                            packText("settings.sessionInfo", "会话 {id} · {file}")
-                                                .replace("{id}", ui.sessionId.take(8))
-                                                .replace("{file}", ui.sessionFile.substringAfterLast('/')),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = scheme.onSurfaceVariant.copy(alpha = 0.8f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    ui.uiPackError?.let {
-                                        Text(it, style = MaterialTheme.typography.labelSmall, color = scheme.error)
-                                    }
+                                }
+                                ui.uiPackError?.let {
+                                    Text(it, style = MaterialTheme.typography.labelSmall, color = scheme.error)
+                                }
                                 }
                             }
                     }
@@ -3291,14 +3296,17 @@ private fun SettingNumberRow(
 @Composable
 private fun SettingsSection(
     title: String,
+    settings: UiSettingsLayout,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    val scheme = MaterialTheme.colorScheme
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = scheme.surfaceContainerLow,
+        shape = RoundedCornerShape(
+            (if (settings.cardRadius > 0) settings.cardRadius else packTheme().cornerRadius)
+                .coerceAtLeast(4).dp,
+        ),
+        color = packColor(settings.cardColor),
         tonalElevation = 0.dp,
     ) {
         Column(
@@ -3308,7 +3316,7 @@ private fun SettingsSection(
             Text(
                 title,
                 style = MaterialTheme.typography.titleSmall,
-                color = scheme.primary,
+                color = packColor(settings.sectionColor),
             )
             content()
         }

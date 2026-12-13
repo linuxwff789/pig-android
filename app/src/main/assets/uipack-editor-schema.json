@@ -5275,6 +5275,75 @@
           "type": "bool",
           "label": "尺寸切换",
           "default": true
+        },
+        {
+          "key": "cardColor",
+          "path": [
+            "settings",
+            "cardColor"
+          ],
+          "type": "token",
+          "label": "cardColor",
+          "default": "surfaceVariant",
+          "options": [
+            "primary",
+            "secondary",
+            "tertiary",
+            "onPrimary",
+            "onSurface",
+            "onSurfaceVariant",
+            "surface",
+            "surfaceVariant",
+            "background",
+            "outline",
+            "outlineVariant",
+            "error",
+            "success",
+            "warning",
+            "none",
+            "transparent"
+          ]
+        },
+        {
+          "key": "cardRadius",
+          "path": [
+            "settings",
+            "cardRadius"
+          ],
+          "type": "int",
+          "label": "卡片圆角",
+          "default": 0,
+          "min": 0,
+          "max": 64,
+          "step": 1
+        },
+        {
+          "key": "sectionColor",
+          "path": [
+            "settings",
+            "sectionColor"
+          ],
+          "type": "token",
+          "label": "sectionColor",
+          "default": "primary",
+          "options": [
+            "primary",
+            "secondary",
+            "tertiary",
+            "onPrimary",
+            "onSurface",
+            "onSurfaceVariant",
+            "surface",
+            "surfaceVariant",
+            "background",
+            "outline",
+            "outlineVariant",
+            "error",
+            "success",
+            "warning",
+            "none",
+            "transparent"
+          ]
         }
       ]
     },

@@ -1265,6 +1265,12 @@ still the source of the built-in pack and of hot reloads.
     fall back to the first preset).
   - `showSizeSwitcher`: `false` hides the chips; defaults to `true` when more
     than one size is declared.
+  - `cardColor`: theme token for the background of each settings group card
+    (`surfaceVariant`, the default, is one step above the dialog; `none` gives
+    the flat list look).
+  - `cardRadius`: card corner radius in dp; `0` (the default) follows the
+    theme's `cornerRadius`.
+  - `sectionColor`: theme token for the group headings (`primary` by default).
   - Giving only `width`/`height` (no `sizes`) pins a single size and hides the
     chips — that is the way to make the dialog always full screen or always
     narrow.

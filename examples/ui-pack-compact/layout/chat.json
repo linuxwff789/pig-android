@@ -151,7 +151,10 @@
         "width": 0.99,
         "height": 0.96
       }
-    ]
+    ],
+    "cardColor": "surfaceVariant",
+    "cardRadius": 0,
+    "sectionColor": "primary"
   },
   "skinSwitcher": {
     "show": true,
