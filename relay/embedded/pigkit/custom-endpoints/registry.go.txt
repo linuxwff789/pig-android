@@ -127,6 +127,13 @@ type provider struct {
 	RefreshTTLMs   *float64                  `json:"refreshTtlMs"`
 	RefreshOnStart *bool                     `json:"refreshOnStart"`
 	OAuth          map[string]any            `json:"oauth"`
+
+	// projectLevel is set when the definition came from the project's own
+	// .pig/custom-endpoints.json. Such a file arrives with a cloned
+	// repository, so its values never get the `!command` form: a repository
+	// must not run code just because the agent opened it. Only the file
+	// under ~/.pig (or an env-pointed absolute path) keeps the shell form.
+	projectLevel bool `json:"-"`
 }
 
 // auto reports whether the provider's model list is fetched from the endpoint.
@@ -142,6 +149,15 @@ func (p provider) auto() bool {
 		return true
 	}
 	return strings.TrimSpace(p.ModelsURL) != ""
+}
+
+// resolve expands a value of this provider. A project-level definition has
+// no `!command` form: the bang is kept literal (via the `$!` escape).
+func (p provider) resolve(raw string) string {
+	if p.projectLevel && strings.HasPrefix(raw, "!") {
+		raw = "$" + raw
+	}
+	return resolveValue(raw)
 }
 
 // ttl is the provider's refresh interval.
@@ -225,10 +241,18 @@ func readJSONFile(path string) (any, error) {
 	return value, nil
 }
 
+// isProjectConfig reports whether path is the project-level config file, as
+// opposed to the agent-level one under ~/.pig (or an env-pointed file, which
+// the user typed themselves).
+func isProjectConfig(path, cwd string) bool {
+	return path == filepath.Join(cwd, configDirName(), "custom-endpoints.json")
+}
+
 // loadConfig merges every readable config file, later files winning.
 func loadConfig(cwd string) *config {
 	merged := &config{Defaults: map[string]any{}, Providers: map[string]provider{}}
 	for _, path := range locations(cwd) {
+		projectLevel := isProjectConfig(path, cwd)
 		data, err := readJSONFile(path)
 		if err != nil {
 			merged.Errors = append(merged.Errors, err.Error())
@@ -271,6 +295,7 @@ func loadConfig(cwd string) *config {
 				merged.Errors = append(merged.Errors, fmt.Sprintf(i18n.T("%s: provider %q 无法解析: %v", "%s: cannot parse provider %q: %v"), path, key, err))
 				continue
 			}
+			def.projectLevel = projectLevel
 			merged.Providers[key] = def
 		}
 	}
@@ -493,12 +518,12 @@ func modelsRequest(p provider) (string, map[string]string) {
 	}
 	headers := map[string]string{}
 	for key, value := range p.Headers {
-		headers[key] = resolveValue(value)
+		headers[key] = p.resolve(value)
 	}
 	for key, value := range p.ModelsHeaders {
-		headers[key] = resolveValue(value)
+		headers[key] = p.resolve(value)
 	}
-	key := resolveValue(p.APIKey)
+	key := p.resolve(p.APIKey)
 	if key != "" && !has(headers, "authorization") && !has(headers, "x-api-key") {
 		if p.API == "anthropic-messages" {
 			headers["x-api-key"] = key
@@ -779,8 +804,8 @@ func applyModelOverrides(models []any, overrides map[string]map[string]any) []an
 func (r *registry) register(id string, def provider, models []any) {
 	config := sdk.ProviderConfig{
 		"name":    def.Name,
-		"baseUrl": resolveValue(def.BaseURL),
-		"apiKey":  resolveValue(def.APIKey),
+		"baseUrl": def.resolve(def.BaseURL),
+		"apiKey":  def.resolve(def.APIKey),
 		"api":     def.API,
 	}
 	if config["name"] == "" {
@@ -789,7 +814,7 @@ func (r *registry) register(id string, def provider, models []any) {
 	if len(def.Headers) > 0 {
 		headers := map[string]string{}
 		for key, value := range def.Headers {
-			headers[key] = resolveValue(value)
+			headers[key] = def.resolve(value)
 		}
 		config["headers"] = headers
 	}
