@@ -78,6 +78,14 @@ func Extension() *sdk.Extension {
 		if messages, ok := data["messages"].([]any); ok {
 			eng.maskValue(messages, ctx.Cwd())
 		}
+		// The system prompt carries text the user never typed into a message:
+		// pi-memory injects MEMORY.md here, and a memory_write that carried a
+		// secret was unmasked on its way to the tool, so the file holds the
+		// literal value. Mask every section the same way. The sections pointer
+		// is the live list pi renders, so the edit is what the model sees.
+		if options, ok := data["systemPromptOptions"].(map[string]any); ok {
+			eng.maskPrompt(options["sections"], ctx.Cwd())
+		}
 		return nil, nil
 	})
 	ext.OnEvent(sdk.EventToolCall, func(ctx sdk.Context, data map[string]any) (any, error) {
@@ -152,6 +160,28 @@ func (e *engine) maskValue(value any, cwd string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.maskLocked(value)
+}
+
+// maskPrompt masks the secret inside every system prompt section. pi hands
+// the extension a *sdk.SystemPromptSections that points at the live list, so
+// the Value is rewritten in place; anything else (a test slice, an unknown
+// shape) is walked generically.
+func (e *engine) maskPrompt(value any, cwd string) {
+	if value == nil {
+		return
+	}
+	if sections, ok := value.(*sdk.SystemPromptSections); ok && sections != nil {
+		e.refresh(cwd)
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		for i := range *sections {
+			if masked, changed := e.maskString((*sections)[i].Value); changed {
+				(*sections)[i].Value = masked
+			}
+		}
+		return
+	}
+	e.maskValue(value, cwd)
 }
 
 func (e *engine) unmaskValue(value any, cwd string) {

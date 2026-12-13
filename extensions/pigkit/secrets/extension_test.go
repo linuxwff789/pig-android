@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/MichaelKinsy/PiG/extensions/sdk"
 )
 
 func writeSecretFile(t *testing.T, home, body string) {
@@ -203,5 +205,34 @@ func TestShortSkTokenIsMasked(t *testing.T) {
 	got, changed := e.maskString("token " + token + " end")
 	if !changed || strings.Contains(got, token) {
 		t.Fatalf("token not masked: %q", got)
+	}
+}
+
+// pi-memory writes MEMORY.md into a system prompt section. A secret that was
+// typed in chat, masked for the model, then unmasked into memory_write lands
+// in that file literally - and would reach the model on every later turn.
+func TestMaskCoversSystemPromptSections(t *testing.T) {
+	secret := "sk-live-1234567890"
+	e := testEngine(rule{text: secret, friendly: "KEY"})
+	// A cwd the engine has already checked keeps refresh from reloading the
+	// rules from disk; the test engine is the rule set here.
+	e.cwd, e.checked = "/proc", time.Now()
+	sections := &sdk.SystemPromptSections{
+		{Name: "memory", Value: "## Memory\nAPI_KEY=" + secret + "\n"},
+		{Name: "tools", Value: "plain"},
+	}
+	e.maskPrompt(sections, "/proc")
+	if got := (*sections)[0].Value; strings.Contains(got, secret) || !strings.Contains(got, "$$KEY_") {
+		t.Fatalf("section not masked: %q", got)
+	}
+	if got := (*sections)[1].Value; got != "plain" {
+		t.Fatalf("untouched section changed: %q", got)
+	}
+	// The mask is a round trip: a later tool call that repeats the placeholder
+	// still gets the real value.
+	input := map[string]any{"path": (*sections)[0].Value}
+	e.unmaskValue(input, "/proc")
+	if got := input["path"].(string); !strings.Contains(got, secret) {
+		t.Fatalf("placeholder not restored: %q", got)
 	}
 }
