@@ -35,6 +35,16 @@ func offline() bool {
 	return false
 }
 
+// literalValue neutralizes the `!command` form for a value that came from a
+// form or a socket frame. Only a file the user wrote under ~/.pig gets the
+// shell form; see resolveValue for the `$!` escape.
+func literalValue(raw string) string {
+	if strings.HasPrefix(raw, "!") {
+		return "$" + raw
+	}
+	return raw
+}
+
 // resolveValue expands `!command`, `$ENV` and `${ENV}`. `$$` and `$!` are
 // escapes for a literal `$` and `!`.
 func resolveValue(raw string) string {

@@ -106,7 +106,10 @@ func save(ctx sdk.Context, form map[string]any) error {
 		"api":     api,
 	}
 	if key != "" {
-		def["apiKey"] = key
+		// The form came over the socket: the key is literal, never a
+		// `!command`. `$!` is the escape resolveValue understands, so the
+		// bang survives the save, the fetch below and the registry at load.
+		def["apiKey"] = literalValue(key)
 	}
 
 	var static []any

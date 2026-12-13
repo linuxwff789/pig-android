@@ -233,7 +233,11 @@ func (s *session) saveProvider(id any, entry map[string]any) {
 	} else if key := providerString(entry, "apiKey"); key != "" {
 		// A blank key means "keep the stored one": the app never receives the
 		// secret back, so it cannot round-trip it.
-		def["apiKey"] = key
+		//
+		// The value came over the socket, so it is a literal key, never a
+		// `!command`: literalProviderValue keeps the bang. Only a file the user
+		// wrote under ~/.pig gets the shell form.
+		def["apiKey"] = literalProviderValue(key)
 	}
 	modelsURL := strings.TrimRight(providerString(entry, "modelsUrl"), "/")
 	if auto {

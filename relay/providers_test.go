@@ -8,6 +8,51 @@ import (
 	"testing"
 )
 
+// The same guarantee for the save path: the key is persisted with the bang
+// kept, so neither the auto-fetch after the save nor the auth sync at the
+// next start runs it.
+func TestSavedProviderKeyNeverRunsShell(t *testing.T) {
+	home := t.TempDir()
+	s := testSession(t, home)
+	if err := os.MkdirAll(filepath.Join(home, ".pig", "agent"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "pwned")
+	var gotAuth string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"data":[{"id":"m"}]}`))
+	}))
+	defer server.Close()
+
+	s.saveProvider("save-bang", map[string]any{
+		"id":      "x",
+		"name":    "X",
+		"baseUrl": server.URL + "/v1",
+		"api":     "openai-completions",
+		"apiKey":  "!touch " + marker,
+		"auto":    true,
+	})
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a saved apiKey executed a shell command")
+	}
+	if want := "Bearer !touch " + marker; gotAuth != want {
+		t.Fatalf("Authorization = %q, want %q", gotAuth, want)
+	}
+	configPath, _, _ := s.providerPaths()
+	store, err := readJSONObjectFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	def, _ := providerMapOf(store)["x"].(map[string]any)
+	if def == nil || def["apiKey"] != "$!touch "+marker {
+		t.Fatalf("stored key = %#v, want the literal escape", def)
+	}
+	if got := expandProviderValue(providerString(def, "apiKey")); got != "!touch "+marker {
+		t.Fatalf("stored key expands to %q, want the literal bang", got)
+	}
+}
+
 func TestSaveAutoFetchesModelsWhenCacheIsMissing(t *testing.T) {
 	home := t.TempDir()
 	s := testSession(t, home)
