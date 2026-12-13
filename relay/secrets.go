@@ -37,7 +37,7 @@ const (
 
 // Built-in shapes: GitHub, GitLab, OpenAI and Anthropic tokens.
 var builtinSecretRe = regexp.MustCompile(
-	`(?i)(?:gh[opusr]_[a-z0-9_*]{36,}|github_pat_[a-z0-9_*]{36,}|glpat-[a-z0-9_*-]{20,}|sk-proj-[a-z0-9_*-]{36,}|sk-ant-[a-z0-9_*-]{36,}|sk-[a-z0-9_*-]{48,})`,
+	`(?i)(?:gh[opusr]_[a-z0-9_*]{36,}|github_pat_[a-z0-9_*]{36,}|glpat-[a-z0-9_*-]{20,}|sk-proj-[a-z0-9_*-]{36,}|sk-ant-[a-z0-9_*-]{36,}|sk-[a-z0-9_*-]{20,})`,
 )
 
 // Names that mark an environment variable as a credential.

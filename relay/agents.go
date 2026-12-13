@@ -492,10 +492,11 @@ func (s *session) mapAgentPath(a *agentProc, path string) {
 	s.agentMu.Unlock()
 }
 
-// secretSystemPrompt explains the placeholders the relay puts into prompts.
+// secretSystemPrompt explains the placeholders the agent extension puts into
+// the provider context.
 const secretSystemPrompt = "Credential placeholders: a value shaped like $$NAME_HASH$$ is a real " +
-	"credential that the host masks for display. Pass it to tools unchanged (shell, files, HTTP); " +
-	"the host restores the real value before the tool runs. Never guess or expand one."
+	"credential that the agent masks in your context. Pass it to tools unchanged (shell, files, HTTP); " +
+	"the agent restores the real value before the tool runs. Never guess or expand one."
 
 // startAgent launches pig with --session (when path is set) so no switch is
 // needed for history sessions.

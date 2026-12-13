@@ -146,3 +146,10 @@ func TestRegexRuleRedactsMatches(t *testing.T) {
 		t.Fatalf("regex secret leaked: %q", got)
 	}
 }
+
+func TestBuiltinSkShapeMatchesShortKey(t *testing.T) {
+	token := "sk-" + strings.Repeat("a", 20)
+	if !builtinSecretRe.MatchString(token) {
+		t.Fatalf("a %d-character sk- key is not masked for display", len(token))
+	}
+}
