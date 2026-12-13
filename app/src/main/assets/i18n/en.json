@@ -673,7 +673,8 @@
     "title": "Termux backend is not ready",
     "titleUpdate": "Updating relay",
     "uninstalled": "Uninstalled pig and pig-relay from Termux{data}.",
-    "skipInstall": "Install stuck? Skip it and enter in safe mode"
+    "safeStart": "Start in safe mode",
+    "safeStartHint": "Use it when the install is stuck or an extension keeps pig from starting: enter safe mode without waiting for the install to finish."
   },
   "skin": {
     "title": "Skin"

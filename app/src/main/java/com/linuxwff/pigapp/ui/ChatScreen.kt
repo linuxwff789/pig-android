@@ -1077,14 +1077,21 @@ private fun SetupDialog(ui: AppUiState, vm: AppViewModel) {
                         style = MaterialTheme.typography.labelSmall,
                         color = scheme.onSurfaceVariant,
                     )
-                    TextButton(onClick = vm::skipInstall) {
-                        ButtonText(
-                            packText(
-                                "setup.skipInstall",
-                                "安装卡住了？跳过并以安全模式进入",
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                        )
+                    Text(
+                        packText(
+                            "setup.safeStartHint",
+                            "安装卡住、或扩展导致 pig 起不来时用：不等安装完成，先以安全模式进入。",
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = vm::skipInstall) {
+                            ButtonText(
+                                packText("setup.safeStart", "安全模式启动"),
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
                     }
                 }
                 Text(
