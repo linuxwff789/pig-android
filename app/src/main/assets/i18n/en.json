@@ -822,6 +822,7 @@
     },
     "running": "Running…",
     "showAll": "Show all {count}",
+    "skippedBefore": "{count} earlier calls skipped",
     "summary": "Summary"
   },
   "uninstall": {

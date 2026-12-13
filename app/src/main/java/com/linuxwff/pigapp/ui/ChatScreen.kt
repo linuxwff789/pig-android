@@ -48,6 +48,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -164,6 +165,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.material.icons.filled.ContentCopy
@@ -5174,7 +5176,19 @@ private fun ToolGroupCard(
             if (expanded) {
                 Spacer(Modifier.height(6.dp))
                 val limit = if (showAll) tools.size else GROUP_PAGE
-                tools.take(limit).forEachIndexed { index, tool ->
+                val hitIndex = revealedTool?.let { hit -> tools.indexOfFirst { it === hit } } ?: -1
+                val windowStart = if (hitIndex >= limit) (hitIndex / limit) * limit else 0
+                val window = tools.drop(windowStart).take(limit)
+                if (windowStart > 0) {
+                    Text(
+                        packText("tool.skippedBefore", "已省略前面的 {count} 个调用")
+                            .replace("{count}", windowStart.toString()),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
+                window.forEachIndexed { index, tool ->
                     if (index > 0) Spacer(Modifier.height(6.dp))
                     ToolCard(
                         tool,
@@ -5185,8 +5199,13 @@ private fun ToolGroupCard(
                         onUserRead,
                         onNeedImages = { onLoadImages(tool) },
                         reveal = tool === revealedTool,
+                        query = if (tool === revealedTool) hitQuery else "",
                     )
                 }
+                // The paged window must contain the hit: with 130 calls in a
+                // group and the match at #90, `take(25)` opened the group and
+                // then showed nothing. The page the hit is in is shown instead,
+                // and the rows before it are elided with a note.
                 if (!showAll && tools.size > limit) {
                     TextButton(onClick = { showAll = true }) {
                         Text(
@@ -5980,6 +5999,7 @@ private fun highlightedTextOf(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ThinkingPart(
     id: String,
@@ -6011,6 +6031,16 @@ private fun ThinkingPart(
         if (userChoice) return@LaunchedEffect
         open = if (streaming) style.expandWhileStreaming else !style.collapsedByDefault
     }
+    // A search hit opens a block that may be taller than the viewport, after
+    // the list's row-centring already ran. The block brings itself into view
+    // once the reasoning has laid out.
+    val bring = remember("reveal") { BringIntoViewRequester() }
+    LaunchedEffect(reveal, open) {
+        if (reveal && open) {
+            withFrameNanos { }
+            runCatching { bring.bringIntoView() }
+        }
+    }
     val radius = if (style.radius >= 0) style.radius else 10
     val background = when (style.background) {
         "surface" -> scheme.surface
@@ -6026,6 +6056,7 @@ private fun ThinkingPart(
     Column(
         Modifier
             .fillMaxWidth()
+            .bringIntoViewRequester(bring)
             .clip(RoundedCornerShape(radius.dp))
             .background(background.copy(alpha = style.backgroundAlpha)),
     ) {
@@ -6532,6 +6563,7 @@ private fun toolTiming(message: ChatMsg, showTimestamps: Boolean, elapsedMs: Lon
     return parts.joinToString(" · ")
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ToolCard(
     message: ChatMsg,
@@ -6543,6 +6575,36 @@ private fun ToolCard(
     onNeedImages: () -> Unit = {},
     /** A search hit landed in this card: show its body, not just the summary. */
     reveal: Boolean = false,
+    /** The search term, marked where it occurs in this card's body. */
+    query: String = "",
+) {
+    // A search hit opens this card, and an opened card is taller than the
+    // viewport: the list's row-centring had already run by the time the body
+    // laid out, so the match ended up below the fold. The card brings its own
+    // body into view once it has a size, however late that is.
+    val bring = remember("reveal") { BringIntoViewRequester() }
+    LaunchedEffect(reveal) {
+        if (reveal) {
+            withFrameNanos { }
+            runCatching { bring.bringIntoView() }
+        }
+    }
+    Box(Modifier.bringIntoViewRequester(bring)) {
+        ToolCardBody(message, mode, cornerRadius, showTimestamps, onToolModeAll, onUserRead, onNeedImages, reveal, query)
+    }
+}
+
+@Composable
+private fun ToolCardBody(
+    message: ChatMsg,
+    mode: String,
+    cornerRadius: Int,
+    showTimestamps: Boolean,
+    onToolModeAll: (String) -> Unit,
+    onUserRead: () -> Unit,
+    onNeedImages: () -> Unit,
+    reveal: Boolean,
+    query: String,
 ) {
     var viewMode by remember(message.id, mode) {
         mutableStateOf(
@@ -6828,16 +6890,19 @@ private fun ToolCard(
                             view.diff.lineSequence().take(components.toolSummaryLines).joinToString("\n"),
                             cornerRadius,
                             components.toolSummaryLines,
+            query,
                         )
                         view.summary.isNotBlank() -> CodeBlock(
                             view.summary,
                             cornerRadius,
                             components.toolSummaryLines,
+            query,
                         )
                         view.expanded.isNotBlank() -> CodeBlock(
                             view.expanded,
                             cornerRadius,
                             components.toolSummaryLines,
+            query,
                         )
                     }
                 }
@@ -6848,16 +6913,19 @@ private fun ToolCard(
                             view.diff,
                             cornerRadius,
                             components.toolExpandedLines,
+            query,
                         )
                         view.expanded.isNotBlank() -> CodeBlock(
                             view.expanded,
                             cornerRadius,
                             components.toolExpandedLines,
+            query,
                         )
                         view.summary.isNotBlank() -> CodeBlock(
                             view.summary,
                             cornerRadius,
                             components.toolExpandedLines,
+            query,
                         )
                     }
                 }
@@ -6914,7 +6982,13 @@ private fun ToolModeChip(
 }
 
 @Composable
-private fun CodeBlock(text: String, cornerRadius: Int, maxLines: Int = 200) {
+private fun CodeBlock(
+    text: String,
+    cornerRadius: Int,
+    maxLines: Int = 200,
+    /** A search hit inside this block: the term is marked where it occurs. */
+    query: String = "",
+) {
     if (text.isBlank()) return
     val body = remember(text, maxLines) {
         val shown = text.lineSequence().take(maxLines).toList()
@@ -6923,6 +6997,14 @@ private fun CodeBlock(text: String, cornerRadius: Int, maxLines: Int = 200) {
     }
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape((cornerRadius / 2).coerceAtLeast(6).dp)
+    val annotated = remember(body, query) {
+        highlightedTextOf(
+            body,
+            query,
+            mark = scheme.primary.copy(alpha = 0.32f),
+            ink = scheme.onSurface,
+        )
+    }
     Box(
         Modifier
             .fillMaxWidth()
@@ -6933,7 +7015,7 @@ private fun CodeBlock(text: String, cornerRadius: Int, maxLines: Int = 200) {
             .horizontalScroll(rememberScrollState()),
     ) {
         Text(
-            body,
+            annotated,
             fontFamily = packCodeFont(),
             fontSize = 11.sp,
             softWrap = false,
@@ -6942,7 +7024,13 @@ private fun CodeBlock(text: String, cornerRadius: Int, maxLines: Int = 200) {
 }
 
 @Composable
-private fun DiffBlock(diff: String, cornerRadius: Int, maxLines: Int = 200) {
+private fun DiffBlock(
+    diff: String,
+    cornerRadius: Int,
+    maxLines: Int = 200,
+    /** A search hit inside this diff: the term is marked where it occurs. */
+    query: String = "",
+) {
     if (diff.isBlank()) return
     val scheme = MaterialTheme.colorScheme
     val theme = packTheme()
@@ -6950,7 +7038,29 @@ private fun DiffBlock(diff: String, cornerRadius: Int, maxLines: Int = 200) {
     val addedColor = packColor(appearance.diffAddColor)
     val removedColor = packColor(appearance.diffRemoveColor)
     val contextColor = packColor(appearance.diffContextColor)
-    val annotated = remember(diff, addedColor, removedColor, contextColor, maxLines) {
+    val mark = scheme.primary.copy(alpha = 0.32f)
+    val needle = query.trim()
+    // Mark the term with a background so the diff colour underneath still reads.
+    val marked: (String) -> AnnotatedString = { line ->
+        if (needle.isEmpty()) {
+            AnnotatedString(line)
+        } else {
+            buildAnnotatedString {
+                var from = 0
+                var at = line.indexOf(needle, 0, ignoreCase = true)
+                while (at >= 0) {
+                    append(line.substring(from, at))
+                    pushStyle(SpanStyle(background = mark, fontWeight = FontWeight.Bold))
+                    append(line.substring(at, at + needle.length))
+                    pop()
+                    from = at + needle.length
+                    at = line.indexOf(needle, from, ignoreCase = true)
+                }
+                append(line.substring(from))
+            }
+        }
+    }
+    val annotated = remember(diff, addedColor, removedColor, contextColor, maxLines, query) {
         val lines = diff.lineSequence().take(maxLines).toList()
         val truncated = diff.lineSequence().count() > maxLines
         buildAnnotatedString {
@@ -6961,7 +7071,7 @@ private fun DiffBlock(diff: String, cornerRadius: Int, maxLines: Int = 200) {
                     else -> contextColor
                 }
                 withStyle(SpanStyle(color = color)) {
-                    append(line.ifEmpty { " " })
+                    append(marked(line.ifEmpty { " " }))
                 }
                 if (index != lines.lastIndex) append("\n")
             }

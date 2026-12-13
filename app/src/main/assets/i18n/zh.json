@@ -822,6 +822,7 @@
     },
     "running": "运行中…",
     "showAll": "显示全部 {count} 个",
+    "skippedBefore": "已省略前面的 {count} 个调用",
     "summary": "摘要"
   },
   "uninstall": {
