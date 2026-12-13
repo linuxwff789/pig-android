@@ -3748,6 +3748,8 @@ class AppViewModel @JvmOverloads constructor(
                             health = item.optString("health"),
                             builtin = item.optBoolean("builtin", false),
                             deletable = item.optBoolean("deletable", false),
+                            description = item.optString("description"),
+                            descriptionEn = item.optString("descriptionEn"),
                         ),
                     )
                 }

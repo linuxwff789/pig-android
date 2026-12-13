@@ -183,6 +183,8 @@ data class ExtensionRow(
     val health: String = "",
     val builtin: Boolean = false,
     val deletable: Boolean = false,
+    val description: String = "",
+    val descriptionEn: String = "",
 )
 /** One `dataSources` entry in `layout/chat.json`. */
 data class UiDataSource(

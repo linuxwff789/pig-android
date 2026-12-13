@@ -29,6 +29,57 @@ type extResource struct {
 	Health    string `json:"health"`
 	Builtin   bool   `json:"builtin"`
 	Deletable bool   `json:"deletable"`
+	// Description and DescriptionEn say what an extension does. The app picks
+	// one from its UI language; built-ins come from the table below, user
+	// packages can ship `description.txt` / `description.en.txt`.
+	Description   string `json:"description,omitempty"`
+	DescriptionEn string `json:"descriptionEn,omitempty"`
+}
+
+// builtinExtDescriptions uses the `source` pig reports for a bundled extension.
+var builtinExtDescriptions = map[string][2]string{
+	"plan":                        {"计划模式：只读执行计划，逐步标记完成", "Plan mode: read-only plan with step tracking"},
+	"pigkit/secrets":              {"密钥打码：模型只看到占位符，工具仍拿到真值", "Secret masking: the model sees placeholders, tools get the real value"},
+	"pigkit/i18n":                 {"扩展界面语言：跟随 App 的中英文切换", "Extension UI language: follows the app's Chinese/English switch"},
+	"pigkit/custom-endpoints":     {"自定义模型供应商与接口", "Custom model providers and endpoints"},
+	"pigkit/model-speed":          {"模型响应速度（TPS）显示", "Model response speed (TPS) display"},
+	"pigkit/pi-memory":            {"长期记忆与日记", "Long-term memory and daily notes"},
+	"pigkit/pi-permission-system": {"工具调用权限控制", "Tool-call permission control"},
+	"pigkit/provider-ui":          {"供应商设置的界面窗口", "Provider settings window"},
+	"pigkit/questionnaire":        {"向用户一次性提问的问卷工具", "Questionnaire tool for asking several questions at once"},
+	"pigkit/reload-runtime":       {"不重启 pig 重新加载扩展", "Reload extensions without restarting pig"},
+	"pigkit/codegraph":            {"代码索引与查询", "Code index and queries"},
+	"pigkit/fetch":                {"网页抓取与联网搜索路由", "Web fetching and search routing"},
+}
+
+func describeExtension(item *extResource) {
+	if item.Description != "" || item.DescriptionEn != "" {
+		return
+	}
+	if entry, ok := builtinExtDescriptions[item.Source]; ok {
+		item.Description, item.DescriptionEn = entry[0], entry[1]
+		return
+	}
+	item.Description = readDescriptionFile(item.Path, "")
+	item.DescriptionEn = readDescriptionFile(item.Path, "en")
+}
+
+// readDescriptionFile reads the first line of `description[.<lang>].txt` in an
+// extension directory. A user package can describe itself without a rebuild.
+func readDescriptionFile(dir, lang string) string {
+	if dir == "" {
+		return ""
+	}
+	name := "description.txt"
+	if lang != "" {
+		name = "description." + lang + ".txt"
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		return ""
+	}
+	line, _, _ := strings.Cut(string(raw), "\n")
+	return strings.TrimSpace(line)
 }
 
 type pigStatus struct {
@@ -94,9 +145,10 @@ func (s *session) extensionStatus(force bool) (pigStatus, error) {
 	extensionRoot = filepath.Clean(extensionRoot) + string(filepath.Separator)
 	for index := range status.Resources.Items {
 		item := &status.Resources.Items[index]
-		item.Builtin = strings.HasPrefix(item.Source, "pigkit/")
+		item.Builtin = strings.HasPrefix(item.Source, "pigkit/") || item.Source == "plan"
 		clean := filepath.Clean(item.Path) + string(filepath.Separator)
 		item.Deletable = !item.Builtin && strings.HasPrefix(clean, extensionRoot)
+		describeExtension(item)
 	}
 	sort.SliceStable(status.Resources.Items, func(i, j int) bool {
 		if status.Resources.Items[i].Kind != status.Resources.Items[j].Kind {
@@ -145,7 +197,7 @@ func (s *session) appendDisabledResources(status *pigStatus) {
 			}
 			name = filepath.Base(filepath.Clean(path))
 		}
-		status.Resources.Items = append(status.Resources.Items, extResource{
+		row := extResource{
 			Kind:      kind,
 			Name:      name,
 			Path:      path,
@@ -155,7 +207,9 @@ func (s *session) appendDisabledResources(status *pigStatus) {
 			Enabled:   false,
 			Builtin:   true,
 			Deletable: false,
-		})
+		}
+		describeExtension(&row)
+		status.Resources.Items = append(status.Resources.Items, row)
 		status.Resources.Disabled++
 	}
 }

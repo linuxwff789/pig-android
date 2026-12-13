@@ -294,3 +294,31 @@ func TestAppendDisabledResourcesListsParkedEntries(t *testing.T) {
 		t.Fatalf("rtk row = %+v", item)
 	}
 }
+
+func TestBuiltinExtensionDescriptions(t *testing.T) {
+	for _, source := range []string{"pigkit/secrets", "pigkit/i18n", "plan"} {
+		item := &extResource{Source: source}
+		describeExtension(item)
+		if item.Description == "" || item.DescriptionEn == "" {
+			t.Fatalf("%s has no description: %+v", source, item)
+		}
+	}
+}
+
+func TestUserExtensionDescriptionFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "description.txt"), []byte("做一件事\n第二行会被忽略"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "description.en.txt"), []byte("Does one thing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	item := &extResource{Source: "my/ext", Path: dir}
+	describeExtension(item)
+	if item.Description != "做一件事" {
+		t.Fatalf("zh description = %q", item.Description)
+	}
+	if item.DescriptionEn != "Does one thing" {
+		t.Fatalf("en description = %q", item.DescriptionEn)
+	}
+}

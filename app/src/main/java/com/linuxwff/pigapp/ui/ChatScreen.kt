@@ -8486,6 +8486,7 @@ private fun ExtensionManagerDialog(
     var confirmRemove by remember { mutableStateOf<ExtensionRow?>(null) }
     var deleteFiles by remember { mutableStateOf(false) }
     val groups = remember(ui.extensions) { ui.extensions.groupBy { it.kind } }
+    val extLang = LocalLang.current
     val enabled = ui.extensions.count { it.enabled }
     val broken = ui.extensions.filter { it.health.isNotBlank() }
 
@@ -8550,6 +8551,20 @@ private fun ExtensionManagerDialog(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    val description = if (extLang == I18n.EN) {
+                                        row.descriptionEn.ifBlank { row.description }
+                                    } else {
+                                        row.description
+                                    }
+                                    if (description.isNotBlank()) {
+                                        Text(
+                                            description,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = scheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                     Text(
                                         row.source,
                                         style = MaterialTheme.typography.labelSmall,
