@@ -5500,24 +5500,36 @@ private fun MessageList(
         // Either an id or a timestamp is enough: relays that predate the id
         // tagging only send the message time.
         if (target == null && locateAt == 0L) return@LaunchedEffect
-        var index = displayItems.indexOfFirst { item ->
-            when (item) {
-                is ChatListItem.Single ->
-                    (target != null &&
-                        (item.key == target || item.message.sourceId == target || item.message.id == target)) ||
-                        (locateAt > 0 && item.message.at == locateAt)
-                is ChatListItem.ToolGroup ->
-                    item.tools.any {
-                        (target != null &&
-                            (it.id == target || it.sourceId == target || it.resultSourceId == target)) ||
-                            (locateAt > 0 && it.at == locateAt)
-                    }
-            }
+        // An id is exact; the timestamp and the snippet are the fallbacks for
+        // a relay that predates the id tagging. They are tried one at a time,
+        // never mixed: two tool results written in the same millisecond share
+        // a timestamp, and a tool card keeps the call's time, not the
+        // result's, so a timestamp match next to an id match pointed at the
+        // wrong row.
+        fun byId(item: ChatListItem): Boolean = when (item) {
+            is ChatListItem.Single ->
+                item.key == target || item.message.sourceId == target || item.message.id == target
+            is ChatListItem.ToolGroup ->
+                item.tools.any { it.id == target || it.sourceId == target || it.resultSourceId == target }
         }
-        if (index < 0 && hitSnippet.isNotBlank()) {
-            // Last resort: the ids did not line up (for example a relay from
-            // before the envelope id was preserved). Match the snippet text
-            // itself, whitespace-normalized on both sides.
+        fun byTime(item: ChatListItem): Boolean = when (item) {
+            is ChatListItem.Single -> item.message.at == locateAt
+            is ChatListItem.ToolGroup -> item.tools.any { it.at == locateAt }
+        }
+        var index = when {
+            target != null -> displayItems.indexOfFirst(::byId)
+            locateAt > 0 -> displayItems.indexOfFirst(::byTime)
+            else -> -1
+        }
+        // With a session id in hand the snippet is only a hint: the same
+        // text can occur in several tool outputs (a subagent's report is
+        // quoted in more than one place), and the row the snippet matches
+        // first is not necessarily the one that was clicked. The snippet
+        // may point at a row, but only when the id is unknown (a relay that
+        // predates the id tagging) does that count as a locate.
+        // The snippet is the last fallback, for a relay that sends neither.
+        if (index < 0 && target == null && locateAt == 0L && hitSnippet.isNotBlank()) {
+            // Match the snippet text itself, whitespace-normalized on both sides.
             val needle = hitSnippet.trim('…', ' ').replace(chatWhitespace, " ")
             if (needle.length >= 6) {
                 index = displayItems.indexOfFirst { item ->
