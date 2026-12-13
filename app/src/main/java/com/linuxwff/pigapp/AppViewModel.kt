@@ -6946,12 +6946,16 @@ class AppViewModel @JvmOverloads constructor(
                     // pig records how long the call took next to the result.
                     val durationMs = message.optLong("durationMs", 0L)
                     if (position >= 0) {
-                        out[position] = out[position].copy(
-                            running = false,
-                            toolResult = text,
-                            toolDetails = meta.toString(),
-                            toolDurationMs = durationMs,
+                        out[position] = attachToolResult(
+                            call = out[position],
+                            text = text,
+                            durationMs = durationMs,
                             isError = message.optBoolean("isError", false),
+                            // The result is its own session row; a search hit on
+                            // the output carries this id, not the call's.
+                            resultSourceId = message.optString("id"),
+                        ).copy(
+                            toolDetails = meta.toString(),
                             images = decoded.images,
                             imageRefs = decoded.refs,
                             imagesOmitted = decoded.omitted,
@@ -8077,6 +8081,27 @@ internal fun noticesForWindow(
  * history (pig's own errorMessage) is not duplicated. Pure so the ordering can
  * be tested without a ViewModel.
  */
+/**
+ * Attach a tool result to its call. The relay indexes the call row and the
+ * result row of the session file separately, so the merged card has to carry
+ * both session ids: [ChatMsg.sourceId] is the call's row (where the assistant
+ * wrote the arguments), [ChatMsg.resultSourceId] is the result's row (where
+ * the output lives). A search hit on the output arrives with the latter.
+ */
+internal fun attachToolResult(
+    call: ChatMsg,
+    text: String,
+    durationMs: Long,
+    isError: Boolean,
+    resultSourceId: String,
+): ChatMsg = call.copy(
+    running = false,
+    toolResult = text,
+    toolDurationMs = durationMs,
+    isError = isError,
+    resultSourceId = resultSourceId,
+)
+
 internal fun mergeNotices(items: List<ChatMsg>, notices: List<ChatMsg>): List<ChatMsg> {
     if (notices.isEmpty()) return items
     val known = items.filter { it.role == Role.NOTICE }.mapTo(HashSet()) { it.text }

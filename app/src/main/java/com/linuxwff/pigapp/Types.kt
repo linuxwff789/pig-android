@@ -92,6 +92,11 @@ data class ChatMsg(
      *  (history rows get a generated one); search hits carry the session id, so
      *  locating a hit has to compare against this field. */
     val sourceId: String = "",
+    /** The session-file id of the tool *result* entry. A tool card merges
+     *  the call (an assistant row) and the result (a toolResult row) into one
+     *  ChatMsg, so one [sourceId] cannot name both; search indexes each row
+     *  separately and a hit on the output arrives with this id. */
+    val resultSourceId: String = "",
 )
 
 /** Cumulative counters from `get_session_stats` (whole session file). */

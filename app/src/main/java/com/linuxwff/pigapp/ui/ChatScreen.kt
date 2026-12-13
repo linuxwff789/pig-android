@@ -5042,7 +5042,7 @@ private fun ToolGroupCard(
         null
     } else {
         val needle = hitSnippet.trim('…', ' ').replace(chatWhitespace, " ")
-        val match = revealId?.let { id -> tools.firstOrNull { it.id == id || it.sourceId == id } }
+        val match = revealId?.let { id -> tools.firstOrNull { it.id == id || it.sourceId == id || it.resultSourceId == id } }
             ?: tools.firstOrNull { tool ->
                 needle.isNotBlank() && (
                     tool.toolResult.replace(chatWhitespace, " ").contains(needle, ignoreCase = true) ||
@@ -5508,7 +5508,8 @@ private fun MessageList(
                         (locateAt > 0 && item.message.at == locateAt)
                 is ChatListItem.ToolGroup ->
                     item.tools.any {
-                        (target != null && (it.id == target || it.sourceId == target)) ||
+                        (target != null &&
+                            (it.id == target || it.sourceId == target || it.resultSourceId == target)) ||
                             (locateAt > 0 && it.at == locateAt)
                     }
             }
@@ -5617,7 +5618,10 @@ private fun MessageList(
                     is ChatListItem.Single ->
                         item.message.id in highlightIds || item.message.sourceId in highlightIds
                     is ChatListItem.ToolGroup ->
-                        item.tools.any { it.id in highlightIds || it.sourceId in highlightIds }
+                        item.tools.any {
+                            it.id in highlightIds || it.sourceId in highlightIds ||
+                                it.resultSourceId in highlightIds
+                        }
                 }
                 val shape = RoundedCornerShape(cornerRadius.dp)
                 val tint = when {
