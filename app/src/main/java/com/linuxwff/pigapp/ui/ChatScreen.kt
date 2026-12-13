@@ -5532,6 +5532,20 @@ private fun MessageList(
         }
         if (index >= 0) {
             AppLog.event("search", "locate id=$target at=$locateAt -> $index/${displayItems.size}")
+        } else {
+            // Diagnostics for a hit that did not line up with any row: what
+            // the locator had to work with, so a mismatch can be read off the
+            // device instead of guessed at.
+            val toolIds = displayItems.asSequence()
+                .filterIsInstance<ChatListItem.ToolGroup>()
+                .flatMap { it.tools.asSequence() }
+                .mapNotNull { it.resultSourceId.ifBlank { null } }
+                .take(6).toList()
+            AppLog.event(
+                "search",
+                "locate miss id=$target at=$locateAt kind=$hitKind items=${displayItems.size} " +
+                    "snippet=${hitSnippet.take(40)} resultIds=$toolIds",
+            )
             revealedKey = displayItems[index].key
             // Any page that was being pulled has served its purpose; dropping
             // the anchor stops a later prepend from yanking the view away.
