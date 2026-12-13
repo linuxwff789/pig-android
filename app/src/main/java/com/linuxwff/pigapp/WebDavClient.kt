@@ -137,6 +137,12 @@ object WebDavClient {
     const val INDEX_NAME = "pig-index.json"
 
     private const val MAX_REDIRECTS = 5
+    /** pig-index.json is a few KB per archive; anything past this is not an index. */
+    internal const val MAX_INDEX_BYTES = 4L * 1024 * 1024
+    /** A PROPFIND body is one entry per archive; the same bound keeps a hostile listing small. */
+    internal const val MAX_LISTING_BYTES = 8L * 1024 * 1024
+    /** Slack over the index's `bytes` for gzip framing and clock skew; the hash is the real check. */
+    private const val DOWNLOAD_SLACK = 1024L * 1024
     private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
     private const val PROPFIND_BODY =
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
@@ -240,7 +246,12 @@ object WebDavClient {
             )
         }
         val stream = response.stream ?: return null
-        val body = stream.use { it.readBytes().toString(Charsets.UTF_8) }
+        val body = try {
+            stream.use { BackupDigest.readText(it, MAX_INDEX_BYTES) }
+        } catch (error: BackupDigest.TooLargeException) {
+            error(I18n.t("webdav.indexTooLarge", "备份索引超过 {limit} 字节，不像是一个有效索引")
+                .replace("{limit}", MAX_INDEX_BYTES.toString()))
+        }
         return if (body.isBlank()) null else BackupIndex.from(body)
     }
 
@@ -270,6 +281,8 @@ object WebDavClient {
         dir: File,
         concurrency: Int = 4,
         onProgress: (done: Long, total: Long) -> Unit = { _, _ -> },
+        /** Expected SHA-256 per archive (from the index). An empty value skips the check. */
+        hashes: Map<String, String> = emptyMap(),
     ): Map<String, File> = coroutineScope {
         // Names come from the server's index, which is untrusted input: a
         // "../" entry would write outside the cache directory.
@@ -288,8 +301,20 @@ object WebDavClient {
                 async(Dispatchers.IO) {
                     semaphore.withPermit {
                         val dest = File(dir, name)
-                        downloadTo(config, name, dest) { chunk ->
+                        val expected = sizes[name] ?: 0L
+                        val (sha, bytes) = downloadTo(config, name, dest, expected + DOWNLOAD_SLACK) { chunk ->
                             onProgress(done.addAndGet(chunk), total)
+                        }
+                        val want = hashes[name].orEmpty()
+                        if (want.isNotBlank() && !want.equals(sha, ignoreCase = true)) {
+                            dest.delete()
+                            error(
+                                I18n.t("webdav.hashMismatch", "备份 {name} 校验失败（SHA-256 不符），已放弃恢复")
+                                    .replace("{name}", name),
+                            )
+                        }
+                        if (expected > 0 && bytes != expected) {
+                            AppLog.event("webdav", "size differs from index: $name bytes=$bytes index=$expected")
                         }
                         results[name] = dest
                     }
@@ -304,23 +329,32 @@ object WebDavClient {
         results.toMap()
     }
 
-    private fun downloadTo(config: WebDavConfig, name: String, dest: File, onChunk: (Long) -> Unit) {
+    /**
+     * Downloads one archive to [dest], hashing as it goes. [limit] is the most
+     * it will write; a server that streams past it is cut off and the partial
+     * file deleted. Returns the hex SHA-256 and the byte count.
+     */
+    private fun downloadTo(
+        config: WebDavConfig,
+        name: String,
+        dest: File,
+        limit: Long = 0L,
+        onChunk: (Long) -> Unit = {},
+    ): Pair<String, Long> {
         val response = request(config, "GET", "${config.dirUrl()}/${encodeName(name)}")
         if (response.code !in 200..299) {
             error(I18n.t("webdav.downloadFailed", "下载失败：{error}").replace("{error}", errorText(response)))
         }
         val stream = response.stream ?: error(I18n.t("webdav.downloadEmpty", "下载失败：没有响应内容"))
-        stream.use { input ->
-            dest.outputStream().use { out ->
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    if (read == 0) continue
-                    out.write(buffer, 0, read)
-                    onChunk(read.toLong())
+        try {
+            stream.use { input ->
+                dest.outputStream().use { out ->
+                    return BackupDigest.copy(input, out, limit, onChunk)
                 }
             }
+        } catch (error: Throwable) {
+            runCatching { dest.delete() }
+            throw error
         }
     }
 
@@ -493,7 +527,19 @@ object WebDavClient {
                 return Response(response.code, "", stream = response.body?.byteStream())
             }
             response.use { done ->
-                val text = done.body?.string().orEmpty()
+                val text = if (method == "PROPFIND") {
+                    // A listing is one tag per archive; bound what a hostile
+                    // server can make the app buffer.
+                    val raw = done.body ?: return Response(done.code, "")
+                    try {
+                        BackupDigest.readText(raw.byteStream(), MAX_LISTING_BYTES)
+                    } catch (error: BackupDigest.TooLargeException) {
+                        error(I18n.t("webdav.listingTooLarge", "备份目录列表超过 {limit} 字节")
+                            .replace("{limit}", MAX_LISTING_BYTES.toString()))
+                    }
+                } else {
+                    done.body?.string().orEmpty()
+                }
                 return Response(
                     done.code,
                     text,

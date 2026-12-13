@@ -20,6 +20,8 @@ data class BackupEntry(
     val sha256: String = "",
     val entries: Int = 0,
     val deleted: Int = 0,
+    /** A full archive written before the index existed: no hash to check. */
+    val legacy: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("name", name)

@@ -891,7 +891,11 @@ class AppViewModel @JvmOverloads constructor(
      * One manual upload. Scheduled runs live in [WebDavBackupWorker]: they open
      * their own relay connection because no UI is there to own one.
      */
-    fun backupNowWebDav(config: WebDavConfig, notify: Boolean = false) {
+    fun backupNowWebDav(
+        config: WebDavConfig,
+        notify: Boolean = false,
+        forceFull: Boolean = false,
+    ) {
         if (!client.connected.value || !ui.backupRemote) {
             val text = str(
                 "backup.needRelay",
@@ -924,7 +928,7 @@ class AppViewModel @JvmOverloads constructor(
             val ctx = getApplication<Application>()
             val result = runCatching {
                 withContext(Dispatchers.IO) {
-                    WebDavBackupFlow.upload(client, config, ctx.cacheDir)
+                    WebDavBackupFlow.upload(client, config, ctx.cacheDir, forceFull)
                 }
             }
             ui = result.fold(

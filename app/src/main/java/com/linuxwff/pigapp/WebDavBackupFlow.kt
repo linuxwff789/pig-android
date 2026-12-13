@@ -46,6 +46,8 @@ object WebDavBackupFlow {
         relay: RelayConnection,
         config: WebDavConfig,
         cacheDir: File,
+        /** Start a new chain regardless of the current one; the user asked. */
+        forceFull: Boolean = false,
     ): Uploaded = transferMutex.withLock {
         withContext(Dispatchers.IO) {
             val index = WebDavClient.readIndex(config) ?: BackupIndex()
@@ -57,7 +59,7 @@ object WebDavBackupFlow {
             // starts a new root. The relay also falls back to a full archive
             // when it does not recognise the base, so a lost relay state cannot
             // produce a broken chain.
-            val forceFull = newest == null || !chainComplete || chain.size >= MAX_CHAIN
+            val forceFull = forceFull || newest == null || !chainComplete || chain.size >= MAX_CHAIN
             val temp = File.createTempFile("pig-upload-", WebDavClient.SUFFIX, cacheDir)
             try {
                 val done = temp.outputStream().use { out ->
@@ -73,6 +75,16 @@ object WebDavBackupFlow {
                 val name = done.optString("name")
                 if (name.isBlank() || !WebDavClient.isBackupName(name)) {
                     error(I18n.t("webdav.relayNoName", "relay 没有返回可用的备份文件名"))
+                }
+                // The index hash is what a later restore checks against, so it
+                // must describe the bytes actually on disk, not what the relay
+                // thinks it wrote (a short write would otherwise be uploaded
+                // and then fail every restore).
+                val written = temp.inputStream().use { input ->
+                    BackupDigest.copy(input, java.io.OutputStream.nullOutputStream(), 0L).first
+                }
+                if (!written.equals(done.optString("sha256"), ignoreCase = true)) {
+                    error(I18n.t("webdav.exportHashMismatch", "导出的备份与校验值不符，已取消上传"))
                 }
                 val entry = BackupEntry(
                     name = name,
@@ -137,7 +149,10 @@ object WebDavBackupFlow {
                         .replace("{name}", name),
                 )
                 }
-                chain = listOf(BackupEntry(name = name, kind = "full"))
+                // A legacy archive predates the index and so has no recorded
+                // hash. It is self-contained and the relay checks what it
+                // receives over the socket, so it is accepted without one.
+                chain = listOf(BackupEntry(name = name, kind = "full", legacy = true))
             } else if (chain.first().kind != "full" || chain.last().name != name) {
                 // A link in the middle is missing from the index (hand-deleted
                 // or an interrupted prune). Applying what is left would produce
@@ -149,9 +164,20 @@ object WebDavBackupFlow {
                 )
             }
             val sizes = chain.associate { it.name to it.bytes }
-            val files = WebDavClient.downloadMany(config, sizes, cacheDir, concurrency) { done, total ->
-                onProgress("download", done, total)
+            // Every archive in the chain is hashed while it downloads and
+            // compared with the sha256 the relay computed at upload time, so
+            // a truncated or replaced file never reaches the restore.
+            val hashes = chain.associate { it.name to it.sha256 }
+            val missingHash = chain.firstOrNull { it.sha256.isBlank() && !it.legacy }
+            if (missingHash != null) {
+                throw IllegalStateException(
+                    I18n.t("webdav.noHash", "备份 {name} 没有记录校验值，无法验证；请重新上传后再恢复")
+                        .replace("{name}", missingHash.name),
+                )
             }
+            val files = WebDavClient.downloadMany(config, sizes, cacheDir, concurrency, { done, total ->
+                onProgress("download", done, total)
+            }, hashes)
             var entries = 0
             var backupPath = ""
             var warning = ""
