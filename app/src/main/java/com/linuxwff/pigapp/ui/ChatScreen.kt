@@ -5551,7 +5551,7 @@ private fun MessageList(
         } else {
             // Diagnostics for a hit that did not line up with any row: what
             // the locator had to work with, so a mismatch can be read off the
-            // device instead of guessed at.
+            // device instead of guessed at. Paging follows below.
             val toolIds = displayItems.asSequence()
                 .filterIsInstance<ChatListItem.ToolGroup>()
                 .flatMap { it.tools.asSequence() }
@@ -5562,6 +5562,8 @@ private fun MessageList(
                 "locate miss id=$target at=$locateAt kind=$hitKind items=${displayItems.size} " +
                     "snippet=${hitSnippet.take(40)} resultIds=$toolIds",
             )
+        }
+        if (index >= 0) {
             revealedKey = displayItems[index].key
             // Any page that was being pulled has served its purpose; dropping
             // the anchor stops a later prepend from yanking the view away.
