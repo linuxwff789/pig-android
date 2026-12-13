@@ -1080,7 +1080,7 @@ private fun SetupDialog(ui: AppUiState, vm: AppViewModel) {
                     Text(
                         packText(
                             "setup.safeStartHint",
-                            "安装卡住、或扩展导致 pig 起不来时用：不等安装完成，先以安全模式进入。",
+                            "安装卡住、或扩展导致 pig 起不来时用：不等安装完成，先以安全模式进入。保留内置扩展（自定义供应商、密钥打码仍可用），只停用户扩展。",
                         ),
                         style = MaterialTheme.typography.labelSmall,
                         color = scheme.onSurfaceVariant,

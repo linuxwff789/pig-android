@@ -1714,8 +1714,15 @@ func (s *session) handleClientLine(line []byte) {
 		_ = os.WriteFile(s.installStatusPath(), []byte(
 			`{"state":"done","step":0,"total":0,"message":"skipped by user"}`), 0o600)
 		if s.safeMode == "" {
-			s.safeMode = "all"
-			_ = s.writeSafeMode("all")
+			// Keep the bundled extensions when they are actually there: that is
+			// what makes custom providers and secret masking keep working.
+			// Only a half-installed tree falls back to all-off.
+			mode := "user"
+			if len(s.builtinExtensionDirs()) == 0 {
+				mode = "all"
+			}
+			s.safeMode = mode
+			_ = s.writeSafeMode(mode)
 		}
 		_ = s.send(frame{"type": "relay_install", "state": "done", "message": "skipped by user"})
 	case "relay_safe_mode":

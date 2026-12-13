@@ -674,7 +674,7 @@
     "titleUpdate": "Updating relay",
     "uninstalled": "Uninstalled pig and pig-relay from Termux{data}.",
     "safeStart": "Start in safe mode",
-    "safeStartHint": "Use it when the install is stuck or an extension keeps pig from starting: enter safe mode without waiting for the install to finish."
+    "safeStartHint": "Use it when the install is stuck or an extension keeps pig from starting: enter safe mode without waiting, keeping the bundled extensions (custom providers and secret masking still work) and stopping only what you installed."
   },
   "skin": {
     "title": "Skin"
