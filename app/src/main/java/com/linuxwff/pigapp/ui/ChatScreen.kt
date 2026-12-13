@@ -5368,7 +5368,11 @@ private fun MessageList(
             val pending = olderAnchor ?: return@collect
             if (total <= pending.total) return@collect
             olderAnchor = null
-            listState.scrollToItem(pending.index + (total - pending.total), pending.offset)
+            // The anchor is applied to whatever the list holds now. A row can
+            // have gone between the pull and the page (a filter, a session
+            // switch); scrollBy(-1) is then a crash, so clamp to the list.
+            val target = (pending.index + (total - pending.total)).coerceIn(0, (total - 1).coerceAtLeast(0))
+            listState.scrollToItem(target, pending.offset)
         }
     }
     // A page that comes back without adding items must not leave an anchor
@@ -5599,8 +5603,10 @@ private fun MessageList(
             // Prepending shifts every index. Without this anchor LazyColumn
             // keeps the old index and the reader ends up looking at a much
             // older turn while their place moves down the list.
+            // A search fired before the list has laid out reports -1 here;
+            // the anchor is relative, so 0 keeps the reader at the top.
             olderAnchor = OlderAnchor(
-                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemIndex.coerceAtLeast(0),
                 listState.firstVisibleItemScrollOffset,
                 listState.layoutInfo.totalItemsCount,
             )
