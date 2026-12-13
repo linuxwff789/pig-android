@@ -434,6 +434,32 @@ fun PigApp(vm: AppViewModel) {
                 topBar = {
                     Column {
                     val customHeader = ui.uiPack.layout.header
+                    if (ui.safeMode.isNotBlank()) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.tertiaryContainer)
+                                .padding(horizontal = 12.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                if (ui.safeMode == "all") {
+                                    packText("ext.safeBannerAll", "安全模式：全部扩展已停用")
+                                } else {
+                                    packText("ext.safeBannerUser", "安全模式：仅加载内置扩展")
+                                },
+                                Modifier.weight(1f),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            )
+                            TextButton(onClick = { vm.setSafeMode("") }) {
+                                ButtonText(
+                                    packText("ext.safeExit", "退出"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                        }
+                    }
                     if (customHeader == null) {
                         PigHeader(
                             title = boundTitle ?: ui.titleOverride ?: packText("header.title", "Pig"),
@@ -8534,6 +8560,29 @@ private fun ExtensionManagerDialog(
                 ui.extensionsError?.let {
                     Text(it, style = MaterialTheme.typography.labelSmall, color = scheme.error)
                 }
+                HorizontalDivider(color = scheme.outline.copy(alpha = 0.2f))
+                Text(
+                    packText("ext.safeMode", "安全模式"),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = ui.safeMode == "all",
+                        onClick = { vm.setSafeMode(if (ui.safeMode == "all") "" else "all") },
+                        label = { ButtonText(packText("ext.safeAll", "全部扩展")) },
+                    )
+                    FilterChip(
+                        selected = ui.safeMode == "user",
+                        onClick = { vm.setSafeMode(if (ui.safeMode == "user") "" else "user") },
+                        label = { ButtonText(packText("ext.safeUser", "仅用户扩展")) },
+                    )
+                }
+                Text(
+                    packText("ext.safeHint", "切换会重启 pig；生效后可在聊天页顶部退出"),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                )
                 groups.forEach { (kind, rows) ->
                     HorizontalDivider(color = scheme.outline.copy(alpha = 0.2f))
                     Text(

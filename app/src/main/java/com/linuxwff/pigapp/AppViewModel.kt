@@ -3772,6 +3772,15 @@ class AppViewModel @JvmOverloads constructor(
         )
     }
 
+    fun setSafeMode(mode: String) {
+        client.send(
+            JSONObject()
+                .put("type", "relay_safe_mode")
+                .put("id", "safe-${nextId++}")
+                .put("mode", mode),
+        )
+    }
+
     fun setExtensionEnabled(row: ExtensionRow, enabled: Boolean) {
         client.send(
             JSONObject()
@@ -5230,6 +5239,9 @@ class AppViewModel @JvmOverloads constructor(
         // to leave lastPongAt behind whenever a pong raced a large frame.
         lastPongAt = System.currentTimeMillis()
         when (val type = event.optString("type")) {
+            "relay_safe_mode_ok" -> {
+                ui = ui.copy(safeMode = event.optString("mode"))
+            }
             "relay_hello" -> {
                 // A relay from before 1.1.34 has no backup frames; hide the
                 // buttons instead of letting them fail with "unknown frame".
@@ -5275,6 +5287,7 @@ class AppViewModel @JvmOverloads constructor(
                     installStatusRemote = installStatusRemote,
                     archiveRemote = archiveRemote,
                     relayVersion = relayVersion,
+                    safeMode = event.optString("safeMode"),
                     relayOutdated = relayOutdated,
                     relayAhead = relayAhead,
                     modelsLoaded = false,

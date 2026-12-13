@@ -220,7 +220,14 @@
     "title": "Plugins",
     "uninstall": "Uninstall",
     "uninstallHint": "Removes it from packages in settings.json; pig will no longer load it after reload.",
-    "uninstallTitle": "Uninstall {name}"
+    "uninstallTitle": "Uninstall {name}",
+    "safeMode": "Safe mode",
+    "safeAll": "All extensions",
+    "safeUser": "User extensions only",
+    "safeHint": "Switching restarts pig; leave it from the banner at the top of the chat.",
+    "safeBannerAll": "Safe mode: all extensions are off",
+    "safeBannerUser": "Safe mode: bundled extensions only",
+    "safeExit": "Leave"
   },
   "header": {
     "cache": "Cache {rate}%",

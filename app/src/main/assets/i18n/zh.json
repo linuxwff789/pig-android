@@ -220,7 +220,14 @@
     "title": "插件",
     "uninstall": "卸载",
     "uninstallHint": "会从 settings.json 的 packages 里移除；pig 重新加载后不再加载它。",
-    "uninstallTitle": "卸载 {name}"
+    "uninstallTitle": "卸载 {name}",
+    "safeMode": "安全模式",
+    "safeAll": "全部扩展",
+    "safeUser": "仅用户扩展",
+    "safeHint": "切换会重启 pig；生效后可在聊天页顶部退出",
+    "safeBannerAll": "安全模式：全部扩展已停用",
+    "safeBannerUser": "安全模式：仅加载内置扩展",
+    "safeExit": "退出"
   },
   "header": {
     "cache": "缓存 {rate}%",

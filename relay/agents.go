@@ -122,6 +122,10 @@ type session struct {
 	// extReady closes once the extensions the relay carries are written and
 	// registered; a pig started before that would miss them.
 	extReady chan struct{}
+	// safeMode is "": normal, "all": pig with no extensions at all, "user":
+	// only the bundled extensions load. Persisted next to the state dir so a
+	// relay restart keeps the choice.
+	safeMode string
 }
 
 func newSession(token, cwd, uiDir, sessionsDir, pigBin string) *session {
@@ -139,6 +143,7 @@ func newSession(token, cwd, uiDir, sessionsDir, pigBin string) *session {
 		stopped:       make(chan struct{}),
 		extReady:      make(chan struct{}),
 		install:       newInstallGate(),
+		safeMode:      readSafeMode(cwd),
 	}
 	// Every logf() now also reaches the app (see logs.go). One session per
 	// process, so a package-level sink is enough.
@@ -510,6 +515,7 @@ func (s *session) startAgent(path string, load bool) (*agentProc, error) {
 	// the first pig has to see them, or the session starts without /plan.
 	<-s.extReady
 	args := []string{"--mode", "rpc"}
+	args = append(args, s.safeModeArgs()...)
 	// Tell the model what a placeholder is; without this it tries to decode one.
 	args = append(args, "--append-system-prompt", secretSystemPrompt)
 	if load && path != "" {
@@ -903,6 +909,7 @@ func (s *session) attach(conn net.Conn) (*connWriter, uint64, error) {
 		"cwd":        s.cwd,
 		"uiDir":      s.uiDir,
 		"pigPid":     pid,
+		"safeMode":   s.safeMode,
 	})
 	// What the relay said before this client existed: a failed extension
 	// build, a pig crash, a refused payload. Without this the app only saw
@@ -1639,6 +1646,7 @@ func (s *session) handleClientLine(line []byte) {
 		Data             string   `json:"data"`
 		ImageMode        string   `json:"imageMode"`
 		Refs             []string `json:"refs"`
+		Mode             string   `json:"mode"`
 		Query            string   `json:"query"`
 		Offset           int      `json:"offset"`
 	}
@@ -1698,6 +1706,37 @@ func (s *session) handleClientLine(line []byte) {
 		} else {
 			_ = s.send(frame{"type": "relay_restarted", "pid": 0})
 		}
+	case "relay_safe_mode":
+		mode := head.Mode
+		if mode != "" && mode != "all" && mode != "user" {
+			_ = s.send(frame{"type": "relay_error", "id": head.ID, "message": "unknown safe mode: " + mode})
+			break
+		}
+		a := s.activeAgent()
+		if a != nil && a.isBusy() {
+			_ = s.send(frame{
+				"type": "relay_error", "id": head.ID,
+				"message": "cannot change safe mode while a turn is running",
+			})
+			break
+		}
+		if err := s.writeSafeMode(mode); err != nil {
+			_ = s.send(frame{"type": "relay_error", "id": head.ID, "message": err.Error()})
+			break
+		}
+		s.safeMode = mode
+		if a != nil {
+			path := s.agentPath(a)
+			s.stopAgent(a)
+			if _, err := s.ensureAgent(path, path != ""); err != nil {
+				_ = s.send(frame{
+					"type": "relay_error", "id": head.ID,
+					"message": "restart failed: " + err.Error(),
+				})
+				break
+			}
+		}
+		_ = s.send(frame{"type": "relay_safe_mode_ok", "id": head.ID, "mode": mode})
 	case "relay_projects":
 		root := head.Root
 		if root == "" {
@@ -2233,4 +2272,82 @@ func setPath(root map[string]interface{}, path string, value interface{}) {
 		node = next
 	}
 	node[parts[len(parts)-1]] = value
+}
+
+// safeModePath is where the app's safe-mode choice lives. It sits in state so a
+// backup carries it and a relay restart re-reads it.
+func safeModePath(cwd string) string {
+	return filepath.Join(cwd, ".pig", "state", "android-safe-mode.json")
+}
+
+func readSafeMode(cwd string) string {
+	raw, err := os.ReadFile(safeModePath(cwd))
+	if err != nil {
+		return ""
+	}
+	var doc struct {
+		Mode string `json:"mode"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return ""
+	}
+	if doc.Mode != "all" && doc.Mode != "user" {
+		return ""
+	}
+	return doc.Mode
+}
+
+func (s *session) writeSafeMode(mode string) error {
+	path := safeModePath(s.cwd)
+	if mode == "" {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	raw, _ := json.Marshal(map[string]string{"mode": mode})
+	return os.WriteFile(path, raw, 0o600)
+}
+
+// safeModeArgs turns the choice into pig flags. "user" keeps the extensions the
+// relay ships (and plan) by loading them explicitly, which --no-extensions
+// still honours, and drops everything the user installed.
+func (s *session) safeModeArgs() []string {
+	switch s.safeMode {
+	case "all":
+		return []string{"--no-extensions", "--no-skills", "--no-context-files"}
+	case "user":
+		args := []string{"--no-extensions"}
+		for _, dir := range s.builtinExtensionDirs() {
+			args = append(args, "-e", dir)
+		}
+		return args
+	}
+	return nil
+}
+
+// builtinExtensionDirs lists the bundled Go extensions that have a factory.
+// i18n is a shared package, not an extension, and loading it with -e fails.
+func (s *session) builtinExtensionDirs() []string {
+	var dirs []string
+	pigkit := filepath.Join(s.agentDir(), "pigkit")
+	if entries, err := os.ReadDir(pigkit); err == nil {
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			dir := filepath.Join(pigkit, entry.Name())
+			if _, err := os.Stat(filepath.Join(dir, "extension.go")); err == nil {
+				dirs = append(dirs, dir)
+			}
+		}
+	}
+	plan := filepath.Join(s.agentDir(), "extensions", "plan")
+	if _, err := os.Stat(filepath.Join(plan, "extension.go")); err == nil {
+		dirs = append(dirs, plan)
+	}
+	return dirs
 }

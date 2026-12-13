@@ -598,6 +598,8 @@ data class AppUiState(
     val extensionsLoaded: Boolean = false,
     val extensionsHealthy: Boolean = true,
     val extensionsError: String? = null,
+    /** "" | "all" (no extensions) | "user" (bundled only), from relay_hello. */
+    val safeMode: String = "",
     /** Full-session counters, refreshed by `get_session_stats`. */
     val usage: SessionUsage = SessionUsage(),
     val cacheReadTokens: Long = 0,

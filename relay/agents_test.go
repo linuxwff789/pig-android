@@ -466,3 +466,43 @@ func TestListSessionsCachesMetaAndReturnsCopies(t *testing.T) {
 		t.Fatalf("after rewrite id = %v, want s2", third[0]["id"])
 	}
 }
+
+func TestSafeModeRoundTrip(t *testing.T) {
+	home := t.TempDir()
+	if got := readSafeMode(home); got != "" {
+		t.Fatalf("fresh safe mode = %q", got)
+	}
+	s := &session{cwd: home}
+	if err := s.writeSafeMode("all"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readSafeMode(home); got != "all" {
+		t.Fatalf("safe mode = %q", got)
+	}
+	if err := os.WriteFile(safeModePath(home), []byte(`{"mode":"weird"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readSafeMode(home); got != "" {
+		t.Fatalf("invalid safe mode = %q", got)
+	}
+	if err := s.writeSafeMode(""); err != nil {
+		t.Fatal(err)
+	}
+	if got := readSafeMode(home); got != "" {
+		t.Fatalf("cleared safe mode = %q", got)
+	}
+}
+
+func TestSafeModeArgs(t *testing.T) {
+	s := &session{}
+	if got := s.safeModeArgs(); got != nil {
+		t.Fatalf("normal args = %v", got)
+	}
+	s.safeMode = "all"
+	args := strings.Join(s.safeModeArgs(), " ")
+	for _, want := range []string{"--no-extensions", "--no-skills", "--no-context-files"} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("all-mode args %q missing %s", args, want)
+		}
+	}
+}
