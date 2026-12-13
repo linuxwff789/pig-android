@@ -672,7 +672,8 @@
     "stepWait": "3. 装完回到这里，会自动连接",
     "title": "Termux 后端还没准备好",
     "titleUpdate": "正在更新 relay",
-    "uninstalled": "已从 Termux 卸载 pig 与 pig-relay{data}。"
+    "uninstalled": "已从 Termux 卸载 pig 与 pig-relay{data}。",
+    "skipInstall": "安装卡住了？跳过并以安全模式进入"
   },
   "skin": {
     "title": "皮肤"

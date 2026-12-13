@@ -672,7 +672,8 @@
     "stepWait": "3. When done, come back here; it will connect automatically",
     "title": "Termux backend is not ready",
     "titleUpdate": "Updating relay",
-    "uninstalled": "Uninstalled pig and pig-relay from Termux{data}."
+    "uninstalled": "Uninstalled pig and pig-relay from Termux{data}.",
+    "skipInstall": "Install stuck? Skip it and enter in safe mode"
   },
   "skin": {
     "title": "Skin"

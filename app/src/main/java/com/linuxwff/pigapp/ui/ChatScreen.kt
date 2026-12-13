@@ -1077,6 +1077,15 @@ private fun SetupDialog(ui: AppUiState, vm: AppViewModel) {
                         style = MaterialTheme.typography.labelSmall,
                         color = scheme.onSurfaceVariant,
                     )
+                    TextButton(onClick = vm::skipInstall) {
+                        ButtonText(
+                            packText(
+                                "setup.skipInstall",
+                                "安装卡住了？跳过并以安全模式进入",
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
                 }
                 Text(
                     packText("setup.intro", "Pig App 只是前端：pig 和 pig-relay 要装在 Termux 里。"),

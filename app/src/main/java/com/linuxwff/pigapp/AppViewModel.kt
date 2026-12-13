@@ -3772,6 +3772,15 @@ class AppViewModel @JvmOverloads constructor(
         )
     }
 
+    /** Escapes a wedged installer; the relay then starts pig in safe mode. */
+    fun skipInstall() {
+        client.send(
+            JSONObject()
+                .put("type", "relay_install_skip")
+                .put("id", "skip-${nextId++}"),
+        )
+    }
+
     fun setSafeMode(mode: String) {
         client.send(
             JSONObject()

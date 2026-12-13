@@ -1706,6 +1706,18 @@ func (s *session) handleClientLine(line []byte) {
 		} else {
 			_ = s.send(frame{"type": "relay_restarted", "pid": 0})
 		}
+	case "relay_install_skip":
+		// The installer can wedge (a mirror that never answers, a Go build
+		// waiting on a lock). Without an escape hatch the app would sit on the
+		// install dialog forever, and the safe-mode switches live behind it.
+		s.install.finish()
+		_ = os.WriteFile(s.installStatusPath(), []byte(
+			`{"state":"done","step":0,"total":0,"message":"skipped by user"}`), 0o600)
+		if s.safeMode == "" {
+			s.safeMode = "all"
+			_ = s.writeSafeMode("all")
+		}
+		_ = s.send(frame{"type": "relay_install", "state": "done", "message": "skipped by user"})
 	case "relay_safe_mode":
 		mode := head.Mode
 		if mode != "" && mode != "all" && mode != "user" {
