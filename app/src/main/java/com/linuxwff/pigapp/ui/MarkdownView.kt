@@ -137,36 +137,8 @@ fun PigMarkdown(
     val ink = SearchInk
     val components = remember(cornerRadius, highlightQuery, mark, ink) {
         markdownComponents(
-            // The library builds a paragraph's string itself and offers only
-            // its top-level text to the annotator; a term inside **bold**,
-            // italic or inline code sits in a child node that is never offered.
-            // Build the paragraph here instead, so every text leaf is marked
-            // whatever wraps it.
-            paragraph = { model ->
-                val annotated = buildAnnotatedString {
-                    appendMarked(model.content, model.node, highlightQuery, mark, ink)
-                }
-                Text(annotated, style = themeTypography.bodyLarge)
-            },
-            // The library dispatches some paragraphs (list items among them)
-            // through the text slot with the whole node; take that too.
-            text = { model ->
-                val annotated = buildAnnotatedString {
-                    appendMarked(model.content, model.node, highlightQuery, mark, ink)
-                }
-                Text(annotated, style = themeTypography.bodyLarge)
-            },
-            custom = { type, model ->
-                if (type == GFMElementTypes.TABLE) {
-                    MarkdownTable(model, cornerRadius)
-                } else {
-                    // Unknown block: show its raw source instead of dropping it.
-                    Text(
-                        model.node.getTextInNode(model.content).toString().trim(),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-            },
+            text = { m -> AppLog.event("slot", "text ${m.node.type}"); Text(m.node.getTextInNode(m.content).toString()) },
+            paragraph = { m -> AppLog.event("slot", "paragraph ${m.node.type}"); Text(m.node.getTextInNode(m.content).toString()) },
         )
     }
     // The library's annotator is only consulted by paragraph and header
