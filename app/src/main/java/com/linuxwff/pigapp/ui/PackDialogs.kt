@@ -1,5 +1,6 @@
 package com.linuxwff.pigapp.ui
 
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,6 +61,40 @@ fun PackAlertDialog(
         titleContentColor = packColor(chrome.dialogTitleColor),
         textContentColor = packColor(chrome.dialogTextColor),
         properties = properties,
+    )
+}
+
+/**
+ * A second-level settings page (statistics, logs, backups, packs, extensions).
+ *
+ * These are browse/manage screens, not yes/no prompts: at the Material
+ * `AlertDialog` width their tables and lists sit in a narrow column while the
+ * window has room to spare, so this variant fills 94% of the screen and lets
+ * the pack limit it with `chrome.dialogMaxWidth` when it wants to.
+ */
+@Composable
+fun PackPageDialog(
+    onDismissRequest: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    dismissButton: @Composable (() -> Unit)? = null,
+    icon: @Composable (() -> Unit)? = null,
+    title: @Composable (() -> Unit)? = null,
+    text: @Composable (() -> Unit)? = null,
+    shape: Shape? = null,
+    containerColor: Color = Color.Unspecified,
+) {
+    PackAlertDialog(
+        onDismissRequest = onDismissRequest,
+        confirmButton = confirmButton,
+        modifier = modifier.fillMaxWidth(0.94f),
+        dismissButton = dismissButton,
+        icon = icon,
+        title = title,
+        text = text,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        shape = shape,
+        containerColor = containerColor,
     )
 }
 

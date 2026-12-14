@@ -1270,7 +1270,7 @@ private fun StatsDialog(
     val scheme = MaterialTheme.colorScheme
     val usage = ui.usage
     val cacheRate = usage.cacheRate
-    PackAlertDialog(
+    PackPageDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(ui.uiPack.theme.cornerRadius.dp),
         containerColor = scheme.surface,
@@ -3045,7 +3045,7 @@ private fun LogDialog(onDismiss: () -> Unit) {
             delay(1000)
         }
     }
-    PackAlertDialog(
+    PackPageDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(22.dp),
         containerColor = scheme.surface,
@@ -3093,7 +3093,7 @@ private fun UpdateDialog(
     onDismiss: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    PackAlertDialog(
+    PackPageDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(22.dp),
         containerColor = scheme.surface,
@@ -3859,7 +3859,7 @@ private fun PackManagerDialog(
     var showEditor by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { vm.refreshLocalPacks() }
 
-    PackAlertDialog(
+    PackPageDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(24.dp),
         containerColor = scheme.surface,
@@ -7468,7 +7468,7 @@ private fun ArchivedSessionsDialog(vm: AppViewModel, onDismiss: () -> Unit) {
     var pendingPurge by remember { mutableStateOf<SessionInfo?>(null) }
     LaunchedEffect(Unit) { vm.loadArchivedSessions() }
 
-    PackAlertDialog(
+    PackPageDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(22.dp),
         containerColor = scheme.surface,
@@ -7610,7 +7610,7 @@ private fun WebDavDialog(vm: AppViewModel, onDismiss: () -> Unit) {
         unfocusedBorderColor = scheme.outline.copy(alpha = 0.5f),
     )
 
-    PackAlertDialog(
+    PackPageDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(24.dp),
         containerColor = scheme.surface,
@@ -7868,7 +7868,7 @@ private fun WebDavArchiveDialog(vm: AppViewModel, onDismiss: () -> Unit) {
     LaunchedEffect(Unit) { vm.loadWebDavBackups(config) }
     val busy = ui.webdavBusy || ui.maintenanceBusy
 
-    PackAlertDialog(
+    PackPageDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(22.dp),
         containerColor = scheme.surface,
@@ -8869,7 +8869,7 @@ private fun ExtensionManagerDialog(
     val enabled = ui.extensions.count { it.enabled }
     val broken = ui.extensions.filter { it.health.isNotBlank() }
 
-    PackAlertDialog(
+    PackPageDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(ui.uiPack.theme.cornerRadius.dp),
         containerColor = scheme.surface,
