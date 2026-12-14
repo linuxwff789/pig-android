@@ -133,9 +133,6 @@ fun PigMarkdown(
     // inside "- 建议：…" or "3. **…**" was never marked. Route the text
     // component through the annotated builder, which reads the annotator
     // Markdown() provides, so every leaf is offered to it.
-    if (highlightQuery.isNotBlank() && text.contains(highlightQuery)) {
-        AppLog.event("search", "PigMarkdown q=${highlightQuery.take(6)} len=${text.length}")
-    }
     val mark = SearchMark
     val ink = SearchInk
     val components = remember(cornerRadius, highlightQuery, mark, ink) {
@@ -149,9 +146,13 @@ fun PigMarkdown(
                 val annotated = buildAnnotatedString {
                     appendMarked(model.content, model.node, highlightQuery, mark, ink)
                 }
-                if (highlightQuery.isNotBlank() && annotated.text.contains(highlightQuery)) {
-                    val hits = annotated.spanStyles.count { annotated.text.substring(it.start, it.end) == highlightQuery }
-                    AppLog.event("search", "paragraph len=${annotated.text.length} spans=${annotated.spanStyles.size} markedHits=$hits node=${model.node.type}")
+                Text(annotated, style = themeTypography.bodyLarge)
+            },
+            // The library dispatches some paragraphs (list items among them)
+            // through the text slot with the whole node; take that too.
+            text = { model ->
+                val annotated = buildAnnotatedString {
+                    appendMarked(model.content, model.node, highlightQuery, mark, ink)
                 }
                 Text(annotated, style = themeTypography.bodyLarge)
             },
@@ -605,9 +606,6 @@ fun AssistantMarkdown(
 ) {
     val localToggles = remember { mutableStateMapOf<Int, Boolean>() }
     val toggles = codeToggleState ?: localToggles
-    if (highlightQuery.isNotBlank() && text.contains(highlightQuery)) {
-        AppLog.event("search", "AssistantMarkdown q=${highlightQuery.take(6)} segments=${splitCodeFences(text).size}")
-    }
     val segments = remember(text) { splitCodeFences(text) }
     Column(modifier) {
         segments.forEachIndexed { index, segment ->
