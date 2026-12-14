@@ -92,6 +92,16 @@ fun packCodeFont(): FontFamily =
 fun packLabelFont(): FontFamily =
     packFontFamily(LocalUiPack.current, LocalUiPack.current.types.labelFontFamily)
 
+/**
+ * The search mark: what the reader is looking for, so it must not be a theme
+ * colour. `primary` is also the bubble tint in the shipped pack, and in the
+ * light theme the mark was indistinguishable from the surface it sat on.
+ * A yellow mark with dark ink reads on every theme (it is what a browser's
+ * find bar uses).
+ */
+val SearchMark = Color(0xFFFFD54F)
+val SearchInk = Color(0xFF1A1A1A)
+
 /** Resolve a pack colour token (`primary`, `surfaceVariant`, `none`, ...). */
 @Composable
 fun packColor(name: String): Color = when (name) {

@@ -195,8 +195,8 @@ fun PigMarkdown(
         },
         dividerColor = packColor(md.hrColor),
     )
-    val markdownHighlight = MaterialTheme.colorScheme.primary
-    val markdownHighlightInk = MaterialTheme.colorScheme.onPrimary
+    val markdownHighlight = SearchMark
+    val markdownHighlightInk = SearchInk
     // The library calls this for every node before its own rendering: taking
     // over the leaf text nodes is the only hook that keeps the Markdown layout
     // while still marking the search term.
@@ -207,9 +207,6 @@ fun PigMarkdown(
             } else {
                 { builder, content, node ->
                     if (node.type == MarkdownTokenTypes.TEXT) {
-                        if (content.contains(highlightQuery) && node.getTextInNode(content).contains(highlightQuery)) {
-                            AppLog.event("search", "mark text node len=${node.getTextInNode(content).length} q=${highlightQuery.take(12)}")
-                        }
                         builder.appendHighlighted(
                             node.getTextInNode(content).toString(),
                             highlightQuery,

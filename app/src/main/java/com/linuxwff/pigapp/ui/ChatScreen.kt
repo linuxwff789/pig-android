@@ -6180,8 +6180,8 @@ private fun ThinkingPart(
         AnimatedVisibility(visible = open) {
             // The card has its own tint, so a translucent keyword wash all but
             // disappears. A solid mark with the on-primary ink stays readable.
-            val mark = MaterialTheme.colorScheme.primary
-            val markInk = MaterialTheme.colorScheme.onPrimary
+            val mark = SearchMark
+            val markInk = SearchInk
             Text(
                 remember(text, query, mark, markInk) {
                     highlightedTextOf(text, query, mark, markInk)
@@ -6509,15 +6509,7 @@ private fun MessageRow(
                                 // by scanning, and a pale tint is not enough
                                 // to see the word.
                                 highlightQuery = if (reveal || matched) hitQuery else "",
-                            ).also {
-                                if (hitQuery.isNotBlank() && bodyText.contains(hitQuery)) {
-                                    AppLog.event(
-                                        "search",
-                                        "assistant row id=${message.sourceId} reveal=$reveal matched=$matched " +
-                                            "q=${hitQuery.take(8)} passes=${reveal || matched}",
-                                    )
-                                }
-                            }
+                            )
                         }
                         if (message.images.isNotEmpty() || message.imagesOmitted > 0 ||
                             message.imageRefs.isNotEmpty()
@@ -7113,8 +7105,8 @@ private fun CodeBlock(
         highlightedTextOf(
             body,
             query,
-            mark = scheme.primary.copy(alpha = 0.32f),
-            ink = scheme.onSurface,
+            mark = SearchMark,
+            ink = SearchInk,
         )
     }
     // A search hit can sit 100 characters into a line; with the block
@@ -7158,7 +7150,7 @@ private fun DiffBlock(
     val addedColor = packColor(appearance.diffAddColor)
     val removedColor = packColor(appearance.diffRemoveColor)
     val contextColor = packColor(appearance.diffContextColor)
-    val mark = scheme.primary.copy(alpha = 0.32f)
+    val mark = SearchMark
     val needle = query.trim()
     // Mark the term with a background so the diff colour underneath still reads.
     val marked: (String) -> AnnotatedString = { line ->
