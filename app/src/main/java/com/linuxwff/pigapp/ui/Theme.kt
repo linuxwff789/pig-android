@@ -27,6 +27,15 @@ val LocalUiPack = staticCompositionLocalOf { UiPack() }
  */
 val LocalLang = staticCompositionLocalOf { I18n.ZH }
 
+/**
+ * Resolved fonts, keyed by file path.
+ *
+ * `FontFamily(Font(file))` used to be rebuilt on every call and `File.isFile`
+ * is a stat() syscall; a scrolling transcript calls this twenty-odd times a
+ * frame. A font is immutable once loaded, so a process-wide map is safe.
+ */
+private val fontFamilies = HashMap<String, FontFamily>()
+
 /** Resolve a built-in family name or a materialized `assets/...` font file. */
 fun packFontFamily(pack: UiPack, name: String): FontFamily {
     val key = name.trim()
@@ -35,9 +44,13 @@ fun packFontFamily(pack: UiPack, name: String): FontFamily {
             ?: pack.fontFiles["assets/$key"]
             ?: pack.fontFiles[key.removePrefix("assets/")]
         if (path != null) {
+            synchronized(fontFamilies) { fontFamilies[path] }?.let { return it }
             val file = File(path)
             if (file.isFile) {
-                runCatching { FontFamily(Font(file)) }.getOrNull()?.let { return it }
+                runCatching { FontFamily(Font(file)) }.getOrNull()?.let { family ->
+                    synchronized(fontFamilies) { fontFamilies[path] = family }
+                    return family
+                }
             }
         }
     }

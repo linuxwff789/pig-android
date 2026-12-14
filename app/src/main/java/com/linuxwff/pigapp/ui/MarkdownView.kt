@@ -118,7 +118,7 @@ fun AssistantMarkdown(
 ) {
     val localToggles = remember { mutableStateMapOf<Int, Boolean>() }
     val toggles = codeToggleState ?: localToggles
-    val segments = remember(text) { splitCodeFences(text) }
+    val segments = remember(text) { MarkdownCache.segments(text) }
     Column(modifier) {
         segments.forEachIndexed { index, segment ->
             if (index > 0) Spacer(Modifier.height(6.dp))

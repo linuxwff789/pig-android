@@ -55,6 +55,50 @@ import org.intellij.markdown.flavours.gfm.GFMTokenTypes
 import org.intellij.markdown.parser.MarkdownParser
 
 /**
+ * Parsed trees, split segments and built spans, kept for the whole process.
+ *
+ * `remember` inside a LazyColumn item is destroyed when the row scrolls out of
+ * composition. A 4.5k-character message costs ~1.4ms to parse and ~0.8ms to
+ * build, so two rows returning in one frame eat a third of the budget; these
+ * maps turn that into a hash lookup. Bounded by entry count, not bytes: a
+ * 4k-character tree is ~50KB and a built span ~20KB, so the defaults hold a
+ * few megabytes at most.
+ */
+internal object MarkdownCache {
+    private const val TREE_ENTRIES = 16
+    private const val SPAN_ENTRIES = 64
+    private const val SEGMENT_ENTRIES = 16
+
+    /** Constructing a flavour descriptor is over a fifth of a parse. */
+    private val descriptor = GFMFlavourDescriptor()
+
+    private val trees = lru<String, ASTNode>(TREE_ENTRIES)
+    private val segments = lru<String, List<MarkdownSegment>>(SEGMENT_ENTRIES)
+    private val spans = lru<String, AnnotatedString>(SPAN_ENTRIES)
+
+    fun tree(text: String): ASTNode = synchronized(trees) {
+        trees[text] ?: MarkdownParser(descriptor).buildMarkdownTreeFromString(text).also {
+            trees[text] = it
+        }
+    }
+
+    fun segments(text: String): List<MarkdownSegment> = synchronized(segments) {
+        segments[text] ?: splitCodeFences(text).also { segments[text] = it }
+    }
+
+    /**
+     * [key] must describe the inline structure, not just the visible text: the
+     * same words can arrive plain in one message and bold in another.
+     */
+    fun span(key: String, build: () -> AnnotatedString): AnnotatedString =
+        synchronized(spans) { spans[key] ?: build().also { spans[key] = it } }
+
+    private fun <K, V> lru(max: Int) = object : LinkedHashMap<K, V>(max, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?) = size > max
+    }
+}
+
+/**
  * Everything a render pass needs, resolved once per document.
  *
  * The palette comes from the active UI pack, so this is built inside a
@@ -105,9 +149,22 @@ fun PigMarkdown(
 ) {
     val md = LocalUiPack.current.layout.markdown
     val typography = MaterialTheme.typography
-    val page = MaterialTheme.colorScheme.background
+    val scheme = MaterialTheme.colorScheme
+    val page = scheme.background
     val inlineCode = readableInlineCode(packColor(md.inlineCodeBackground), page)
-    val style = MarkdownStyle(
+    val codeFont = packCodeFont()
+    val linkColor = packColor(md.linkColor)
+    val inlineInk = packColor(md.inlineCodeColor)
+    val quoteInk = packColor(md.quoteTextColor)
+    val hrColor = packColor(md.hrColor)
+    val blockBackground = packColor(md.codeBlockBackground).copy(alpha = md.codeBlockAlpha)
+    val blockBorder = packColor(md.codeBlockBorderColor)
+    // Rebuilt only when a pack token or the theme actually changes: this used
+    // to run on every recomposition, stat()ing the code font each time.
+    val style = remember(
+        types, cornerRadius, selectionMode, highlightQuery, md, typography, scheme, codeFont,
+    ) {
+        MarkdownStyle(
         body = typography.bodyLarge,
         headings = listOf(
             typography.headlineLarge,
@@ -118,14 +175,14 @@ fun PigMarkdown(
             typography.titleSmall,
         ),
         code = typography.bodyMedium.copy(
-            fontFamily = packCodeFont(),
+            fontFamily = codeFont,
             fontSize = types.code.sp,
         ),
         quote = typography.bodyMedium.copy(
             fontStyle = FontStyle.Italic,
-            color = packColor(md.quoteTextColor),
+            color = quoteInk,
         ),
-        link = packColor(md.linkColor),
+        link = linkColor,
         inlineCodeBackground = if (selectionMode) {
             // Keep a hint of the code background so the code span is still
             // recognisable, but let the selection colour show through.
@@ -133,17 +190,16 @@ fun PigMarkdown(
         } else {
             inlineCode
         },
-        inlineCodeInk = packColor(md.inlineCodeColor),
-        quoteRule = packColor(md.quoteTextColor),
-        hr = packColor(md.hrColor),
-        codeBlockBackground = packColor(md.codeBlockBackground).copy(alpha = md.codeBlockAlpha),
-        codeBlockBorder = packColor(md.codeBlockBorderColor),
+        inlineCodeInk = inlineInk,
+        quoteRule = quoteInk,
+        hr = hrColor,
+        codeBlockBackground = blockBackground,
+        codeBlockBorder = blockBorder,
         cornerRadius = cornerRadius,
         query = highlightQuery.trim(),
     )
-    val tree = remember(text) {
-        MarkdownParser(GFMFlavourDescriptor()).buildMarkdownTreeFromString(text)
     }
+    val tree = MarkdownCache.tree(text)
     Column(modifier) {
         MarkdownBlocks(text, tree.children, style, style.body)
     }
@@ -246,15 +302,16 @@ private fun ParagraphBlock(
     textStyle: TextStyle,
 ) {
     val parts = remember(content, node) { splitAtImages(content, node) }
+    val source = content.substring(node.startOffset, node.endOffset)
     if (parts.size == 1 && parts[0] is ParagraphPart.Inline) {
-        MarkdownText(content, (parts[0] as ParagraphPart.Inline).nodes, s, textStyle)
+        MarkdownText(content, source, (parts[0] as ParagraphPart.Inline).nodes, s, textStyle)
         return
     }
     Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
         parts.forEach { part ->
             when (part) {
                 is ParagraphPart.Inline ->
-                    MarkdownText(content, part.nodes, s, textStyle)
+                    MarkdownText(content, source + "#" + part.nodes.firstOrNull()?.startOffset, part.nodes, s, textStyle)
                 is ParagraphPart.Image ->
                     MarkdownImage(part.url, part.alt, s.cornerRadius)
             }
@@ -265,12 +322,17 @@ private fun ParagraphBlock(
 @Composable
 private fun MarkdownText(
     content: String,
+    sourceKey: String,
     nodes: List<ASTNode>,
     s: MarkdownStyle,
     textStyle: TextStyle,
 ) {
     val inline = remember(nodes) { stripQuoteMarkers(nodes) }
-    val annotated = remember(content, inline, s) {
+    // Keyed on the source slice, not the rendered text: the same words can be
+    // plain in one message and bold in another, and reusing the wrong span
+    // would silently change the formatting.
+    val key = remember(sourceKey, s.query, s) { "$sourceKey\u0000${s.query}\u0000${s.hashCode()}" }
+    val annotated = MarkdownCache.span(key) {
         buildAnnotatedString { inline.forEach { appendInline(content, it, s) } }
     }
     Text(
@@ -437,7 +499,7 @@ private fun FencedCodeBlock(content: String, node: ASTNode, s: MarkdownStyle) {
             .horizontalScroll(rememberScrollState())
             .padding(10.dp),
     ) {
-        Text(code.ifEmpty { " " }, fontFamily = packCodeFont(), fontSize = 11.sp)
+        Text(code.ifEmpty { " " }, fontFamily = s.code.fontFamily, fontSize = 11.sp)
     }
 }
 
@@ -800,7 +862,11 @@ private fun TableCell(
     maxLines: Int = 6,
     s: MarkdownStyle,
 ) {
-    val text = remember(content, node, s) {
+    val source = node?.let { content.substring(it.startOffset, it.endOffset) } ?: ""
+    val key = remember(source, s.query, s, bold) {
+        "cell\u0000$bold\u0000$source\u0000${s.query}\u0000${s.hashCode()}"
+    }
+    val text = MarkdownCache.span(key) {
         buildAnnotatedString {
             if (bold) pushStyle(SpanStyle(fontWeight = FontWeight.SemiBold))
             // A cell's own leading/trailing spaces are padding, not content.

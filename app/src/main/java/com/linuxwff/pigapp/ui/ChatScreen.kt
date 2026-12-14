@@ -4882,7 +4882,7 @@ private fun SessionRow(
 }
 
 @Immutable
-private sealed interface ChatListItem {
+internal sealed interface ChatListItem {
     val key: String
     val contentType: String
 
@@ -4914,7 +4914,7 @@ private const val WINDOW_BEFORE_HIT = 12
  * fresh wrapper per message made every visible row recompose even though all
  * but the last message were untouched.
  */
-private fun buildChatListItems(
+internal fun buildChatListItems(
     messages: List<ChatMsg>,
     group: Boolean,
     singles: MutableMap<String, ChatListItem.Single>? = null,
