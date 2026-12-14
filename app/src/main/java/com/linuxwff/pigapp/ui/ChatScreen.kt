@@ -6509,7 +6509,15 @@ private fun MessageRow(
                                 // by scanning, and a pale tint is not enough
                                 // to see the word.
                                 highlightQuery = if (reveal || matched) hitQuery else "",
-                            )
+                            ).also {
+                                if (hitQuery.isNotBlank() && bodyText.contains(hitQuery)) {
+                                    AppLog.event(
+                                        "search",
+                                        "assistant row id=${message.sourceId} reveal=$reveal matched=$matched " +
+                                            "q=${hitQuery.take(8)} passes=${reveal || matched}",
+                                    )
+                                }
+                            }
                         }
                         if (message.images.isNotEmpty() || message.imagesOmitted > 0 ||
                             message.imageRefs.isNotEmpty()
