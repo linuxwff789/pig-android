@@ -6637,8 +6637,10 @@ private fun ToolCard(
     // laid out, so the match ended up below the fold. The card brings its own
     // body into view once it has a size, however late that is.
     val bring = remember("reveal") { BringIntoViewRequester() }
-    LaunchedEffect(reveal) {
-        if (reveal) {
+    LaunchedEffect(reveal, query) {
+        // With a marked term the result block brings itself into view, which
+        // is the right target; the whole card would only be its top edge.
+        if (reveal && query.isBlank()) {
             withFrameNanos { }
             runCatching { bring.bringIntoView() }
         }
@@ -7035,6 +7037,7 @@ private fun ToolModeChip(
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CodeBlock(
     text: String,
@@ -7059,24 +7062,40 @@ private fun CodeBlock(
             ink = scheme.onSurface,
         )
     }
+    // A search hit can sit 100 characters into a line; with the block
+    // scrolled horizontally that is off the right edge and no mark shows.
+    // While a term is marked the block wraps instead.
+    val wrap = query.isNotBlank()
+    // The revealed card is taller than the screen; bringing the *card* into
+    // view leaves the result block below the fold. The block that carries the
+    // mark brings itself into view instead.
+    val bring = remember("reveal") { BringIntoViewRequester() }
+    LaunchedEffect(query, body) {
+        if (wrap) {
+            withFrameNanos { }
+            runCatching { bring.bringIntoView() }
+        }
+    }
     Box(
         Modifier
             .fillMaxWidth()
+            .then(if (wrap) Modifier.bringIntoViewRequester(bring) else Modifier)
             .clip(shape)
             .background(scheme.background.copy(alpha = 0.6f))
             .border(1.dp, scheme.outline.copy(alpha = 0.35f), shape)
             .padding(9.dp)
-            .horizontalScroll(rememberScrollState()),
+            .then(if (wrap) Modifier else Modifier.horizontalScroll(rememberScrollState())),
     ) {
         Text(
             annotated,
             fontFamily = packCodeFont(),
             fontSize = 11.sp,
-            softWrap = false,
+            softWrap = wrap,
         )
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DiffBlock(
     diff: String,
@@ -7133,14 +7152,24 @@ private fun DiffBlock(
         }
     }
     val shape = RoundedCornerShape((cornerRadius / 2).coerceAtLeast(6).dp)
+    // See CodeBlock: a marked term must not be hidden past the right edge.
+    val wrap = query.isNotBlank()
+    val bring = remember("reveal") { BringIntoViewRequester() }
+    LaunchedEffect(query, diff) {
+        if (wrap) {
+            withFrameNanos { }
+            runCatching { bring.bringIntoView() }
+        }
+    }
     Box(
         Modifier
             .fillMaxWidth()
+            .then(if (wrap) Modifier.bringIntoViewRequester(bring) else Modifier)
             .clip(shape)
             .background(scheme.background.copy(alpha = 0.6f))
             .border(1.dp, scheme.outline.copy(alpha = 0.35f), shape)
             .padding(9.dp)
-            .horizontalScroll(rememberScrollState()),
+            .then(if (wrap) Modifier else Modifier.horizontalScroll(rememberScrollState())),
     ) {
         Text(
             annotated,
@@ -7150,7 +7179,7 @@ private fun DiffBlock(
                 packCodeFont()
             },
             fontSize = (if (appearance.codeFontSize > 0) appearance.codeFontSize else 11).sp,
-            softWrap = false,
+            softWrap = wrap,
         )
     }
 }
