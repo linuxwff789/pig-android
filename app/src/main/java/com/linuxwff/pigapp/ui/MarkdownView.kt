@@ -146,6 +146,10 @@ fun PigMarkdown(
                 val annotated = buildAnnotatedString {
                     appendMarked(model.content, model.node, highlightQuery, mark, ink)
                 }
+                if (highlightQuery.isNotBlank() && annotated.text.contains(highlightQuery)) {
+                    val hits = annotated.spanStyles.count { annotated.text.substring(it.start, it.end) == highlightQuery }
+                    AppLog.event("search", "paragraph len=${annotated.text.length} spans=${annotated.spanStyles.size} markedHits=$hits node=${model.node.type}")
+                }
                 Text(annotated, style = themeTypography.bodyLarge)
             },
             custom = { type, model ->
