@@ -4916,6 +4916,9 @@ private sealed interface ChatListItem {
 /** Cards rendered at once when a tool group is expanded. */
 private const val GROUP_PAGE = 25
 
+/** Lines kept above a search hit when a tool result is windowed to it. */
+private const val WINDOW_BEFORE_HIT = 12
+
 /**
  * Reuses the [ChatListItem.Single] of messages whose [ChatMsg] instance did not
  * change. `messages` gets a new list every 50 ms while an answer streams, and a
@@ -5616,15 +5619,24 @@ private fun MessageList(
             // the block sits in the upper half: offset the row by the part of
             // its height that would otherwise hang below 55% of the viewport.
             if (hitKind == "tool") {
-                withFrameNanos { }
-                delay(60)
-                val layout = listState.layoutInfo
-                val info = layout.visibleItemsInfo.firstOrNull { it.index == index }
-                val viewport = layout.viewportSize.height
-                if (info != null && viewport > 0) {
-                    val shown = (viewport * 0.55f).toInt()
-                    val offset = (info.size - shown).coerceAtLeast(0) + info.offset
-                    if (offset > 0) runCatching { listState.scrollBy(offset.toFloat()) }
+                // The result is windowed to start a dozen lines above the hit,
+                // and the card's header sits above that. Put the card's top a
+                // little under the viewport's top edge so the header, the
+                // arguments and the first lines of the result -- with the
+                // mark -- are all on screen, and keep re-aiming while the
+                // wrapped result lays out and the card changes height.
+                var lastSize = -1
+                repeat(8) {
+                    withFrameNanos { }
+                    delay(50)
+                    val layout = listState.layoutInfo
+                    val info = layout.visibleItemsInfo.firstOrNull { it.index == index } ?: return@repeat
+                    val viewport = layout.viewportSize.height
+                    if (viewport <= 0) return@repeat
+                    if (info.size == lastSize) return@repeat
+                    lastSize = info.size
+                    val offset = info.offset - (viewport * 0.08f).toInt()
+                    if (offset != 0) runCatching { listState.scrollBy(offset.toFloat()) }
                 }
             }
             onLocateConsumed()
@@ -5721,6 +5733,7 @@ private fun MessageList(
                 when (item) {
                     is ChatListItem.Single -> MessageRow(
                         message = item.message,
+                        matched = matched,
                         assistantLabel = assistantLabel,
                         toolMode = toolMode,
                         types = types,
@@ -6236,6 +6249,8 @@ private fun MessageRow(
     hitQuery: String = "",
     /** Kind of the located hit, so only the block that matched expands. */
     hitKind: String = "",
+    /** This row is one of the search hits but not the one the reader is on. */
+    matched: Boolean = false,
 ) {
     val components = packComponents()
     val theme = packTheme()
@@ -6489,7 +6504,11 @@ private fun MessageRow(
                                 codeToggleState = codeToggles,
                                 selectionMode = selecting,
                                 onCopy = onCopy,
-                                highlightQuery = if (reveal) hitQuery else "",
+                                // Every hit on screen is marked, not only the
+                                // one the reader is on: the others are found
+                                // by scanning, and a pale tint is not enough
+                                // to see the word.
+                                highlightQuery = if (reveal || matched) hitQuery else "",
                             )
                         }
                         if (message.images.isNotEmpty() || message.imagesOmitted > 0 ||
@@ -7066,10 +7085,19 @@ private fun CodeBlock(
     query: String = "",
 ) {
     if (text.isBlank()) return
-    val body = remember(text, maxLines) {
-        val shown = text.lineSequence().take(maxLines).toList()
-        val truncated = text.lineSequence().count() > maxLines
-        shown.joinToString("\n").ifEmpty { " " } + if (truncated) "\n…" else ""
+    // With a search term the block shows the window around the first hit, not
+    // the top: a 7,000-character result puts a hit on line 27 below the fold
+    // of a block that is itself below the fold of its card. The rows cut off
+    // are named so nothing looks silently missing.
+    val body = remember(text, maxLines, query) {
+        val all = text.lineSequence().toList()
+        val needle = query.trim()
+        val hitLine = if (needle.isEmpty()) -1 else all.indexOfFirst { it.contains(needle, ignoreCase = true) }
+        val before = if (hitLine >= WINDOW_BEFORE_HIT) hitLine - WINDOW_BEFORE_HIT else 0
+        val shown = all.drop(before).take(maxLines)
+        val truncated = all.size > before + shown.size
+        val skipped = if (before > 0) "…（已省略前面 $before 行）\n" else ""
+        skipped + shown.joinToString("\n").ifEmpty { " " } + if (truncated) "\n…" else ""
     }
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape((cornerRadius / 2).coerceAtLeast(6).dp)
@@ -7088,17 +7116,9 @@ private fun CodeBlock(
     // The revealed card is taller than the screen; bringing the *card* into
     // view leaves the result block below the fold. The block that carries the
     // mark brings itself into view instead.
-    val bring = remember("reveal") { BringIntoViewRequester() }
-    LaunchedEffect(query, body) {
-        if (wrap) {
-            withFrameNanos { }
-            runCatching { bring.bringIntoView() }
-        }
-    }
     Box(
         Modifier
             .fillMaxWidth()
-            .then(if (wrap) Modifier.bringIntoViewRequester(bring) else Modifier)
             .clip(shape)
             .background(scheme.background.copy(alpha = 0.6f))
             .border(1.dp, scheme.outline.copy(alpha = 0.35f), shape)
@@ -7173,17 +7193,9 @@ private fun DiffBlock(
     val shape = RoundedCornerShape((cornerRadius / 2).coerceAtLeast(6).dp)
     // See CodeBlock: a marked term must not be hidden past the right edge.
     val wrap = query.isNotBlank()
-    val bring = remember("reveal") { BringIntoViewRequester() }
-    LaunchedEffect(query, diff) {
-        if (wrap) {
-            withFrameNanos { }
-            runCatching { bring.bringIntoView() }
-        }
-    }
     Box(
         Modifier
             .fillMaxWidth()
-            .then(if (wrap) Modifier.bringIntoViewRequester(bring) else Modifier)
             .clip(shape)
             .background(scheme.background.copy(alpha = 0.6f))
             .border(1.dp, scheme.outline.copy(alpha = 0.35f), shape)
