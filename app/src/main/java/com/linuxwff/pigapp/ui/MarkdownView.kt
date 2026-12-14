@@ -225,12 +225,16 @@ fun PigMarkdown(
             } else {
                 { builder, content, node ->
                     if (node.type == MarkdownTokenTypes.TEXT) {
+                        // TEMP experiment: every leaf red, to tell "annotator
+                        // output unused" from "mark misplaced".
+                        val start = builder.length
                         builder.appendHighlighted(
                             node.getTextInNode(content).toString(),
                             highlightQuery,
                             markdownHighlight,
                             markdownHighlightInk,
                         )
+                        builder.addStyle(SpanStyle(background = Color.Red), start, builder.length)
                         true
                     } else {
                         false
@@ -256,7 +260,7 @@ fun PigMarkdown(
  * italic and inline code keep their look because their own node types are
  * handled here rather than by the library's annotator.
  */
-private fun AnnotatedString.Builder.appendMarked(
+internal fun AnnotatedString.Builder.appendMarked(
     content: String,
     node: ASTNode,
     query: String,
@@ -286,7 +290,7 @@ private fun AnnotatedString.Builder.appendMarked(
 }
 
 /** Append [text], marking every occurrence of [query] with [mark] and [ink]. */
-private fun AnnotatedString.Builder.appendHighlighted(
+internal fun AnnotatedString.Builder.appendHighlighted(
     text: String,
     query: String,
     mark: Color,
