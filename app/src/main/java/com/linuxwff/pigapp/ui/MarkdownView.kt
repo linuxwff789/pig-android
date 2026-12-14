@@ -256,6 +256,42 @@ fun PigMarkdown(
     )
 }
 
+/** One top-level block of a text segment, in rendering order. */
+internal sealed interface MarkedBlock {
+    /** Blocks without the term, rendered by the library as Markdown. */
+    data class Plain(val text: String) : MarkedBlock
+
+    /** A block holding the term, rendered as marked plain text. */
+    data class Marked(val text: String, val node: ASTNode) : MarkedBlock
+}
+
+/**
+ * Split a Markdown segment at its top-level blocks so that only the blocks
+ * containing [query] are rendered as marked plain text; the rest go back to
+ * the library as Markdown. Consecutive plain blocks are kept together so the
+ * library still sees the paragraph spacing between them. Without a query the
+ * segment is one plain block.
+ */
+internal fun splitMarkedBlocks(text: String, query: String): List<MarkedBlock> {
+    val needle = query.trim()
+    if (needle.isEmpty() || !text.contains(needle)) return listOf(MarkedBlock.Plain(text))
+    val tree = MarkdownParser(GFMFlavourDescriptor()).buildMarkdownTreeFromString(text)
+    val out = ArrayList<MarkedBlock>()
+    val plain = StringBuilder()
+    tree.children.forEach { node ->
+        val source = node.getTextInNode(text).toString()
+        if (source.contains(needle)) {
+            if (plain.isNotBlank()) out += MarkedBlock.Plain(plain.toString())
+            plain.setLength(0)
+            out += MarkedBlock.Marked(source, node)
+        } else {
+            plain.append(source)
+        }
+    }
+    if (plain.isNotBlank()) out += MarkedBlock.Plain(plain.toString())
+    return out
+}
+
 /**
  * Append a Markdown node's text with its inline styling, marking every
  * occurrence of [query]. Text leaves are marked wherever they sit; bold,
@@ -617,28 +653,38 @@ fun AssistantMarkdown(
         segments.forEachIndexed { index, segment ->
             if (index > 0) Spacer(Modifier.height(6.dp))
             when (segment) {
-                is MarkdownSegment.Text -> if (highlightQuery.isNotBlank() && segment.text.contains(highlightQuery)) {
+                is MarkdownSegment.Text -> {
                     // The library's component dispatch does not reach the
                     // slots for body text (only headings consult the
-                    // annotator), so a marked segment is rendered here from
-                    // the parsed tree directly: every text leaf is marked,
-                    // whatever block or inline node wraps it.
-                    val tree = remember(segment.text) {
-                        MarkdownParser(GFMFlavourDescriptor()).buildMarkdownTreeFromString(segment.text)
+                    // annotator), so a block that contains the term is
+                    // rendered here from the parsed tree directly, with every
+                    // text leaf marked. The other blocks of the segment keep
+                    // the library's Markdown layout: only the block with the
+                    // hit loses its formatting, not the whole message.
+                    val blocks = remember(segment.text, highlightQuery) {
+                        splitMarkedBlocks(segment.text, highlightQuery)
                     }
-                    val annotated = remember(tree, highlightQuery) {
-                        buildAnnotatedString { appendMarked(segment.text, tree, highlightQuery, SearchMark, SearchInk) }
+                    blocks.forEachIndexed { blockIndex, block ->
+                        if (blockIndex > 0) Spacer(Modifier.height(6.dp))
+                        when (block) {
+                            is MarkedBlock.Plain -> PigMarkdown(
+                                text = block.text,
+                                modifier = Modifier.fillMaxWidth(),
+                                types = types,
+                                cornerRadius = cornerRadius,
+                                selectionMode = selectionMode,
+                                highlightQuery = "",
+                            )
+                            is MarkedBlock.Marked -> {
+                                val annotated = remember(block, highlightQuery) {
+                                    buildAnnotatedString {
+                                        appendMarked(block.text, block.node, highlightQuery, SearchMark, SearchInk)
+                                    }
+                                }
+                                Text(annotated, modifier = Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyLarge)
+                            }
+                        }
                     }
-                    Text(annotated, modifier = Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyLarge)
-                } else {
-                    PigMarkdown(
-                        text = segment.text,
-                        modifier = Modifier.fillMaxWidth(),
-                        types = types,
-                        cornerRadius = cornerRadius,
-                        selectionMode = selectionMode,
-                        highlightQuery = "",
-                    )
                 }
                 is MarkdownSegment.Code -> CollapsibleCode(
                     language = segment.language,
