@@ -125,8 +125,18 @@ fun PigMarkdown(
     /** Search term to mark inside the rendered text (formatting is kept). */
     highlightQuery: String = "",
 ) {
+    val themeTypography = MaterialTheme.typography
+    // The library's annotator is only consulted by paragraph and header
+    // text; a list item goes through the plain text component, so a hit
+    // inside "- 建议：…" or "3. **…**" was never marked. Route the text
+    // component through the annotated builder, which reads the annotator
+    // Markdown() provides, so every leaf is offered to it.
     val components = remember(cornerRadius) {
         markdownComponents(
+            text = { model ->
+                val annotated = buildAnnotatedString { buildMarkdownAnnotatedString(model.content, model.node) }
+                Text(annotated, style = themeTypography.bodyLarge)
+            },
             custom = { type, model ->
                 if (type == GFMElementTypes.TABLE) {
                     MarkdownTable(model, cornerRadius)
@@ -140,8 +150,12 @@ fun PigMarkdown(
             },
         )
     }
+    // The library's annotator is only consulted by paragraph and header
+    // text; a list item goes through the plain text component and a hit
+    // inside "- 建议：…" or "3. **…**" was never marked. Route the text
+    // component through the annotated builder so every leaf is offered
+    // to the annotator.
     val imageTransformer = remember(cornerRadius) { PigImageTransformer(cornerRadius) }
-    val themeTypography = MaterialTheme.typography
     val typography = markdownTypography(
         h1 = themeTypography.headlineLarge,
         h2 = themeTypography.headlineMedium,
