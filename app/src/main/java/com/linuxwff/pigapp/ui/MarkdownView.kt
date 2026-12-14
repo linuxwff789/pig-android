@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mikepenz.markdown.compose.components.MarkdownComponentModel
 import com.mikepenz.markdown.compose.components.markdownComponents
+import com.linuxwff.pigapp.AppLog
 import com.linuxwff.pigapp.TypeScale
 import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.m3.markdownColor
@@ -206,6 +207,9 @@ fun PigMarkdown(
             } else {
                 { builder, content, node ->
                     if (node.type == MarkdownTokenTypes.TEXT) {
+                        if (content.contains(highlightQuery) && node.getTextInNode(content).contains(highlightQuery)) {
+                            AppLog.event("search", "mark text node len=${node.getTextInNode(content).length} q=${highlightQuery.take(12)}")
+                        }
                         builder.appendHighlighted(
                             node.getTextInNode(content).toString(),
                             highlightQuery,
