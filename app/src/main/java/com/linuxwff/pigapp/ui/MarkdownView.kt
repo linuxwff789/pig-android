@@ -66,10 +66,12 @@ import com.mikepenz.markdown.model.ImageTransformer
 import com.mikepenz.markdown.utils.buildMarkdownAnnotatedString
 import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.MarkdownTokenTypes
+import org.intellij.markdown.parser.MarkdownParser
 import org.intellij.markdown.ast.ASTNode
 import org.intellij.markdown.ast.findChildOfType
 import org.intellij.markdown.ast.getTextInNode
 import org.intellij.markdown.flavours.gfm.GFMElementTypes
+import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
 import org.intellij.markdown.flavours.gfm.GFMTokenTypes
 
 /**
@@ -137,8 +139,36 @@ fun PigMarkdown(
     val ink = SearchInk
     val components = remember(cornerRadius, highlightQuery, mark, ink) {
         markdownComponents(
-            text = { m -> AppLog.event("slot", "text ${m.node.type}"); Text(m.node.getTextInNode(m.content).toString()) },
-            paragraph = { m -> AppLog.event("slot", "paragraph ${m.node.type}"); Text(m.node.getTextInNode(m.content).toString()) },
+            // The library builds a paragraph's string itself and offers only
+            // its top-level text to the annotator; a term inside **bold**,
+            // italic or inline code sits in a child node that is never offered.
+            // Build the paragraph here instead, so every text leaf is marked
+            // whatever wraps it.
+            paragraph = { model ->
+                val annotated = buildAnnotatedString {
+                    appendMarked(model.content, model.node, highlightQuery, mark, ink)
+                }
+                Text(annotated, style = themeTypography.bodyLarge)
+            },
+            // The library dispatches some paragraphs (list items among them)
+            // through the text slot with the whole node; take that too.
+            text = { model ->
+                val annotated = buildAnnotatedString {
+                    appendMarked(model.content, model.node, highlightQuery, mark, ink)
+                }
+                Text(annotated, style = themeTypography.bodyLarge)
+            },
+            custom = { type, model ->
+                if (type == GFMElementTypes.TABLE) {
+                    MarkdownTable(model, cornerRadius)
+                } else {
+                    // Unknown block: show its raw source instead of dropping it.
+                    Text(
+                        model.node.getTextInNode(model.content).toString().trim(),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            },
         )
     }
     // The library's annotator is only consulted by paragraph and header
@@ -587,14 +617,29 @@ fun AssistantMarkdown(
         segments.forEachIndexed { index, segment ->
             if (index > 0) Spacer(Modifier.height(6.dp))
             when (segment) {
-                is MarkdownSegment.Text -> PigMarkdown(
-                    text = segment.text,
-                    modifier = Modifier.fillMaxWidth(),
-                    types = types,
-                    cornerRadius = cornerRadius,
-                    selectionMode = selectionMode,
-                    highlightQuery = highlightQuery,
-                )
+                is MarkdownSegment.Text -> if (highlightQuery.isNotBlank() && segment.text.contains(highlightQuery)) {
+                    // The library's component dispatch does not reach the
+                    // slots for body text (only headings consult the
+                    // annotator), so a marked segment is rendered here from
+                    // the parsed tree directly: every text leaf is marked,
+                    // whatever block or inline node wraps it.
+                    val tree = remember(segment.text) {
+                        MarkdownParser(GFMFlavourDescriptor()).buildMarkdownTreeFromString(segment.text)
+                    }
+                    val annotated = remember(tree, highlightQuery) {
+                        buildAnnotatedString { appendMarked(segment.text, tree, highlightQuery, SearchMark, SearchInk) }
+                    }
+                    Text(annotated, modifier = Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyLarge)
+                } else {
+                    PigMarkdown(
+                        text = segment.text,
+                        modifier = Modifier.fillMaxWidth(),
+                        types = types,
+                        cornerRadius = cornerRadius,
+                        selectionMode = selectionMode,
+                        highlightQuery = "",
+                    )
+                }
                 is MarkdownSegment.Code -> CollapsibleCode(
                     language = segment.language,
                     code = segment.code,
