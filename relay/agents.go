@@ -1254,21 +1254,51 @@ func mergeHistory(disk, tail []json.RawMessage) []json.RawMessage {
 	// every message and held it for the life of the call).
 	seen := make(map[[32]byte]bool, len(disk)+len(tail))
 	out := make([]json.RawMessage, 0, len(disk)+len(tail)-common)
-	add := func(message json.RawMessage) {
-		key := sha256.Sum256(message)
-		if seen[key] {
+	// The disk row carries the session id the app's search hits point at; the
+	// runtime tail for the same message does not, so a byte-level key kept
+	// both and the transcript showed every recent turn twice. Key on the
+	// message body and keep the disk copy (which has the id).
+	add := func(message json.RawMessage, key []byte) {
+		var sum [32]byte
+		if len(key) > 0 {
+			sum = sha256.Sum256(key)
+		} else {
+			sum = sha256.Sum256(message)
+		}
+		if seen[sum] {
 			return
 		}
-		seen[key] = true
+		seen[sum] = true
 		out = append(out, message)
 	}
 	for _, message := range disk[:len(disk)-common] {
-		add(message)
+		add(message, messageBodyKey(message))
 	}
 	for _, message := range tail {
-		add(message)
+		add(message, messageBodyKey(message))
 	}
 	return out
+}
+
+// messageBodyKey identifies a message by what it says rather than by its
+// envelope, so the same turn read from the file and from the runtime's memory
+// compares equal. Falls back to nil (raw bytes) for a row without a message
+// object, which then dedupes only against an exact copy.
+func messageBodyKey(raw json.RawMessage) []byte {
+	// Rows are the message object itself (role/content/toolCallId/...), with
+	// the session id written in by the relay on the disk path only. Drop the
+	// two fields the sources disagree on and key on the rest.
+	var body map[string]json.RawMessage
+	if json.Unmarshal(raw, &body) != nil {
+		return nil
+	}
+	delete(body, "id")
+	delete(body, "timestamp")
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		return nil
+	}
+	return encoded
 }
 
 func messageRole(raw json.RawMessage) string {
