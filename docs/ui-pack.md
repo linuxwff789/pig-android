@@ -1271,6 +1271,10 @@ still the source of the built-in pack and of hot reloads.
   - `cardRadius`: card corner radius in dp; `0` (the default) follows the
     theme's `cornerRadius`.
   - `sectionColor`: theme token for the group headings (`primary` by default).
+  - `cardPaddingH` / `cardPaddingV`: inner padding of a group card in dp
+    (`12` / `10` by default).
+  - `cardInset`: space between a card and the settings content edge in dp
+    (`4` by default).
   - Giving only `width`/`height` (no `sizes`) pins a single size and hides the
     chips — that is the way to make the dialog always full screen or always
     narrow.

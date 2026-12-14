@@ -5344,6 +5344,45 @@
             "none",
             "transparent"
           ]
+        },
+        {
+          "key": "cardPaddingH",
+          "path": [
+            "settings",
+            "cardPaddingH"
+          ],
+          "type": "int",
+          "label": "cardPaddingH",
+          "default": 12,
+          "min": 0,
+          "max": 64,
+          "step": 1
+        },
+        {
+          "key": "cardPaddingV",
+          "path": [
+            "settings",
+            "cardPaddingV"
+          ],
+          "type": "int",
+          "label": "cardPaddingV",
+          "default": 10,
+          "min": 0,
+          "max": 64,
+          "step": 1
+        },
+        {
+          "key": "cardInset",
+          "path": [
+            "settings",
+            "cardInset"
+          ],
+          "type": "int",
+          "label": "cardInset",
+          "default": 4,
+          "min": 0,
+          "max": 64,
+          "step": 1
         }
       ]
     },

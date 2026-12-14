@@ -1214,6 +1214,8 @@ relay 的 `~/.pig/android-ui/` 目录不会被管理器修改；它仍然是内�
   - `cardColor`：每组设置卡片的底色（主题色 token）。默认 `surfaceVariant`，比对话框底色高一阶；`none` 则平铺不画卡片。
   - `cardRadius`：卡片圆角（dp）；`0`（默认）跟随主题的 `cornerRadius`。
   - `sectionColor`：卡片标题的颜色（主题色 token），默认 `primary`。
+  - `cardPaddingH` / `cardPaddingV`：卡片内边距（dp），默认 12 / 10。
+  - `cardInset`：卡片与设置内容区左右边缘的距离（dp），默认 4。
   - 只给 `width`/`height`（不给 `sizes`）会钉死单一尺寸并隐藏胶囊按钮 —— 这是让
     对话框始终全屏或始终窄屏的做法。
   - 用户的选择保存在设备上（`settingsSize`），而不是 pack 中。重命名或删除 id 只会

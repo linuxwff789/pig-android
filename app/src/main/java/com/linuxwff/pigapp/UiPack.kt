@@ -140,6 +140,12 @@ data class UiSettingsLayout(
     val cardRadius: Int = 0,
     /** Group heading colour, a theme token. */
     val sectionColor: String = "primary",
+    /** Group card inner padding in dp, left and right. */
+    val cardPaddingH: Int = 12,
+    /** Group card inner padding in dp, top and bottom. */
+    val cardPaddingV: Int = 10,
+    /** Horizontal space between a card and the dialog edge, in dp. */
+    val cardInset: Int = 4,
 ) {
     /** The entry to use for [id], falling back to the pack default, then first. */
     fun resolve(id: String): UiSettingsSize =
@@ -1116,10 +1122,16 @@ object UiPackParser {
         val cardColor = token("cardColor", d.cardColor)
         val cardRadius = json.optInt("cardRadius", d.cardRadius).coerceIn(0, 40)
         val sectionColor = token("sectionColor", d.sectionColor)
+        val cardPaddingH = json.optInt("cardPaddingH", d.cardPaddingH).coerceIn(0, 40)
+        val cardPaddingV = json.optInt("cardPaddingV", d.cardPaddingV).coerceIn(0, 40)
+        val cardInset = json.optInt("cardInset", d.cardInset).coerceIn(0, 48)
         fun withCard(layout: UiSettingsLayout) = layout.copy(
             cardColor = cardColor,
             cardRadius = cardRadius,
             sectionColor = sectionColor,
+            cardPaddingH = cardPaddingH,
+            cardPaddingV = cardPaddingV,
+            cardInset = cardInset,
         )
         fun fraction(key: String, fallback: Float): Float =
             json.optDouble(key, fallback.toDouble()).toFloat().coerceIn(0.3f, 1f)

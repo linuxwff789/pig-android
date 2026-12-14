@@ -647,28 +647,20 @@ fun PigApp(vm: AppViewModel) {
             SettingsDialog(
                 vm,
                 ui,
-                onOpenPacks = {
-                    showSettings = false
-                    showPackManager = true
-                },
+                // Keep the settings dialog mounted under the page: closing the
+                // page returns to the tab and scroll position the user left,
+                // instead of dropping back to the chat.
+                onOpenPacks = { showPackManager = true },
                 onOpenStats = {
-                    showSettings = false
                     vm.refreshStats()
                     showStats = true
                 },
                 onOpenExtensions = {
-                    showSettings = false
                     vm.refreshExtensions(force = true)
                     showExtensions = true
                 },
-                onOpenWebDav = {
-                    showSettings = false
-                    showWebDav = true
-                },
-                onOpenArchive = {
-                    showSettings = false
-                    showArchive = true
-                },
+                onOpenWebDav = { showWebDav = true },
+                onOpenArchive = { showArchive = true },
             ) { showSettings = false }
         }
         if (ui.providerManagerOpen) {
@@ -1583,7 +1575,6 @@ private fun SettingsDialog(
                                 SettingsSection(
                                     settings = ui.uiPack.layout.settings,
                                     title = packText("settings.section.appearance", "外观与语言"),
-                                    modifier = Modifier.padding(horizontal = 16.dp),
                                 ) {
                                             if (settingsLayout.showSizeSwitcher && settingsLayout.sizes.size > 1) {
                                                 Column {
@@ -1670,7 +1661,6 @@ private fun SettingsDialog(
                                 SettingsSection(
                                     settings = ui.uiPack.layout.settings,
                                     title = packText("settings.section.connection", "连接"),
-                                    modifier = Modifier.padding(horizontal = 16.dp),
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
@@ -1809,7 +1799,6 @@ private fun SettingsDialog(
                                 SettingsSection(
                                     settings = ui.uiPack.layout.settings,
                                     title = packText("settings.section.session", "会话行为"),
-                                    modifier = Modifier.padding(horizontal = 16.dp),
                                 ) {
                                     SettingToggle(
                                         title = packText("settings.autoCompaction", "自动压缩上下文"),
@@ -1958,7 +1947,6 @@ private fun SettingsDialog(
                                 SettingsSection(
                                     settings = ui.uiPack.layout.settings,
                                     title = packText("settings.section.tuning", "压缩与重试"),
-                                    modifier = Modifier.padding(horizontal = 16.dp),
                                 ) {
                                     if (!ui.settingsRemote) {
                                         Text(
@@ -2100,7 +2088,6 @@ private fun SettingsDialog(
                                 SettingsSection(
                                     settings = ui.uiPack.layout.settings,
                                     title = packText("settings.section.display", "显示与后台"),
-                                    modifier = Modifier.padding(horizontal = 16.dp),
                                 ) {
                                     SettingToggle(
                                         title = packText("settings.keepAlive", "后台保活"),
@@ -2166,7 +2153,6 @@ private fun SettingsDialog(
                                 SettingsSection(
                                     settings = ui.uiPack.layout.settings,
                                     title = packText("settings.section.data", "数据与扩展"),
-                                    modifier = Modifier.padding(horizontal = 16.dp),
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
@@ -2385,7 +2371,6 @@ private fun SettingsDialog(
                                 SettingsSection(
                                     settings = ui.uiPack.layout.settings,
                                     title = packText("settings.section.maintenance", "备份与维护"),
-                                    modifier = Modifier.padding(horizontal = 16.dp),
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
@@ -2558,7 +2543,6 @@ private fun SettingsDialog(
                                 SettingsSection(
                                     settings = ui.uiPack.layout.settings,
                                     title = packText("settings.section.about", "关于"),
-                                    modifier = Modifier.padding(horizontal = 16.dp),
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
@@ -3303,7 +3287,7 @@ private fun SettingsSection(
     content: @Composable () -> Unit,
 ) {
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().padding(horizontal = settings.cardInset.dp),
         shape = RoundedCornerShape(
             (if (settings.cardRadius > 0) settings.cardRadius else packTheme().cornerRadius)
                 .coerceAtLeast(4).dp,
@@ -3312,7 +3296,12 @@ private fun SettingsSection(
         tonalElevation = 0.dp,
     ) {
         Column(
-            Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 14.dp),
+            Modifier.padding(
+                start = settings.cardPaddingH.dp,
+                end = settings.cardPaddingH.dp,
+                top = settings.cardPaddingV.dp,
+                bottom = settings.cardPaddingV.dp,
+            ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
