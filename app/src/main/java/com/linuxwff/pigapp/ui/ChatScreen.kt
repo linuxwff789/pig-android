@@ -5593,7 +5593,7 @@ private fun MessageList(
             // is taller than the screen pushes that block off the top, so for
             // thinking hits keep the row's top edge in view instead.
             val centerRow = hitKind != "thinking"
-            repeat(4) {
+            repeat(6) {
                 withFrameNanos { }
                 delay(45)
                 val layout = listState.layoutInfo
@@ -5608,6 +5608,24 @@ private fun MessageList(
                 }
                 if (delta == 0) return@repeat
                 runCatching { listState.scrollBy(delta.toFloat()) }
+            }
+            // A tool hit opens a card that is taller than the screen, with the
+            // result block at its bottom. Centring the row shows the card's
+            // header; the marked block then brings itself into view with the
+            // minimum scroll and parks on the composer edge. Scroll instead so
+            // the block sits in the upper half: offset the row by the part of
+            // its height that would otherwise hang below 55% of the viewport.
+            if (hitKind == "tool") {
+                withFrameNanos { }
+                delay(60)
+                val layout = listState.layoutInfo
+                val info = layout.visibleItemsInfo.firstOrNull { it.index == index }
+                val viewport = layout.viewportSize.height
+                if (info != null && viewport > 0) {
+                    val shown = (viewport * 0.55f).toInt()
+                    val offset = (info.size - shown).coerceAtLeast(0) + info.offset
+                    if (offset > 0) runCatching { listState.scrollBy(offset.toFloat()) }
+                }
             }
             onLocateConsumed()
             return@LaunchedEffect
@@ -6560,6 +6578,7 @@ private fun MessageRow(
                 onUserRead,
                 onNeedImages = onNeedImages,
                 reveal = reveal && hitKind != "thinking",
+                query = if (reveal && hitKind != "thinking") hitQuery else "",
             )
         }
 
