@@ -5512,7 +5512,8 @@ private fun MessageList(
         // wrong row.
         fun byId(item: ChatListItem): Boolean = when (item) {
             is ChatListItem.Single ->
-                item.key == target || item.message.sourceId == target || item.message.id == target
+                item.key == target || item.message.sourceId == target ||
+                    item.message.resultSourceId == target || item.message.id == target
             is ChatListItem.ToolGroup ->
                 item.tools.any { it.id == target || it.sourceId == target || it.resultSourceId == target }
         }
@@ -5552,15 +5553,29 @@ private fun MessageList(
             // Diagnostics for a hit that did not line up with any row: what
             // the locator had to work with, so a mismatch can be read off the
             // device instead of guessed at. Paging follows below.
+            // Diagnostics for a hit that did not line up with any row: whether
+            // the id is on the transcript at all, and a few ids near the top.
+            val anySource = displayItems.asSequence()
+                .flatMap { item ->
+                    when (item) {
+                        is ChatListItem.Single -> sequenceOf(item.message)
+                        is ChatListItem.ToolGroup -> item.tools.asSequence()
+                    }
+                }
+                .any { it.sourceId == target || it.resultSourceId == target }
             val toolIds = displayItems.asSequence()
-                .filterIsInstance<ChatListItem.ToolGroup>()
-                .flatMap { it.tools.asSequence() }
+                .flatMap { item ->
+                    when (item) {
+                        is ChatListItem.Single -> sequenceOf(item.message)
+                        is ChatListItem.ToolGroup -> item.tools.asSequence()
+                    }
+                }
                 .mapNotNull { it.resultSourceId.ifBlank { null } }
                 .take(6).toList()
             AppLog.event(
                 "search",
                 "locate miss id=$target at=$locateAt kind=$hitKind items=${displayItems.size} " +
-                    "snippet=${hitSnippet.take(40)} resultIds=$toolIds",
+                    "onTranscript=$anySource snippet=${hitSnippet.take(40)} resultIds=$toolIds",
             )
         }
         if (index >= 0) {
@@ -5650,7 +5665,8 @@ private fun MessageList(
                 val revealed = revealedKey != null && item.key == revealedKey
                 val matched = when (item) {
                     is ChatListItem.Single ->
-                        item.message.id in highlightIds || item.message.sourceId in highlightIds
+                        item.message.id in highlightIds || item.message.sourceId in highlightIds ||
+                            item.message.resultSourceId in highlightIds
                     is ChatListItem.ToolGroup ->
                         item.tools.any {
                             it.id in highlightIds || it.sourceId in highlightIds ||
