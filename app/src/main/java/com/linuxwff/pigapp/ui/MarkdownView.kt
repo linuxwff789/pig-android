@@ -133,6 +133,9 @@ fun PigMarkdown(
     // inside "- 建议：…" or "3. **…**" was never marked. Route the text
     // component through the annotated builder, which reads the annotator
     // Markdown() provides, so every leaf is offered to it.
+    if (highlightQuery.isNotBlank() && text.contains(highlightQuery)) {
+        AppLog.event("search", "PigMarkdown q=${highlightQuery.take(6)} len=${text.length}")
+    }
     val mark = SearchMark
     val ink = SearchInk
     val components = remember(cornerRadius, highlightQuery, mark, ink) {
@@ -602,6 +605,9 @@ fun AssistantMarkdown(
 ) {
     val localToggles = remember { mutableStateMapOf<Int, Boolean>() }
     val toggles = codeToggleState ?: localToggles
+    if (highlightQuery.isNotBlank() && text.contains(highlightQuery)) {
+        AppLog.event("search", "AssistantMarkdown q=${highlightQuery.take(6)} segments=${splitCodeFences(text).size}")
+    }
     val segments = remember(text) { splitCodeFences(text) }
     Column(modifier) {
         segments.forEachIndexed { index, segment ->
