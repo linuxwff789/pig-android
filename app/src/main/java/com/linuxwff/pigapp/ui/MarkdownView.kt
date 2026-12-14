@@ -64,6 +64,7 @@ import com.mikepenz.markdown.model.ImageData
 import com.mikepenz.markdown.model.DefaultMarkdownAnnotator
 import com.mikepenz.markdown.model.ImageTransformer
 import com.mikepenz.markdown.utils.buildMarkdownAnnotatedString
+import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.MarkdownTokenTypes
 import org.intellij.markdown.ast.ASTNode
 import org.intellij.markdown.ast.findChildOfType
@@ -132,10 +133,19 @@ fun PigMarkdown(
     // inside "- 建议：…" or "3. **…**" was never marked. Route the text
     // component through the annotated builder, which reads the annotator
     // Markdown() provides, so every leaf is offered to it.
-    val components = remember(cornerRadius) {
+    val mark = SearchMark
+    val ink = SearchInk
+    val components = remember(cornerRadius, highlightQuery, mark, ink) {
         markdownComponents(
-            text = { model ->
-                val annotated = buildAnnotatedString { buildMarkdownAnnotatedString(model.content, model.node) }
+            // The library builds a paragraph's string itself and offers only
+            // its top-level text to the annotator; a term inside **bold**,
+            // italic or inline code sits in a child node that is never offered.
+            // Build the paragraph here instead, so every text leaf is marked
+            // whatever wraps it.
+            paragraph = { model ->
+                val annotated = buildAnnotatedString {
+                    appendMarked(model.content, model.node, highlightQuery, mark, ink)
+                }
                 Text(annotated, style = themeTypography.bodyLarge)
             },
             custom = { type, model ->
@@ -230,6 +240,41 @@ fun PigMarkdown(
         components = components,
         annotator = annotator,
     )
+}
+
+/**
+ * Append a Markdown node's text with its inline styling, marking every
+ * occurrence of [query]. Text leaves are marked wherever they sit; bold,
+ * italic and inline code keep their look because their own node types are
+ * handled here rather than by the library's annotator.
+ */
+private fun AnnotatedString.Builder.appendMarked(
+    content: String,
+    node: ASTNode,
+    query: String,
+    mark: Color,
+    ink: Color,
+) {
+    when (node.type) {
+        MarkdownTokenTypes.TEXT -> appendHighlighted(node.getTextInNode(content).toString(), query, mark, ink)
+        MarkdownElementTypes.STRONG, MarkdownElementTypes.EMPH -> {
+            val style = if (node.type == MarkdownElementTypes.STRONG) {
+                SpanStyle(fontWeight = FontWeight.Bold)
+            } else {
+                SpanStyle(fontStyle = FontStyle.Italic)
+            }
+            pushStyle(style)
+            node.children.forEach { appendMarked(content, it, query, mark, ink) }
+            pop()
+        }
+        MarkdownElementTypes.CODE_SPAN -> {
+            val start = length
+            node.children.filter { it.type == MarkdownTokenTypes.TEXT }
+                .forEach { appendHighlighted(it.getTextInNode(content).toString(), query, mark, ink) }
+            addStyle(SpanStyle(fontFamily = FontFamily.Monospace), start, length)
+        }
+        else -> node.children.forEach { appendMarked(content, it, query, mark, ink) }
+    }
 }
 
 /** Append [text], marking every occurrence of [query] with [mark] and [ink]. */
