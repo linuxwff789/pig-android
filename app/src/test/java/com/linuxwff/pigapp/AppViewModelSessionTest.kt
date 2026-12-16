@@ -182,4 +182,81 @@ class AppViewModelSessionTest {
         idleUntil { true }
         assertEquals(request.optString("id"), relay.last("get_messages")!!.optString("id"))
     }
+    private fun sessionInfo(path: String, busy: Boolean = false): SessionInfo =
+        SessionInfo(
+            path = path,
+            id = "id",
+            cwd = "/tmp",
+            name = "s",
+            preview = "p",
+            updated = 0L,
+            size = 0L,
+            busy = busy,
+        )
+
+    @Test
+    fun idleCurrentSessionCanBeDeletedAndStartsFreshSession() {
+        val relay = FakeRelay()
+        val vm = AppViewModel(app, relay)
+        relay.emit(state("", "/a.jsonl", "A", 1))
+        idleUntil { vm.ui.sessionFile == "/a.jsonl" }
+
+        assertTrue(vm.deleteSession(sessionInfo("/a.jsonl")))
+        assertTrue(relay.sent.any {
+            it.optString("type") == "relay_session_delete" && it.optString("path") == "/a.jsonl"
+        })
+
+        relay.emit(JSONObject().put("type", "relay_session_deleted").put("path", "/a.jsonl"))
+        idleUntil { relay.last("new_session") != null }
+    }
+
+    @Test
+    fun idleCurrentSessionCanBeArchivedAndStartsFreshSession() {
+        val relay = FakeRelay()
+        val vm = AppViewModel(app, relay)
+        relay.emit(state("", "/a.jsonl", "A", 1))
+        idleUntil { vm.ui.sessionFile == "/a.jsonl" }
+
+        assertTrue(vm.archiveSession(sessionInfo("/a.jsonl")))
+        assertTrue(relay.sent.any {
+            it.optString("type") == "relay_session_archive" && it.optString("path") == "/a.jsonl"
+        })
+
+        relay.emit(JSONObject().put("type", "relay_session_archived").put("path", "/a.jsonl"))
+        idleUntil { relay.last("new_session") != null }
+    }
+
+    @Test
+    fun runningCurrentSessionCannotBeDeletedOrArchived() {
+        val relay = FakeRelay()
+        val vm = AppViewModel(app, relay)
+        relay.emit(state("", "/a.jsonl", "A", 1))
+        idleUntil { vm.ui.sessionFile == "/a.jsonl" }
+        relay.emit(JSONObject().put("type", "agent_start"))
+        idleUntil { vm.ui.busy }
+
+        assertFalse(vm.deleteSession(sessionInfo("/a.jsonl")))
+        assertFalse(vm.archiveSession(sessionInfo("/a.jsonl")))
+        assertFalse(relay.sent.any { it.optString("type") == "relay_session_delete" })
+        assertFalse(relay.sent.any { it.optString("type") == "relay_session_archive" })
+    }
+
+    @Test
+    fun runningOtherSessionCannotBeDeletedOrArchived() {
+        val relay = FakeRelay()
+        val vm = AppViewModel(app, relay)
+        relay.emit(state("", "/a.jsonl", "A", 1))
+        idleUntil { vm.ui.sessionFile == "/a.jsonl" }
+
+        val busy = sessionInfo("/b.jsonl", busy = true)
+        val idle = sessionInfo("/c.jsonl", busy = false)
+        assertTrue(vm.isSessionRunning(busy))
+        assertFalse(vm.isSessionRunning(idle))
+        assertFalse(vm.deleteSession(busy))
+        assertFalse(vm.archiveSession(busy))
+        assertFalse(relay.sent.any { it.optString("type") == "relay_session_delete" })
+        assertFalse(relay.sent.any { it.optString("type") == "relay_session_archive" })
+        assertTrue(vm.deleteSession(idle))
+    }
+
 }

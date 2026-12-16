@@ -1851,6 +1851,10 @@ func (s *session) handleClientLine(line []byte) {
 		s.agentMu.Lock()
 		a := s.agents[head.Path]
 		s.agentMu.Unlock()
+		if a != nil && a.isBusy() {
+			_ = s.send(frame{"type": "relay_session_error", "id": head.ID, "message": "session is running; stop it before archiving"})
+			break
+		}
 		if a != nil {
 			s.stopAgent(a)
 		}
@@ -1891,6 +1895,10 @@ func (s *session) handleClientLine(line []byte) {
 		s.agentMu.Lock()
 		a := s.agents[head.Path]
 		s.agentMu.Unlock()
+		if a != nil && a.isBusy() {
+			_ = s.send(frame{"type": "relay_session_error", "id": head.ID, "message": "session is running; stop it before deleting"})
+			break
+		}
 		// The deleted file must not stay the target of a later get_state /
 		// ensureAgent call: the next client would have pig load a session that
 		// no longer exists.

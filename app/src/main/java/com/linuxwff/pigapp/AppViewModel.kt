@@ -4450,6 +4450,12 @@ class AppViewModel @JvmOverloads constructor(
         saveDrafts(force = false)
     }
 
+    private fun forgetSessionDraft(path: String) {
+        if (path.isBlank()) return
+        drafts.remove(path)
+        saveDrafts(force = true)
+    }
+
     private fun saveDrafts(force: Boolean) {
         if (!force && System.currentTimeMillis() - draftsFlushedAt < 1500) return
         draftsFlushedAt = System.currentTimeMillis()
@@ -4597,31 +4603,36 @@ class AppViewModel @JvmOverloads constructor(
         ui = ui.copy(sessions = ui.sessions.map { if (it.path == session.path) it.copy(name = clean) else it })
     }
 
-    fun deleteSession(session: SessionInfo) {
+    /** True while this session is producing a turn (or has queued turns). */
+    fun isSessionRunning(session: SessionInfo): Boolean {
         if (session.path == ui.sessionFile) {
-            ui = ui.copy(toast = str("toast.currentNoDelete", "当前会话不能删除，先切换或新建会话"))
-            return
+            return ui.busy || ui.streamingId != null || ui.pendingMessages > 0 ||
+                ui.status == "thinking" || ui.status == "working" || ui.status == "compacting"
         }
+        return session.busy
+    }
+
+    fun deleteSession(session: SessionInfo): Boolean {
+        if (isSessionRunning(session)) return false
         client.send(
             JSONObject()
                 .put("id", "delete-${nextId++}")
                 .put("type", "relay_session_delete")
                 .put("path", session.path),
         )
+        return true
     }
 
     /** Moves a session out of the drawer without deleting the file. */
-    fun archiveSession(session: SessionInfo) {
-        if (session.path == ui.sessionFile) {
-            ui = ui.copy(toast = str("toast.currentNoArchive", "当前会话不能归档，先切换或新建会话"))
-            return
-        }
+    fun archiveSession(session: SessionInfo): Boolean {
+        if (isSessionRunning(session)) return false
         client.send(
             JSONObject()
                 .put("id", "archive-${nextId++}")
                 .put("type", "relay_session_archive")
                 .put("path", session.path),
         )
+        return true
     }
 
     fun loadArchivedSessions() {
@@ -5802,12 +5813,15 @@ class AppViewModel @JvmOverloads constructor(
             }
             "relay_session_archived" -> {
                 val path = event.optString("path")
+                val wasCurrent = path.isNotBlank() && path == ui.sessionFile
+                if (wasCurrent) forgetSessionDraft(path)
                 ui = ui.copy(
                     sessions = ui.sessions.filterNot { it.path == path },
                     toast = str("toast.archived", "会话已归档"),
                 )
                 loadArchivedSessions()
                 requestSessions()
+                if (wasCurrent) newSession()
             }
             "relay_session_restored" -> {
                 ui = ui.copy(toast = str("toast.restoredFromArchive", "已恢复到会话列表"))
@@ -5833,12 +5847,15 @@ class AppViewModel @JvmOverloads constructor(
             }
             "relay_session_deleted" -> {
                 val path = event.optString("path")
+                val wasCurrent = path.isNotBlank() && path == ui.sessionFile
                 if (savedSession() == path) prefs.edit().remove("lastSessionFile").apply()
+                if (wasCurrent) forgetSessionDraft(path)
                 ui = ui.copy(
                     sessions = ui.sessions.filterNot { it.path == path },
                     toast = str("toast.deleted", "会话已删除"),
                 )
                 requestSessions()
+                if (wasCurrent) newSession()
             }
             "relay_session_error" -> {
                 val message = event.optString("message", str("toast.sessionError", "会话操作失败"))

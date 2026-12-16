@@ -135,7 +135,8 @@
     "sessionPill": "Session {id}",
     "sessions": "Sessions",
     "settings": "Settings",
-    "tagline": "Local coding agent in Termux"
+    "tagline": "Local coding agent in Termux",
+    "archive": "Archived sessions"
   },
   "editor": {
     "a11yClose": "Close",
@@ -464,7 +465,11 @@
     "switchWarn": "\"{name}\" was modified within the last minute and may be in use by another pig process.",
     "unsaved": "Not sent",
     "untitled": "Untitled session",
-    "visited": "Opened"
+    "visited": "Opened",
+    "deleteRunning": "This session is running. Stop it before deleting.",
+    "archiveRunning": "This session is running. Stop it before archiving.",
+    "runningDeleteTitle": "Cannot delete session",
+    "runningArchiveTitle": "Cannot archive session"
   },
   "settings": {
     "about": "About",

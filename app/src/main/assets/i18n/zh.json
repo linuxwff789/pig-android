@@ -135,7 +135,8 @@
     "sessionPill": "会话 {id}",
     "sessions": "会话",
     "settings": "设置",
-    "tagline": "Termux 里的本地 coding agent"
+    "tagline": "Termux 里的本地 coding agent",
+    "archive": "会话归档"
   },
   "editor": {
     "a11yClose": "关闭",
@@ -464,7 +465,11 @@
     "switchWarn": "「{name}」最近 1 分钟内被修改，可能正被另一个 pig 进程使用。",
     "unsaved": "未发送",
     "untitled": "未命名会话",
-    "visited": "开过"
+    "visited": "开过",
+    "deleteRunning": "会话在运行，删除前先停止会话",
+    "archiveRunning": "会话在运行，归档前先停止会话",
+    "runningDeleteTitle": "无法删除会话",
+    "runningArchiveTitle": "无法归档会话"
   },
   "settings": {
     "about": "关于",

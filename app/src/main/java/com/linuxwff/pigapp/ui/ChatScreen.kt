@@ -377,6 +377,10 @@ fun PigApp(vm: AppViewModel) {
                                     scope.launch { drawerState.close() }
                                     showPackManager = true
                                 },
+                                onOpenArchive = {
+                                    scope.launch { drawerState.close() }
+                                    showArchive = true
+                                },
                             )
                         }
                     }
@@ -3342,6 +3346,7 @@ private fun DrawerContent(
     onClose: () -> Unit,
     onSettings: () -> Unit,
     onOpenPacks: () -> Unit,
+    onOpenArchive: () -> Unit,
     open: Boolean,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -3358,6 +3363,8 @@ private fun DrawerContent(
     var renameTarget by remember { mutableStateOf<SessionInfo?>(null) }
     var renameText by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<SessionInfo?>(null) }
+    var runningTarget by remember { mutableStateOf<SessionInfo?>(null) }
+    var runningArchive by remember { mutableStateOf(false) }
     // The drawer keeps its composition while closed, so a list left scrolled in a
     // previous visit looked like it opened "somewhere in the middle". Every
     // opening starts at the top, where the running sessions are.
@@ -3584,6 +3591,9 @@ private fun DrawerContent(
                 size = appearance.sectionLabelSize.coerceAtLeast(10),
                 uppercase = appearance.sectionLabelUppercase,
             )
+            TextButton(onClick = onOpenArchive) {
+                ButtonText(packText("drawer.archive", "会话归档"))
+            }
             IconButton(
                 onClick = { vm.requestSessions() },
                 modifier = Modifier.size(30.dp),
@@ -3730,8 +3740,20 @@ private fun DrawerContent(
                         renameTarget = session
                         renameText = session.name
                     },
-                    onArchive = { vm.archiveSession(session) },
-                    onDelete = { deleteTarget = session },
+                    onArchive = {
+                        if (!vm.archiveSession(session)) {
+                            runningArchive = true
+                            runningTarget = session
+                        }
+                    },
+                    onDelete = {
+                        if (vm.isSessionRunning(session)) {
+                            runningArchive = false
+                            runningTarget = session
+                        } else {
+                            deleteTarget = session
+                        }
+                    },
                 )
             }
             if (shownSessions.isEmpty()) {
@@ -3812,14 +3834,45 @@ private fun DrawerContent(
                 confirmButton = {
                     TextButton(
                         onClick = {
-                            vm.deleteSession(target)
                             deleteTarget = null
+                            if (!vm.deleteSession(target)) {
+                                runningArchive = false
+                                runningTarget = target
+                            }
                         },
                     ) { Text(packText("session.delete", "删除"), color = scheme.error) }
                 },
                 dismissButton = {
                     TextButton(onClick = { deleteTarget = null }) {
                         Text(packText("session.cancel", "取消"))
+                    }
+                },
+            )
+        }
+        runningTarget?.let {
+            PackAlertDialog(
+                onDismissRequest = { runningTarget = null },
+                title = {
+                    Text(
+                        if (runningArchive) {
+                            packText("session.runningArchiveTitle", "无法归档会话")
+                        } else {
+                            packText("session.runningDeleteTitle", "无法删除会话")
+                        },
+                    )
+                },
+                text = {
+                    Text(
+                        if (runningArchive) {
+                            packText("session.archiveRunning", "会话在运行，归档前先停止会话")
+                        } else {
+                            packText("session.deleteRunning", "会话在运行，删除前先停止会话")
+                        },
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { runningTarget = null }) {
+                        Text(packText("dialog.ok", "确定"))
                     }
                 },
             )
@@ -4844,7 +4897,6 @@ private fun SessionRow(
                 )
                 DropdownMenuItem(
                     text = { Text(packText("session.archive", "归档")) },
-                    enabled = !current,
                     leadingIcon = {
                         Icon(packIcon("folder", "folder"), null, modifier = Modifier.size(16.dp))
                     },
@@ -4854,22 +4906,13 @@ private fun SessionRow(
                     },
                 )
                 DropdownMenuItem(
-                    text = {
-                        Text(
-                            if (current) {
-                                packText("session.currentNoDelete", "当前会话不可删除")
-                            } else {
-                                packText("session.delete", "删除")
-                            },
-                        )
-                    },
-                    enabled = !current,
+                    text = { Text(packText("session.delete", "删除")) },
                     leadingIcon = {
                         Icon(
                             packIcon("delete", "delete"),
                             null,
                             modifier = Modifier.size(16.dp),
-                            tint = if (current) scheme.onSurfaceVariant else scheme.error,
+                            tint = scheme.error,
                         )
                     },
                     onClick = {
