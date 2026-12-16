@@ -165,7 +165,7 @@ object WebDavBackupFlow {
                     val removedArchive = mergedArchive.entries.filter { it.name !in keptNames }
                     val archiveChanged = moved.isNotEmpty() ||
                         removedArchive.isNotEmpty() ||
-                        keptArchive.entries != (archiveBefore?.entries ?: emptyList())
+                        keptArchive.entries != (archiveBefore?.entries ?: emptyList<BackupEntry>())
 
                     var archiveWritten = false
                     if (archiveChanged) {
