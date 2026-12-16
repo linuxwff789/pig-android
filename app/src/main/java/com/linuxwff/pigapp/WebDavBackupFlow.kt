@@ -15,14 +15,15 @@ import java.io.File
  * new one, then appends it to the index. A restore walks the index back to the
  * chain root, downloads every link concurrently and hands them to the relay
  * oldest first.
+ *
+ * The active chain lives in the configured folder. Once its root is a week old
+ * the next upload starts a new full chain and the replaced chain is moved to
+ * the `archive/` subfolder (with its own index), so it stays restorable without
+ * cluttering the active folder.
  */
 object WebDavBackupFlow {
-    /**
-     * Chain length after which the next upload is a new full archive. A long
-     * chain costs one extra index lookup per link, and each restore has to
-     * apply every link in order.
-     */
-    const val MAX_CHAIN = 7
+    /** Rebuild the active chain with a fresh full archive after seven days. */
+    const val REBUILD_INTERVAL_MS = 7L * 24L * 60L * 60L * 1000L
 
     /** One backup or restore at a time, shared by the UI and the worker. */
     private val transferMutex = Mutex()
@@ -42,6 +43,17 @@ object WebDavBackupFlow {
         val chain: Int,
     )
 
+    /**
+     * True when [chain] is old enough that the next upload must be a full
+     * archive. A root without a timestamp predates the index or is corrupt, so
+     * it is treated the same way.
+     */
+    internal fun chainExpired(chain: List<BackupEntry>, now: Long = System.currentTimeMillis()): Boolean {
+        val root = chain.firstOrNull() ?: return true
+        if (root.ts <= 0L) return true
+        return now - root.ts >= REBUILD_INTERVAL_MS
+    }
+
     suspend fun upload(
         relay: RelayConnection,
         config: WebDavConfig,
@@ -55,11 +67,11 @@ object WebDavBackupFlow {
             val chain = if (newest == null) emptyList() else index.chainFor(newest.name)
             val chainComplete = newest != null && chain.isNotEmpty() &&
                 chain.first().kind == "full" && chain.last().name == newest.name
-            // A missing index, an incomplete chain or one that grew too long
-            // starts a new root. The relay also falls back to a full archive
-            // when it does not recognise the base, so a lost relay state cannot
-            // produce a broken chain.
-            val forceFull = forceFull || newest == null || !chainComplete || chain.size >= MAX_CHAIN
+            // A missing index, an incomplete chain or one whose root is a week
+            // old starts a new root. The relay also falls back to a full
+            // archive when it does not recognise the base, so a lost relay
+            // state cannot produce a broken chain.
+            val rebuild = forceFull || newest == null || !chainComplete || chainExpired(chain)
             val temp = File.createTempFile("pig-upload-", WebDavClient.SUFFIX, cacheDir)
             try {
                 val done = temp.outputStream().use { out ->
@@ -67,9 +79,9 @@ object WebDavBackupFlow {
                         out,
                         includeSessions = true,
                         includeUi = true,
-                        incremental = !forceFull,
-                        base = if (forceFull) null else newest?.name,
-                        forceFull = forceFull,
+                        incremental = !rebuild,
+                        base = if (rebuild) null else newest?.name,
+                        forceFull = rebuild,
                     ) { }
                 }
                 val name = done.optString("name")
@@ -97,35 +109,136 @@ object WebDavBackupFlow {
                     deleted = done.optInt("deleted"),
                 )
                 WebDavClient.upload(config, name, temp)
-                val (kept, removed) = WebDavClient.pruneChain(index.with(entry), config.keep)
-                // The index is written before the old archives are deleted: an
-                // index that still names a deleted archive cannot be restored,
-                // while an archive the index no longer names only wastes space.
                 try {
-                    WebDavClient.writeIndex(config, kept)
+                    val activeNames = if (rebuild) {
+                        setOf(entry.name)
+                    } else {
+                        (chain.map { it.name } + entry.name).toSet()
+                    }
+                    // The active index keeps only this chain; any other chain
+                    // left from an older version is archived as well.
+                    val activeEntries = index.entries
+                        .filter { it.name in activeNames && it.name != entry.name } + entry
+                    val mainIndex = BackupIndex(activeEntries.distinctBy { it.name }.sortedBy { it.ts })
+                    val toArchive = index.entries.filter { it.name !in activeNames }
+
+                    val archiveBefore = WebDavClient.readIndex(config, WebDavClient.ARCHIVE_DIR)
+                    val moved = mutableListOf<BackupEntry>()
+                    if (toArchive.isNotEmpty()) {
+                        // A move failure must not leave the chain split between
+                        // the active folder and archive/: put back what already
+                        // moved and keep the old index intact.
+                        try {
+                            WebDavClient.ensureDir(config, WebDavClient.ARCHIVE_DIR)
+                            for (old in toArchive) {
+                                val ok = WebDavClient.move(
+                                    config,
+                                    old.name,
+                                    "",
+                                    WebDavClient.ARCHIVE_DIR,
+                                    cacheDir,
+                                )
+                                if (ok) {
+                                    moved += old
+                                } else {
+                                    AppLog.event("webdav", "archive skipped missing ${old.name}")
+                                }
+                            }
+                        } catch (error: Throwable) {
+                            rollbackMoves(config, moved, cacheDir)
+                            throw error
+                        }
+                    }
+
+                    val mergedArchive = moved.fold(archiveBefore ?: BackupIndex()) { acc, old ->
+                        acc.with(old)
+                    }
+                    val combined = BackupIndex(
+                        (mainIndex.entries + mergedArchive.entries).sortedBy { it.ts },
+                    )
+                    val (keptCombined, _) = WebDavClient.pruneChain(combined, config.keep)
+                    val keptNames = keptCombined.entries.map { it.name }.toSet()
+                    val keptMain = mainIndex.copy(entries = mainIndex.entries.filter { it.name in keptNames })
+                    val keptArchive = mergedArchive.copy(
+                        entries = mergedArchive.entries.filter { it.name in keptNames },
+                    )
+                    val removedArchive = mergedArchive.entries.filter { it.name !in keptNames }
+                    val archiveChanged = moved.isNotEmpty() ||
+                        removedArchive.isNotEmpty() ||
+                        keptArchive.entries != (archiveBefore?.entries ?: emptyList())
+
+                    var archiveWritten = false
+                    if (archiveChanged) {
+                        try {
+                            WebDavClient.writeIndex(config, keptArchive, WebDavClient.ARCHIVE_DIR)
+                            archiveWritten = true
+                        } catch (error: Throwable) {
+                            rollbackMoves(config, moved, cacheDir)
+                            throw error
+                        }
+                    }
+                    try {
+                        WebDavClient.writeIndex(config, keptMain)
+                    } catch (error: Throwable) {
+                        rollbackMoves(config, moved, cacheDir)
+                        if (archiveWritten) {
+                            runCatching {
+                                if (archiveBefore != null) {
+                                    WebDavClient.writeIndex(
+                                        config,
+                                        archiveBefore,
+                                        WebDavClient.ARCHIVE_DIR,
+                                    )
+                                } else {
+                                    WebDavClient.delete(
+                                        config,
+                                        WebDavClient.INDEX_NAME,
+                                        WebDavClient.ARCHIVE_DIR,
+                                    )
+                                }
+                            }
+                        }
+                        throw error
+                    }
+                    // The indexes are committed before anything is deleted:
+                    // an index naming a deleted archive cannot be restored,
+                    // while an archive the index no longer names only wastes
+                    // space.
+                    var pruned = 0
+                    for (old in removedArchive) {
+                        val ok = runCatching {
+                            WebDavClient.delete(config, old.name, WebDavClient.ARCHIVE_DIR)
+                        }.isSuccess
+                        if (ok) pruned++
+                    }
+                    AppLog.event(
+                        "webdav",
+                        "upload ok: $name kind=${entry.kind} bytes=${entry.bytes} " +
+                            "archived=${moved.size} pruned=$pruned",
+                    )
+                    Uploaded(name, entry.kind, entry.bytes, pruned)
                 } catch (error: Throwable) {
                     // Do not leave an archive nobody's index mentions.
                     runCatching { WebDavClient.delete(config, name) }
                     throw error
                 }
-                var pruned = 0
-                for (old in removed) {
-                    val ok = runCatching { WebDavClient.delete(config, old.name) }.isSuccess
-                    if (ok) pruned++
-                }
-                AppLog.event(
-                    "webdav",
-                    "upload ok: $name kind=${entry.kind} bytes=${entry.bytes} pruned=$pruned",
-                )
-                Uploaded(name, entry.kind, entry.bytes, pruned)
             } finally {
                 temp.delete()
             }
         }
     }
 
+    private fun rollbackMoves(config: WebDavConfig, moved: List<BackupEntry>, cacheDir: File) {
+        for (old in moved) {
+            runCatching {
+                WebDavClient.move(config, old.name, WebDavClient.ARCHIVE_DIR, "", cacheDir)
+            }
+        }
+    }
+
     /**
-     * Restores [name] and every archive it depends on. Downloads run four at a
+     * Restores [name] and every archive it depends on from [folder] ("" for
+     * the active chain, `archive` for a replaced one). Downloads run four at a
      * time; applying them has to stay serial because each link builds on the
      * tree the previous one left.
      */
@@ -134,20 +247,21 @@ object WebDavBackupFlow {
         config: WebDavConfig,
         name: String,
         cacheDir: File,
+        folder: String = "",
         concurrency: Int = 4,
         onProgress: (phase: String, done: Long, total: Long) -> Unit = { _, _, _ -> },
     ): Restored = transferMutex.withLock {
         withContext(Dispatchers.IO) {
-            val index = WebDavClient.readIndex(config)
+            val index = WebDavClient.readIndex(config, folder)
             var chain = index?.chainFor(name).orEmpty()
             if (chain.isEmpty()) {
                 // Legacy archive or an index that predates this file: a full
                 // archive is self-contained, an increment is not.
                 if (name.startsWith(WebDavClient.INC_PREFIX)) {
                     throw IllegalStateException(
-                    I18n.t("webdav.missingIndex", "缺少备份索引，无法恢复增量 {name}")
-                        .replace("{name}", name),
-                )
+                        I18n.t("webdav.missingIndex", "缺少备份索引，无法恢复增量 {name}")
+                            .replace("{name}", name),
+                    )
                 }
                 // A legacy archive predates the index and so has no recorded
                 // hash. It is self-contained and the relay checks what it
@@ -175,9 +289,15 @@ object WebDavBackupFlow {
                         .replace("{name}", missingHash.name),
                 )
             }
-            val files = WebDavClient.downloadMany(config, sizes, cacheDir, concurrency, { done, total ->
-                onProgress("download", done, total)
-            }, hashes)
+            val files = WebDavClient.downloadMany(
+                config = config,
+                sizes = sizes,
+                dir = cacheDir,
+                folder = folder,
+                concurrency = concurrency,
+                onProgress = { done, total -> onProgress("download", done, total) },
+                hashes = hashes,
+            )
             var entries = 0
             var backupPath = ""
             var warning = ""
@@ -212,7 +332,8 @@ object WebDavBackupFlow {
             } finally {
                 files.values.forEach { it.delete() }
             }
-            AppLog.event("webdav", "restore ok: $name chain=${chain.size} entries=$entries")
+            val where = if (folder.isBlank()) "main" else folder
+            AppLog.event("webdav", "restore ok: $name folder=$where chain=${chain.size} entries=$entries")
             Restored(
                 entries = entries,
                 backup = backupPath,

@@ -117,6 +117,8 @@ data class WebDavBackup(
     val modified: String,
     /** `full` or `inc`; legacy `pig-backup-` archives count as full. */
     val kind: String = if (name.startsWith(WebDavClient.INC_PREFIX)) "inc" else "full",
+    /** "" for the active chain folder, `archive` for replaced chains. */
+    val folder: String = "",
 )
 
 /**
@@ -135,6 +137,8 @@ object WebDavClient {
     const val SUFFIX = ".tar.gz"
     /** Chain metadata, small enough to fetch before every backup. */
     const val INDEX_NAME = "pig-index.json"
+    /** Subfolder that holds chains replaced by a new root. */
+    const val ARCHIVE_DIR = "archive"
 
     private const val MAX_REDIRECTS = 5
     /** pig-index.json is a few KB per archive; anything past this is not an index. */
@@ -167,14 +171,25 @@ object WebDavClient {
         }
     }
 
-    /** Creates every missing level of [WebDavConfig.dir]; 405 means "exists". */
-    fun ensureDir(config: WebDavConfig) {
+    private fun folderUrl(config: WebDavConfig, folder: String): String {
+        if (folder.isBlank()) return config.dirUrl()
+        require(folder == ARCHIVE_DIR) {
+            I18n.t("webdav.invalidFolder", "未知的备份子目录：{folder}").replace("{folder}", folder)
+        }
+        return "${config.dirUrl()}/$folder"
+    }
+
+    /** Creates every missing level of [WebDavConfig.dir] and [folder]; 405 means "exists". */
+    fun ensureDir(config: WebDavConfig, folder: String = "") {
         val base = config.url.trim().trimEnd('/')
-        val path = config.dir.trim().trim('/')
-        if (path.isEmpty()) return
+        if (folder.isNotBlank()) folderUrl(config, folder)
+        val segments = config.dir.trim().trim('/')
+            .split('/')
+            .filter { it.isNotBlank() }
+            .toMutableList()
+        if (folder.isNotBlank()) segments += folder
         var current = base
-        for (segment in path.split('/')) {
-            if (segment.isBlank()) continue
+        for (segment in segments) {
             current = "$current/$segment"
             val created = request(config, "MKCOL", current)
             if (created.code !in 200..299 && created.code != 405) {
@@ -183,12 +198,12 @@ object WebDavClient {
         }
     }
 
-    fun upload(config: WebDavConfig, name: String, file: File) {
-        ensureDir(config)
+    fun upload(config: WebDavConfig, name: String, file: File, folder: String = "") {
+        ensureDir(config, folder)
         val response = request(
             config,
             "PUT",
-            "${config.dirUrl()}/$name",
+            "${folderUrl(config, folder)}/${encodeName(name)}",
             file = file,
             contentType = "application/gzip",
         )
@@ -197,17 +212,35 @@ object WebDavClient {
         }
     }
 
-    fun list(config: WebDavConfig): List<WebDavBackup> {
-        val response = request(config, "PROPFIND", config.dirUrl(), PROPFIND_BODY.toByteArray(), depth = "1")
+    fun list(config: WebDavConfig, folder: String = ""): List<WebDavBackup> {
+        val response = request(
+            config,
+            "PROPFIND",
+            folderUrl(config, folder),
+            PROPFIND_BODY.toByteArray(),
+            depth = "1",
+        )
         if (response.code == 404) return emptyList()
         if (response.code !in 200..299) {
             error(I18n.t("webdav.listFailed", "列目录失败：{error}").replace("{error}", errorText(response)))
         }
-        return parseList(response.body ?: "")
+        return parseList(response.body ?: "", folder)
     }
 
-    fun download(config: WebDavConfig, name: String, dest: File) {
-        val response = request(config, "GET", "${config.dirUrl()}/${encodeName(name)}")
+    /** Active archives and the replaced chains kept in `archive/`. */
+    fun listAll(config: WebDavConfig): List<WebDavBackup> {
+        val active = list(config)
+        val archived = list(config, ARCHIVE_DIR)
+        return (active + archived).sortedWith(
+            compareByDescending<WebDavBackup> { backupStamp(it.name) }.thenByDescending { it.name },
+        )
+    }
+
+    private fun backupStamp(name: String): String =
+        Regex("(\\d{8}-\\d{6})").find(name)?.groupValues?.get(1).orEmpty()
+
+    fun download(config: WebDavConfig, name: String, dest: File, folder: String = "") {
+        val response = request(config, "GET", "${folderUrl(config, folder)}/${encodeName(name)}")
         if (response.code !in 200..299) {
             error(I18n.t("webdav.downloadFailed", "下载失败：{error}").replace("{error}", errorText(response)))
         }
@@ -227,8 +260,8 @@ object WebDavClient {
      * it is unreadable. A missing index only forces the next backup to be a
      * full one; it never deletes anything.
      */
-    fun readIndex(config: WebDavConfig): BackupIndex? {
-        val response = request(config, "GET", "${config.dirUrl()}/$INDEX_NAME")
+    fun readIndex(config: WebDavConfig, folder: String = ""): BackupIndex? {
+        val response = request(config, "GET", "${folderUrl(config, folder)}/$INDEX_NAME")
         // Only "no index yet" is allowed to look like an empty chain. A
         // network or server error must fail the backup instead: treating it as
         // empty would upload a new root and overwrite the index, orphaning
@@ -255,12 +288,12 @@ object WebDavClient {
         return if (body.isBlank()) null else BackupIndex.from(body)
     }
 
-    fun writeIndex(config: WebDavConfig, index: BackupIndex) {
-        ensureDir(config)
+    fun writeIndex(config: WebDavConfig, index: BackupIndex, folder: String = "") {
+        ensureDir(config, folder)
         val response = request(
             config,
             "PUT",
-            "${config.dirUrl()}/$INDEX_NAME",
+            "${folderUrl(config, folder)}/$INDEX_NAME",
             body = index.toJson().toString().toByteArray(Charsets.UTF_8),
             contentType = "application/json",
         )
@@ -279,6 +312,7 @@ object WebDavClient {
         config: WebDavConfig,
         sizes: Map<String, Long>,
         dir: File,
+        folder: String = "",
         concurrency: Int = 4,
         onProgress: (done: Long, total: Long) -> Unit = { _, _ -> },
         /** Expected SHA-256 per archive (from the index). An empty value skips the check. */
@@ -302,7 +336,13 @@ object WebDavClient {
                     semaphore.withPermit {
                         val dest = File(dir, name)
                         val expected = sizes[name] ?: 0L
-                        val (sha, bytes) = downloadTo(config, name, dest, expected + DOWNLOAD_SLACK) { chunk ->
+                        val (sha, bytes) = downloadTo(
+                            config,
+                            name,
+                            dest,
+                            folder = folder,
+                            limit = expected + DOWNLOAD_SLACK,
+                        ) { chunk ->
                             onProgress(done.addAndGet(chunk), total)
                         }
                         val want = hashes[name].orEmpty()
@@ -338,10 +378,11 @@ object WebDavClient {
         config: WebDavConfig,
         name: String,
         dest: File,
+        folder: String = "",
         limit: Long = 0L,
         onChunk: (Long) -> Unit = {},
     ): Pair<String, Long> {
-        val response = request(config, "GET", "${config.dirUrl()}/${encodeName(name)}")
+        val response = request(config, "GET", "${folderUrl(config, folder)}/${encodeName(name)}")
         if (response.code !in 200..299) {
             error(I18n.t("webdav.downloadFailed", "下载失败：{error}").replace("{error}", errorText(response)))
         }
@@ -383,10 +424,61 @@ object WebDavClient {
     }
 
     /** Deletes one archive; a missing file counts as deleted. */
-    fun delete(config: WebDavConfig, name: String) {
-        val response = request(config, "DELETE", "${config.dirUrl()}/${encodeName(name)}")
+    fun delete(config: WebDavConfig, name: String, folder: String = "") {
+        val response = request(config, "DELETE", "${folderUrl(config, folder)}/${encodeName(name)}")
         if (response.code !in 200..299 && response.code != 404) {
             error(I18n.t("webdav.deleteFailed", "删除失败：{error}").replace("{error}", errorText(response)))
+        }
+    }
+
+    /**
+     * Moves one archive between the active folder and `archive/` with WebDAV
+     * MOVE. Returns false when the source is already gone (404). A server that
+     * does not implement MOVE falls back to download + PUT + DELETE using
+     * [cacheDir] when one is supplied.
+     */
+    fun move(
+        config: WebDavConfig,
+        name: String,
+        fromFolder: String,
+        toFolder: String,
+        cacheDir: File? = null,
+    ): Boolean {
+        require(isBackupName(name) && !name.contains('/') && !name.contains('\\') && !name.contains("..")) {
+            I18n.t("webdav.invalidBackupName", "备份文件名不合法")
+        }
+        ensureDir(config, toFolder)
+        val response = request(
+            config,
+            "MOVE",
+            "${folderUrl(config, fromFolder)}/${encodeName(name)}",
+            headers = mapOf(
+                "Destination" to "${folderUrl(config, toFolder)}/${encodeName(name)}",
+                "Overwrite" to "T",
+            ),
+        )
+        return when {
+            response.code in 200..299 -> true
+            response.code == 404 -> false
+            response.code == 405 || response.code == 501 -> {
+                val dir = cacheDir ?: error(
+                    I18n.t("webdav.moveFailed", "移动备份失败：{error}")
+                        .replace("{error}", errorText(response)),
+                )
+                val temp = File.createTempFile("pig-move-", SUFFIX, dir)
+                try {
+                    download(config, name, temp, fromFolder)
+                    upload(config, name, temp, toFolder)
+                    delete(config, name, fromFolder)
+                    true
+                } finally {
+                    runCatching { temp.delete() }
+                }
+            }
+            else -> error(
+                I18n.t("webdav.moveFailed", "移动备份失败：{error}")
+                    .replace("{error}", errorText(response)),
+            )
         }
     }
 
@@ -394,11 +486,11 @@ object WebDavClient {
      * Keep the newest [WebDavConfig.keep] archives; older ones are deleted so a
      * daily schedule does not fill the server.
      */
-    fun prune(config: WebDavConfig, keep: Int): Int {
-        val archives = list(config)
+    fun prune(config: WebDavConfig, keep: Int, folder: String = ""): Int {
+        val archives = list(config, folder)
         var removed = 0
         for (old in archives.drop(keep.coerceAtLeast(1))) {
-            val response = request(config, "DELETE", "${config.dirUrl()}/${encodeName(old.name)}")
+            val response = request(config, "DELETE", "${folderUrl(config, folder)}/${encodeName(old.name)}")
             if (response.code in 200..299 || response.code == 404) removed++
         }
         return removed
@@ -447,6 +539,7 @@ object WebDavClient {
         depth: String? = null,
         file: File? = null,
         contentType: String? = null,
+        headers: Map<String, String> = emptyMap(),
     ): Response {
         var target = url
         var redirects = 0
@@ -487,6 +580,7 @@ object WebDavClient {
                 )
             }
             depth?.let { builder.header("Depth", it) }
+            for ((key, value) in headers) builder.header(key, value)
             val response = try {
                 httpClient(config).newCall(builder.build()).execute()
             } catch (error: IOException) {
@@ -604,7 +698,7 @@ object WebDavClient {
         }
     }
 
-    private fun parseList(xml: String): List<WebDavBackup> {
+    private fun parseList(xml: String, folder: String = ""): List<WebDavBackup> {
         val out = mutableListOf<WebDavBackup>()
         val blocks = Regex(
             "<(?:[A-Za-z0-9]+:)?response\\b[^>]*>(.*?)</(?:[A-Za-z0-9]+:)?response>",
@@ -620,7 +714,7 @@ object WebDavClient {
                 .find(block)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
             val modified = Regex("<(?:[A-Za-z0-9]+:)?getlastmodified[^>]*>([^<]+)<")
                 .find(block)?.groupValues?.get(1) ?: ""
-            out += WebDavBackup(name, size, modified)
+            out += WebDavBackup(name, size, modified, folder = folder)
         }
         return out.distinctBy { it.name }.sortedByDescending { it.name }
     }

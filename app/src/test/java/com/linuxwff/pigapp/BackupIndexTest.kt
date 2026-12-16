@@ -70,6 +70,20 @@ class BackupIndexTest {
     }
 
     @Test
+    fun chainRebuildsAfterSevenDays() {
+        val now = 1_800_000_000_000L
+        val day = 24L * 60L * 60L * 1000L
+        val fresh = listOf(full("F1", now - 6 * day), inc("I1", "F1", now - 5 * day))
+        assertFalse(WebDavBackupFlow.chainExpired(fresh, now))
+        val atLimit = listOf(full("F1", now - 7 * day))
+        assertTrue(WebDavBackupFlow.chainExpired(atLimit, now))
+        val overLimit = listOf(full("F1", now - 8 * day), inc("I1", "F1", now - day))
+        assertTrue(WebDavBackupFlow.chainExpired(overLimit, now))
+        // A root without a timestamp cannot prove its age; rebuild safely.
+        assertTrue(WebDavBackupFlow.chainExpired(listOf(full("F1", 0L)), now))
+    }
+
+    @Test
     fun indexesDoNotAcceptPathTraversal() {
         assertTrue(WebDavClient.isBackupName("pig-inc-20260101-030000.123.tar.gz"))
         assertTrue(WebDavClient.isBackupName("pig-full-20260101-030000.tar.gz"))

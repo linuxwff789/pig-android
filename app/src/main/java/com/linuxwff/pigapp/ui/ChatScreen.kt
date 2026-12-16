@@ -207,6 +207,7 @@ import com.linuxwff.pigapp.UiRequest
 import com.linuxwff.pigapp.UiSettingsLayout
 import com.linuxwff.pigapp.UiSkin
 import com.linuxwff.pigapp.UiToolCardAppearance
+import com.linuxwff.pigapp.WebDavBackup
 import com.linuxwff.pigapp.WebDavClient
 import com.linuxwff.pigapp.formatChatTime
 import com.linuxwff.pigapp.formatToolDuration
@@ -7769,8 +7770,8 @@ private fun WebDavDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                 Text(
                     packText(
                         "webdav.incrementalHint",
-                        "增量备份：只上传相比上一份变化的文件，每 7 次后重建一份完整归档。" +
-                            "恢复会自动下载它依赖的整条链。",
+                        "增量备份：只上传相比上一份变化的文件，主链满 7 天就新建完整主链，" +
+                            "旧链移入 archive/ 文件夹。恢复会自动下载它依赖的整条链。",
                     ),
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.onSurfaceVariant,
@@ -7852,8 +7853,8 @@ private fun WebDavArchiveDialog(vm: AppViewModel, onDismiss: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val ui = vm.ui
     val config = remember { vm.webDavConfig() }
-    var pendingRestore by remember { mutableStateOf<String?>(null) }
-    var pendingDelete by remember { mutableStateOf<String?>(null) }
+    var pendingRestore by remember { mutableStateOf<WebDavBackup?>(null) }
+    var pendingDelete by remember { mutableStateOf<WebDavBackup?>(null) }
     LaunchedEffect(Unit) { vm.loadWebDavBackups(config) }
     val busy = ui.webdavBusy || ui.maintenanceBusy
 
@@ -7905,6 +7906,7 @@ private fun WebDavArchiveDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                     packText(
                         "webdav.chainHint",
                         "「完整」是一条链的起点，「增量」只含当次变化的文件；" +
+                            "每 7 天新建完整主链，旧链移入 archive/ 文件夹。" +
                             "恢复任意一条都会先下载它依赖的完整链。",
                     ),
                     style = MaterialTheme.typography.labelSmall,
@@ -7923,7 +7925,12 @@ private fun WebDavArchiveDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                                     packText("webdav.kindIncremental", "增量")
                                 } else {
                                     packText("webdav.kindFull", "完整")
-                                }) + " · " +
+                                }) +
+                                    (if (backup.folder == WebDavClient.ARCHIVE_DIR) {
+                                        " · " + packText("webdav.archived", "已归档")
+                                    } else {
+                                        ""
+                                    }) + " · " +
                                     webDavSize(backup.size) +
                                     if (backup.modified.isBlank()) "" else " · ${backup.modified.take(16)}",
                                 style = MaterialTheme.typography.labelSmall,
@@ -7932,11 +7939,11 @@ private fun WebDavArchiveDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                         }
                         TextButton(
                             enabled = !busy,
-                            onClick = { pendingRestore = backup.name },
+                            onClick = { pendingRestore = backup },
                         ) { ButtonText(packText("webdav.restore", "恢复")) }
                         TextButton(
                             enabled = !busy,
-                            onClick = { pendingDelete = backup.name },
+                            onClick = { pendingDelete = backup },
                         ) {
                             ButtonText(
                                 packText("webdav.delete", "删除"),
@@ -7952,7 +7959,7 @@ private fun WebDavArchiveDialog(vm: AppViewModel, onDismiss: () -> Unit) {
         },
     )
 
-    pendingRestore?.let { name ->
+    pendingRestore?.let { backup ->
         PackAlertDialog(
             onDismissRequest = { pendingRestore = null },
             shape = RoundedCornerShape(22.dp),
@@ -7963,14 +7970,22 @@ private fun WebDavArchiveDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                     packText(
                         "webdav.restoreHint",
                         "{name}\n\n会覆盖 Termux 里的 ~/.pig（恢复前 relay 会自动备份现有数据），之后重连。",
-                    ).replace("{name}", webDavStamp(name)),
+                    ).replace(
+                        "{name}",
+                        webDavStamp(backup.name) +
+                            if (backup.folder == WebDavClient.ARCHIVE_DIR) {
+                                "（" + packText("webdav.archived", "已归档") + "）"
+                            } else {
+                                ""
+                            },
+                    ),
                     style = MaterialTheme.typography.labelSmall,
                 )
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        vm.restoreWebDav(config, name)
+                        vm.restoreWebDav(config, backup.name, backup.folder)
                         pendingRestore = null
                         onDismiss()
                     },
@@ -7984,7 +7999,7 @@ private fun WebDavArchiveDialog(vm: AppViewModel, onDismiss: () -> Unit) {
         )
     }
 
-    pendingDelete?.let { name ->
+    pendingDelete?.let { backup ->
         PackAlertDialog(
             onDismissRequest = { pendingDelete = null },
             shape = RoundedCornerShape(22.dp),
@@ -7993,14 +8008,14 @@ private fun WebDavArchiveDialog(vm: AppViewModel, onDismiss: () -> Unit) {
             text = {
                 Text(
                     packText("webdav.deleteHint", "{name}\n\n删除后不可恢复。")
-                        .replace("{name}", webDavStamp(name)),
+                        .replace("{name}", webDavStamp(backup.name)),
                     style = MaterialTheme.typography.labelSmall,
                 )
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        vm.deleteWebDav(config, name)
+                        vm.deleteWebDav(config, backup.name, backup.folder)
                         pendingDelete = null
                     },
                 ) {

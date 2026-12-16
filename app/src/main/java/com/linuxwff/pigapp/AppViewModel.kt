@@ -721,7 +721,7 @@ class AppViewModel @JvmOverloads constructor(
      * relay oldest first. The first link does the automatic backup and stops
      * the agents; the relay skips both for the rest.
      */
-    private fun startChainRestore(config: WebDavConfig, name: String): Boolean {
+    private fun startChainRestore(config: WebDavConfig, name: String, folder: String = ""): Boolean {
         if (ui.maintenanceBusy) {
             ui = ui.copy(toast = str("backup.busy", "已有备份任务在进行"))
             return false
@@ -735,7 +735,10 @@ class AppViewModel @JvmOverloads constructor(
             )
             return false
         }
-        AppLog.event("backup", "chain restore start $name dir=${config.dir}")
+        AppLog.event(
+            "backup",
+            "chain restore start $name folder=${folder.ifBlank { "main" }} dir=${config.dir}",
+        )
         ui = ui.copy(
             maintenanceBusy = true,
             maintenanceLabel = str("backup.importing", "正在恢复备份…"),
@@ -755,6 +758,7 @@ class AppViewModel @JvmOverloads constructor(
                         config,
                         name,
                         getApplication<Application>().cacheDir,
+                        folder = folder,
                     ) { _, done, total ->
                         val now = System.currentTimeMillis()
                         if (now - lastUi > 400) {
@@ -976,14 +980,14 @@ class AppViewModel @JvmOverloads constructor(
                     )
                 },
             )
-            runCatching { withContext(Dispatchers.IO) { WebDavClient.list(config) } }
+            runCatching { withContext(Dispatchers.IO) { WebDavClient.listAll(config) } }
                 .onSuccess { ui = ui.copy(webdavBackups = it) }
         }
     }
 
     fun loadWebDavBackups(config: WebDavConfig) {
         webDavRun {
-            val list = WebDavClient.list(config)
+            val list = WebDavClient.listAll(config)
             ui = ui.copy(webdavBackups = list)
             if (list.isEmpty()) {
                 str("webdav.none", "远端还没有备份")
@@ -994,11 +998,11 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /** Removes one archive from the server and drops it from the list. */
-    fun deleteWebDav(config: WebDavConfig, name: String) {
+    fun deleteWebDav(config: WebDavConfig, name: String, folder: String = "") {
         webDavRun {
             // The delete itself must work when the index is unreadable; the
             // dependency check is a safety net, not a prerequisite.
-            val index = runCatching { WebDavClient.readIndex(config) }.getOrNull()
+            val index = runCatching { WebDavClient.readIndex(config, folder) }.getOrNull()
             val dependents = index?.entries?.filter { it.base == name }.orEmpty()
             if (dependents.isNotEmpty()) {
                 throw IllegalStateException(
@@ -1006,15 +1010,20 @@ class AppViewModel @JvmOverloads constructor(
                         .replace("{names}", dependents.joinToString { it.name }),
                 )
             }
-            AppLog.event("webdav", "delete $name")
-            WebDavClient.delete(config, name)
+            AppLog.event("webdav", "delete $name folder=${folder.ifBlank { "main" }}")
+            WebDavClient.delete(config, name, folder)
             if (index != null) {
                 WebDavClient.writeIndex(
                     config,
                     index.copy(entries = index.entries.filterNot { it.name == name }),
+                    folder,
                 )
             }
-            ui = ui.copy(webdavBackups = ui.webdavBackups.filterNot { it.name == name })
+            ui = ui.copy(
+                webdavBackups = ui.webdavBackups.filterNot {
+                    it.name == name && it.folder == folder
+                },
+            )
             str("webdav.deleted", "已删除 {name}").replace("{name}", name)
         }
     }
@@ -1025,7 +1034,7 @@ class AppViewModel @JvmOverloads constructor(
      * the relay oldest first, so the tree matches the moment that archive was
      * written.
      */
-    fun restoreWebDav(config: WebDavConfig, name: String) {
+    fun restoreWebDav(config: WebDavConfig, name: String, folder: String = "") {
         // The name comes from the server's PROPFIND listing. Reject anything
         // that could escape cacheDir after URL-decoding.
         if (name.contains('/') || name.contains('\\') || name.contains("..")) {
@@ -1037,7 +1046,7 @@ class AppViewModel @JvmOverloads constructor(
             return
         }
         if (ui.webdavBusy || ui.maintenanceBusy) return
-        startChainRestore(config, name)
+        startChainRestore(config, name, folder)
     }
 
     /**
