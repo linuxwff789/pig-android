@@ -44,7 +44,7 @@ off.
 
 | | |
 | --- | --- |
-| 💬 **A real transcript** | Streaming Markdown — GFM headings, lists, tables with alignment, code fences — plus collapsible `思考` blocks, copy buttons and a `回到底部` pill. |
+| 💬 **A real transcript** | Streaming Markdown — GFM headings, lists, tables with alignment, code fences — plus collapsible `Thinking` blocks, copy buttons and a `Jump to bottom` pill. |
 | 🧰 **Tool cards** | Collapse / summary / expand (long-press the chip to apply to all), `write` shows lines and bytes, `edit` shows added/removed counts and a coloured diff. |
 | 🧩 **Extension dialogs** | `confirm` / `select` / `input` / `editor` answered natively, themed by the pack, body selectable and copyable; tap to park a prompt and bring it back from the banner. |
 | 📋 **Plan checklist** | Any extension that emits a `setWidget` plan becomes a native card with progress bar and `☑ / ☐` steps — no registry, no allow-list. The bundled plan extension ships with `pig-relay`. |
@@ -78,19 +78,19 @@ reloads, then install the APK and grant
 `com.termux.permission.RUN_COMMAND`.
 
 If the app shows the setup dialog, it offers the same two lines with a copy
-button. **一键安装** only works when `allow-external-apps` is already enabled;
+button. **One-tap install** only works when `allow-external-apps` is already enabled;
 otherwise paste them into Termux by hand. The manual route and troubleshooting
 are in [docs/install.md](docs/install.md).
 
 ## Update
 
-**设置 → 关于 → 检查更新** compares the installed version with the latest GitHub
+**Settings → About → Check for updates** compares the installed version with the latest GitHub
 release. Install the new `app-release.apk` over the old one — same signing key,
 so your data stays.
 
 A new `pig-relay` is not picked up by a running process: rerun the install
 script (or copy the binary into `$PREFIX/bin`) and then use
-**设置 → 连接 → 重启 relay**.
+**Settings → Connection → Restart relay**.
 
 ## What's new
 
