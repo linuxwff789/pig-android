@@ -433,9 +433,13 @@ object WebDavClient {
 
     /**
      * Moves one archive between the active folder and `archive/` with WebDAV
-     * MOVE. Returns false when the source is already gone (404). A server that
-     * does not implement MOVE falls back to download + PUT + DELETE using
-     * [cacheDir] when one is supplied.
+     * MOVE. Returns false when the source is already gone (404).
+     *
+     * AList advertises MOVE in OPTIONS but answers 502 when Destination is an
+     * absolute URL; it wants just the path. Standard WebDAV wants the absolute
+     * URI, so try that first and retry with the path on failure. If MOVE still
+     * fails (unsupported or rejected), fall back to download + PUT + DELETE
+     * using [cacheDir] when one is supplied.
      */
     fun move(
         config: WebDavConfig,
@@ -448,19 +452,32 @@ object WebDavClient {
             I18n.t("webdav.invalidBackupName", "备份文件名不合法")
         }
         ensureDir(config, toFolder)
-        val response = request(
+        val source = "${folderUrl(config, fromFolder)}/${encodeName(name)}"
+        val destination = "${folderUrl(config, toFolder)}/${encodeName(name)}"
+        fun attempt(dest: String): Response = request(
             config,
             "MOVE",
-            "${folderUrl(config, fromFolder)}/${encodeName(name)}",
-            headers = mapOf(
-                "Destination" to "${folderUrl(config, toFolder)}/${encodeName(name)}",
-                "Overwrite" to "T",
-            ),
+            source,
+            headers = mapOf("Destination" to dest, "Overwrite" to "T"),
         )
+        var response = attempt(destination)
+        if (response.code !in 200..299 &&
+            response.code !in setOf(404, 401, 403, 405, 501)
+        ) {
+            val path = runCatching { java.net.URI(destination).rawPath }.getOrNull()
+            if (!path.isNullOrBlank() && path != destination) {
+                val retry = attempt(path)
+                if (retry.code in 200..299 || retry.code == 404) response = retry
+            }
+        }
         return when {
             response.code in 200..299 -> true
             response.code == 404 -> false
-            response.code == 405 || response.code == 501 -> {
+            response.code == 401 || response.code == 403 || response.code == 507 -> error(
+                I18n.t("webdav.moveFailed", "移动备份失败：{error}")
+                    .replace("{error}", errorText(response)),
+            )
+            else -> {
                 val dir = cacheDir ?: error(
                     I18n.t("webdav.moveFailed", "移动备份失败：{error}")
                         .replace("{error}", errorText(response)),
@@ -475,10 +492,6 @@ object WebDavClient {
                     runCatching { temp.delete() }
                 }
             }
-            else -> error(
-                I18n.t("webdav.moveFailed", "移动备份失败：{error}")
-                    .replace("{error}", errorText(response)),
-            )
         }
     }
 
