@@ -516,6 +516,8 @@ data class ModelInfo(
     val maxTokens: Int,
     val reasoning: Boolean,
     val images: Boolean,
+    /** OpenRouter routing variant suffix ("nitro" / "floor"), empty otherwise. */
+    val variant: String = "",
 )
 
 /** One model a custom provider exposes; `contextWindow`/`maxTokens` may be 0. */
@@ -627,7 +629,8 @@ data class AppUiState(
     val contextWindowActual: Int = 0,
     /** User-specified context window overrides, keyed by `provider/id`. */
     val contextOverrides: Map<String, Int> = emptyMap(),
-    val thinkingLevel: String = "off",
+    /** PiG 0.8+ (Pi 1.6+) starts new sessions on "medium". */
+    val thinkingLevel: String = "medium",
     val thinkingLevels: List<String> = emptyList(),
     /** PiG persists this one in settings.json (`compaction.enabled`). */
     val autoCompaction: Boolean = true,

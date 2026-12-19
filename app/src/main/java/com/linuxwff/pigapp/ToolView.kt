@@ -93,16 +93,34 @@ fun toolPresentation(
         "bash" -> {
             val command = args?.optString("command").orEmpty()
             val exit = structured?.optInt("exit_code", 0) ?: 0
+            val truncated = structured?.optBoolean("truncated", false) == true
+            val fullPath = structured?.optString("full_output_path").orEmpty()
+            val fullError = structured?.optString("full_output_error").orEmpty()
             ToolPresentation(
                 headline = command.lineSequence().firstOrNull().orEmpty().ifBlank { "bash" },
                 metrics = text("tool.metrics.exit", "exit {code} · {count} 行")
                     .replace("{code}", exit.toString())
-                    .replace("{count}", lineCount(result).toString()),
+                    .replace("{count}", lineCount(result).toString()) +
+                    if (truncated) " · " + text("tool.metrics.truncated", "已截断") else "",
                 summary = result.lineSequence()
                     .filter { it.isNotBlank() }
                     .take(4)
                     .joinToString("\n"),
-                expanded = "$ $command\n$result",
+                expanded = buildString {
+                    append("$ $command\n$result")
+                    if (fullPath.isNotBlank()) {
+                        append("\n").append(
+                            text("tool.fullOutputPath", "完整输出：{path}")
+                                .replace("{path}", fullPath),
+                        )
+                    }
+                    if (fullError.isNotBlank()) {
+                        append("\n").append(
+                            text("tool.fullOutputError", "完整输出保存失败：{error}")
+                                .replace("{error}", fullError),
+                        )
+                    }
+                },
                 error = isError,
             )
         }

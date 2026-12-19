@@ -3102,7 +3102,7 @@ class AppViewModel @JvmOverloads constructor(
         // sends it after the switch is confirmed, so it cannot be applied to
         // the previous model by mistake.
         // A model with no recorded level inherits the level the user is looking
-        // at instead of falling back to pig's settings default (usually "off").
+        // at instead of falling back to pig's settings default (now "medium").
         pendingThinkingRestore = thinkingByModel["${model.provider}/${model.id}"]
             ?: ui.thinkingLevel.takeIf { it.isNotBlank() && it != "—" }
         ui = ui.copy(
@@ -4384,7 +4384,7 @@ class AppViewModel @JvmOverloads constructor(
             cacheInputTokens = 0,
         )
         modelPickedWhileStarting = ""
-        // A fresh session comes up on pig's settings default ("off" here), which
+        // A fresh session comes up on pig's settings default ("medium" now), which
         // silently dropped the level the user was watching. Queue it so it lands
         // on the runtime that replaces this one, in the same order as any other
         // session setting (flushed when pig answers new_session).
@@ -4939,14 +4939,24 @@ class AppViewModel @JvmOverloads constructor(
     private fun modelInfo(json: JSONObject): ModelInfo {
         val input = json.optJSONArray("input")
         val images = input != null && (0 until input.length()).any { input.optString(it) == "image" }
+        val id = json.optString("id")
+        // PiG 0.7+ lists OpenRouter's :nitro/:floor routing variants next to
+        // the base model. Only those two suffixes are variants: Ollama model
+        // ids legitimately contain a colon (qwen2.5-coder:7b).
+        val variant = when {
+            id.endsWith(":nitro") -> "nitro"
+            id.endsWith(":floor") -> "floor"
+            else -> ""
+        }
         return ModelInfo(
             provider = json.optString("provider"),
-            id = json.optString("id"),
-            name = json.optString("name", json.optString("id")),
+            id = id,
+            name = json.optString("name", id),
             contextWindow = json.optInt("contextWindow", 0),
             maxTokens = json.optInt("maxTokens", 0),
             reasoning = json.optBoolean("reasoning", false),
             images = images,
+            variant = variant,
         )
     }
 
@@ -6977,6 +6987,40 @@ class AppViewModel @JvmOverloads constructor(
                                 toolArgs = block.optJSONObject("arguments")?.toString() ?: "",
                                 toolResult = partial ?: "",
                                 running = partial != null,
+                                at = at,
+                                sourceId = message.optString("id"),
+                            ),
+                        )
+                    }
+                }
+                "bashExecution" -> {
+                    // `!` shell history from a Termux TUI session (and RPC
+                    // `bash` output persisted as a message). PiG 0.9.5 adds
+                    // fullOutputPath / fullOutputError when the output was
+                    // shortened and saved or could not be saved.
+                    val command = message.optString("command")
+                    val output = message.optString("output")
+                    val exit = message.optInt("exitCode", 0)
+                    val cancelled = message.optBoolean("cancelled", false)
+                    val truncated = message.optBoolean("truncated", false)
+                    val fullPath = message.optString("fullOutputPath")
+                    val fullError = message.optString("fullOutputError")
+                    if (command.isNotBlank() || output.isNotBlank()) {
+                        val structured = JSONObject().put("exit_code", exit)
+                        if (truncated) structured.put("truncated", true)
+                        if (fullPath.isNotBlank()) structured.put("full_output_path", fullPath)
+                        if (fullError.isNotBlank()) structured.put("full_output_error", fullError)
+                        val meta = JSONObject().put("structured", structured)
+                        val args = JSONObject().put("command", command).toString()
+                        out.add(
+                            ChatMsg(
+                                id = itemId(),
+                                role = Role.TOOL,
+                                toolName = "bash",
+                                toolArgs = args,
+                                toolResult = if (output.isNotBlank()) output else if (cancelled) "[cancelled]" else "",
+                                toolDetails = meta.toString(),
+                                isError = exit != 0 && !cancelled,
                                 at = at,
                                 sourceId = message.optString("id"),
                             ),

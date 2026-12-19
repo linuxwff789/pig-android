@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestParsePigVersionBanner(t *testing.T) {
 	out := "pig: 0.9.5\nupstream pi: 1.9.0\ngo: go1.27.5\nplatform: android/arm64\n"
@@ -28,5 +32,31 @@ func TestLegacyPigVersion(t *testing.T) {
 func TestPigCompatVersionIsReported(t *testing.T) {
 	if pigCompatVersion == "" {
 		t.Fatal("empty compat version")
+	}
+}
+
+func TestReadSessionSummaryThinkingLevel(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "s.jsonl")
+	body := `{"type":"session","version":3,"id":"sid-1","timestamp":"2026-12-19T00:00:00Z","cwd":"/x"}
+{"type":"model_change","id":"a","parentId":null,"provider":"eu","modelId":"m1"}
+{"type":"thinking_level_change","id":"b","parentId":"a","thinkingLevel":"high"}
+{"type":"message","id":"c","parentId":"b","message":{"role":"user","content":"hi"}}
+{"type":"usage","id":"d","parentId":"c","kind":"cache_warm","usage":{"input":1}}
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sid, provider, model, thinking, count := readSessionSummary(path)
+	if sid != "sid-1" || provider != "eu" || model != "m1" || thinking != "high" || count != 1 {
+		t.Fatalf("summary: sid=%q provider=%q model=%q thinking=%q count=%d", sid, provider, model, thinking, count)
+	}
+	empty := filepath.Join(dir, "empty.jsonl")
+	if err := os.WriteFile(empty, []byte(`{"type":"session","id":"x"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, thinking, _ = readSessionSummary(empty)
+	if thinking != "" {
+		t.Fatalf("no change entry should yield empty thinking, got %q", thinking)
 	}
 }

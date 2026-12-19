@@ -985,7 +985,7 @@ func (s *session) detach(conn net.Conn, gen uint64) {
 	}()
 }
 
-func readSessionSummary(path string) (sid, provider, model string, count int) {
+func readSessionSummary(path string) (sid, provider, model, thinking string, count int) {
 	if path == "" {
 		return
 	}
@@ -998,10 +998,11 @@ func readSessionSummary(path string) (sid, provider, model string, count int) {
 	sc.Buffer(make([]byte, 64*1024), 32*1024*1024)
 	for sc.Scan() {
 		var e struct {
-			Type     string `json:"type"`
-			ID       string `json:"id"`
-			Provider string `json:"provider"`
-			ModelID  string `json:"modelId"`
+			Type          string `json:"type"`
+			ID            string `json:"id"`
+			Provider      string `json:"provider"`
+			ModelID       string `json:"modelId"`
+			ThinkingLevel string `json:"thinkingLevel"`
 		}
 		if json.Unmarshal(sc.Bytes(), &e) != nil {
 			continue
@@ -1012,6 +1013,10 @@ func readSessionSummary(path string) (sid, provider, model string, count int) {
 		case "model_change":
 			if e.Provider != "" || e.ModelID != "" {
 				provider, model = e.Provider, e.ModelID
+			}
+		case "thinking_level_change":
+			if e.ThinkingLevel != "" {
+				thinking = e.ThinkingLevel
 			}
 		case "message":
 			count++
@@ -1115,7 +1120,12 @@ func scanMessages(path string, offset int64) ([]json.RawMessage, error) {
 
 func (s *session) syntheticState(id any) frame {
 	path := s.activePathValue()
-	sid, provider, model, count := readSessionSummary(path)
+	sid, provider, model, thinking, count := readSessionSummary(path)
+	if thinking == "" {
+		// PiG 0.8+ (Pi 1.6+) starts new sessions on "medium"; older files
+		// without a thinking_level_change entry used to read as "off".
+		thinking = "medium"
+	}
 	return frame{
 		"type":        "response",
 		"id":          id,
@@ -1129,7 +1139,7 @@ func (s *session) syntheticState(id any) frame {
 				"name":          model,
 				"contextWindow": 0,
 			},
-			"thinkingLevel": "off",
+			"thinkingLevel": thinking,
 			"isStreaming":   false,
 			"isCompacting":  false,
 			"sessionFile":   path,

@@ -342,12 +342,38 @@ private fun ModelRow(
                 }
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    model.id,
+                    if (model.variant.isNotEmpty()) model.id.removeSuffix(":${model.variant}") else model.id,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = if (selected) FontWeight.SemiBold else null,
                     color = if (selected) scheme.primary else scheme.onSurface,
+                )
+                if (model.variant.isNotEmpty()) {
+                    Spacer(Modifier.width(5.dp))
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(scheme.primary.copy(alpha = 0.12f))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            model.variant,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.primary,
+                        )
+                    }
+                }
+            }
+            val shownName = model.name.trim()
+            val baseId = if (model.variant.isNotEmpty()) model.id.removeSuffix(":${model.variant}") else model.id
+            if (shownName.isNotBlank() && shownName != model.id && shownName != baseId) {
+                Text(
+                    shownName,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
                 )
             }
             val window = if (contextOverride > 0) contextOverride else model.contextWindow
