@@ -193,6 +193,7 @@ import com.linuxwff.pigapp.I18n
 import com.linuxwff.pigapp.LocalPackInfo
 import com.linuxwff.pigapp.LogExporter
 import com.linuxwff.pigapp.NavItem
+import com.linuxwff.pigapp.PIG_COMPAT_VERSION
 import com.linuxwff.pigapp.PendingImage
 import com.linuxwff.pigapp.QueuedMessage
 import com.linuxwff.pigapp.RelayLauncher
@@ -201,6 +202,7 @@ import com.linuxwff.pigapp.SearchHit
 import com.linuxwff.pigapp.SessionInfo
 import com.linuxwff.pigapp.TypeScale
 import com.linuxwff.pigapp.UpdateChecker
+import com.linuxwff.pigapp.compareVersionNames
 import com.linuxwff.pigapp.UpdateInfo
 import com.linuxwff.pigapp.UiLayout
 import com.linuxwff.pigapp.UiRequest
@@ -2071,7 +2073,7 @@ private fun SettingsDialog(
                                         title = packText("settings.cacheWarming", "缓存保温"),
                                         hint = packText(
                                             "settings.cacheWarmingHint",
-                                            "空闲时提前刷新 prompt 缓存：off 关闭 · idle 仅在空闲时 · streaming 也在输出时",
+                                            "默认 idle：空闲时也会定时发送计费请求保持 prompt 缓存。off 关闭 · idle 仅空闲时 · streaming 输出时也保持",
                                         ),
                                         value = ui.cacheWarming,
                                         onPick = if (ui.settingsRemote) {
@@ -2551,6 +2553,16 @@ private fun SettingsDialog(
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
+                                            val pigCompat = ui.pigCompatVersion.ifBlank { PIG_COMPAT_VERSION }
+                                            val pigInstalled = ui.pigVersion.ifBlank {
+                                                if (ui.connected) {
+                                                    packText("settings.pigVersionUnknown", "未检测到")
+                                                } else {
+                                                    packText("settings.offline", "离线")
+                                                }
+                                            }
+                                            val pigOutdated = compareVersionNames(ui.pigVersion, pigCompat)
+                                                ?.let { it < 0 } == true
                                             Text(
                                                 packText("settings.appVersion", "Pig Android {version}")
                                                     .replace("{version}", appVersion.ifBlank { "?" }),
@@ -2570,6 +2582,26 @@ private fun SettingsDialog(
                                                     ),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = scheme.onSurfaceVariant,
+                                            )
+                                            Text(
+                                                packText("settings.pigVersion", "pig 版本 {version} · 适配版本 {compat}")
+                                                    .replace("{version}", pigInstalled)
+                                                    .replace(
+                                                        "{compat}",
+                                                        pigCompat + if (pigOutdated) {
+                                                            packText("settings.pigVersionOld", "（建议升级）")
+                                                        } else {
+                                                            ""
+                                                        },
+                                                    ) +
+                                                    if (ui.pigPiVersion.isNotBlank()) {
+                                                        " · " + packText("settings.pigPiVersion", "上游 Pi {version}")
+                                                            .replace("{version}", ui.pigPiVersion)
+                                                    } else {
+                                                        ""
+                                                    },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (pigOutdated) scheme.error else scheme.onSurfaceVariant,
                                             )
                                         }
                                         TextButton(

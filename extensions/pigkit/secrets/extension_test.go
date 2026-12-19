@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 func writeSecretFile(t *testing.T, home, body string) {

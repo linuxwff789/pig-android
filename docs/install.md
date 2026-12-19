@@ -33,7 +33,11 @@ It does six things:
    skips it, `PIG_FORCE_MIRROR=1` does it anyway, and the old file stays as
    `sources.list.bak-pig`);
 2. installs `pig` with the official `https://pi-in-go.dev/install.sh` when
-   `pig` is missing;
+   `pig` is missing, and upgrades an existing `pig` when it is older than
+   **0.9.5** (the release whose Go extension SDK moved to
+   `github.com/Pi-in-Go/PiG`; the embedded extensions cannot build on older
+   releases). `pig version` reports the PiG release since 0.8 — `pig --version`
+   prints the pinned Pi version instead;
 3. installs the Go toolchain with `pkg install golang` when it is missing — the
    relay builds the plan extension it carries on first start;
 4. downloads `pig-relay-android-arm64` into `$PREFIX/bin/pig-relay`, replacing
@@ -132,7 +136,7 @@ curl -fsSL -o "$PREFIX/bin/pig-relay" \
 chmod 755 "$PREFIX/bin/pig-relay"
 mkdir -p ~/.pig/android-ui/{theme,layout,windows}
 
-pig --version
+pig version
 pig-relay --version
 ``
 
@@ -164,7 +168,7 @@ alone — the installer only upgrades, never downgrades.
 | --- | --- |
 | `pig-relay: not found` | Run the installer again; it must be in `$PREFIX/bin`. |
 | Connection refused after 12 s | Relay not running, or Termux rejected RUN_COMMAND. Check `allow-external-apps` and open Termux once. |
-| `cannot start pig` | `pig` missing or not executable: `command -v pig`, then `pig --version`. |
+| `cannot start pig` | `pig` missing or not executable: `command -v pig`, then `pig version` (0.9.5+ is required). |
 | `pkg: command not found` | You are not in Termux, or Termux is very old. Reinstall from F-Droid. |
 | `curl: not found` | `pkg install -y curl`. |
 | `curl: (35) TLS connect error: error:00000000:lib(0)::reason(0)` | A proxy or middlebox killed the handshake. The app tries GitHub and then jsDelivr; retry, or fetch the script yourself: `curl -fsSL --tls-max 1.2 https://cdn.jsdelivr.net/gh/linuxwff789/pig-android@main/scripts/install-termux.sh -o "$PREFIX/tmp/i.sh"`. For the relay binary set `PIG_RELAY_MIRRORS` to a URL prefix (e.g. `https://ghfast.top/`) before running the script. |

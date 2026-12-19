@@ -27,7 +27,10 @@ relays before 1.1.34 omit both fields. `version` is the release tag without the
 it with its own version and offer to rerun the installer when the relay is
 older. A newer relay is valid — features are additive, and the installer is
 deliberately upgrade-only. `installing` is true while the Termux installer is
-running (see "Install progress").
+running (see "Install progress"). `pigVersion` and `pigPiVersion` are detected
+from the installed binary's `pig version` banner (empty when it cannot be run),
+and `pigCompatVersion` is the PiG release this relay build is adapted to; the
+app shows both in Settings → About.
 
 On failure it sends `relay_error` and closes the connection. Tokens are compared
 in constant time.

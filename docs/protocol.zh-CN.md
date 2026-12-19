@@ -23,7 +23,9 @@
 `version` 是去掉 `v` 的 release tag（手工构建为 `dev-<sha>`）；正式客户端应把它和
 自己的版本比较，relay 较旧时提示重跑安装脚本。relay 较新是合法的——feature 是增量的，
 安装脚本也故意只升不降。`installing` 为 true 表示 Termux 安装脚本正在运行
-（见「安装进度」）。
+（见「安装进度」）。`pigVersion` / `pigPiVersion` 来自已安装二进制的
+`pig version` 输出（取不到时为空），`pigCompatVersion` 是本 relay 构建适配的
+PiG 版本；App 在「设置 → 关于」同时显示两者。
 
 失败时它发送 `relay_error` 并关闭连接。token 使用常量时间比较。
 

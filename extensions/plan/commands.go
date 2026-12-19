@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // usageText follows the app's interface language, so it is a function rather

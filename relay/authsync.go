@@ -34,61 +34,69 @@ func (s *session) syncProviderAuth(ids ...string) {
 		wanted[id] = true
 	}
 	authPath := filepath.Join(filepath.Dir(s.settingsPath), "auth.json")
-	auth, _ := readJSONObjectFile(authPath)
-	if auth == nil {
-		auth = map[string]any{}
-	}
-	changed := 0
-	for id, raw := range providers {
-		if len(wanted) > 0 && !wanted[id] {
-			continue
+	// Pig 0.8+ locks auth.json through a symlink to the real file; resolve it
+	// here too so the lock and the write hit the same bytes.
+	target := fileTarget(authPath)
+	err = withFileLock(target, func() error {
+		auth, _ := readJSONObjectFile(target)
+		if auth == nil {
+			auth = map[string]any{}
 		}
-		entry, _ := raw.(map[string]any)
-		if entry == nil {
-			continue
-		}
-		key := expandProviderValue(providerString(entry, "apiKey"))
-		existing, _ := auth[id].(map[string]any)
-		if key == "" {
-			// Only a save prunes (wanted non-empty): on startup a provider
-			// without an apiKey may still have a credential the user created
-			// with `pig login`, and deleting that would break their login.
-			// A plain api_key entry is the mirror this function wrote, so
-			// clearing the key in the app removes it instead of leaving a
-			// working credential behind.
-			if len(wanted) > 0 && existing != nil {
-				if kind, _ := existing["type"].(string); kind == "api_key" {
-					delete(auth, id)
-					changed++
+		changed := 0
+		for id, raw := range providers {
+			if len(wanted) > 0 && !wanted[id] {
+				continue
+			}
+			entry, _ := raw.(map[string]any)
+			if entry == nil {
+				continue
+			}
+			key := expandProviderValue(providerString(entry, "apiKey"))
+			existing, _ := auth[id].(map[string]any)
+			if key == "" {
+				// Only a save prunes (wanted non-empty): on startup a provider
+				// without an apiKey may still have a credential the user created
+				// with `pig login`, and deleting that would break their login.
+				// A plain api_key entry is the mirror this function wrote, so
+				// clearing the key in the app removes it instead of leaving a
+				// working credential behind.
+				if len(wanted) > 0 && existing != nil {
+					if kind, _ := existing["type"].(string); kind == "api_key" {
+						delete(auth, id)
+						changed++
+					}
+				}
+				continue
+			}
+			if existing != nil {
+				// Never rewrite an OAuth (or other) credential as an api_key:
+				// pig resolves it through its own login flow.
+				if kind, _ := existing["type"].(string); kind != "" && kind != "api_key" {
+					continue
+				}
+				if current, _ := existing["key"].(string); current == key {
+					continue
 				}
 			}
-			continue
+			auth[id] = map[string]any{"type": "api_key", "key": key}
+			changed++
 		}
-		if existing != nil {
-			// Never rewrite an OAuth (or other) credential as an api_key:
-			// pig resolves it through its own login flow.
-			if kind, _ := existing["type"].(string); kind != "" && kind != "api_key" {
-				continue
-			}
-			if current, _ := existing["key"].(string); current == key {
-				continue
-			}
+		if changed == 0 {
+			return nil
 		}
-		auth[id] = map[string]any{"type": "api_key", "key": key}
-		changed++
-	}
-	if changed == 0 {
-		return
-	}
-	encoded, err := json.MarshalIndent(auth, "", "  ")
+		encoded, err := json.MarshalIndent(auth, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := writeFileAtomic(target, append(encoded, '\n')); err != nil {
+			return err
+		}
+		logf("auth.json: synced %d custom provider credential(s)", changed)
+		return nil
+	})
 	if err != nil {
-		return
-	}
-	if err := writeFileAtomic(authPath, append(encoded, '\n')); err != nil {
 		logf("auth.json sync failed: %v", err)
-		return
 	}
-	logf("auth.json: synced %d custom provider credential(s)", changed)
 }
 
 // removeProviderAuth drops the credential when the provider is deleted. The
@@ -97,20 +105,23 @@ func (s *session) removeProviderAuth(id string) {
 	if id == "" {
 		return
 	}
-	authPath := filepath.Join(filepath.Dir(s.settingsPath), "auth.json")
-	auth, err := readJSONObjectFile(authPath)
-	if err != nil || len(auth) == 0 {
-		return
-	}
-	if _, ok := auth[id]; !ok {
-		return
-	}
-	delete(auth, id)
-	encoded, err := json.MarshalIndent(auth, "", "  ")
-	if err != nil {
-		return
-	}
-	if err := writeFileAtomic(authPath, append(encoded, '\n')); err == nil {
-		_ = os.Chmod(authPath, 0o600)
-	}
+	authPath := fileTarget(filepath.Join(filepath.Dir(s.settingsPath), "auth.json"))
+	_ = withFileLock(authPath, func() error {
+		auth, err := readJSONObjectFile(authPath)
+		if err != nil || len(auth) == 0 {
+			return nil
+		}
+		if _, ok := auth[id]; !ok {
+			return nil
+		}
+		delete(auth, id)
+		encoded, err := json.MarshalIndent(auth, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := writeFileAtomic(authPath, append(encoded, '\n')); err == nil {
+			_ = os.Chmod(authPath, 0o600)
+		}
+		return nil
+	})
 }

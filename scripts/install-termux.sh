@@ -12,6 +12,13 @@ set -eu
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 REPO="https://github.com/linuxwff789/pig-android"
 MIRROR="${PIG_TERMUX_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/termux/apt/termux-main}"
+# PiG moved from MichaelKinsy/PiG to Pi-in-Go/PiG in 0.9.5. The Go extension
+# SDK module path changed with it, so the embedded extensions need at least
+# this release to build.
+PIG_REPO_SLUG="${PIG_REPO_SLUG:-Pi-in-Go/PiG}"
+PIG_REPO="https://github.com/$PIG_REPO_SLUG"
+PIG_MIN_VERSION="${PIG_MIN_VERSION:-0.9.5}"
+PIG_FALLBACK_VERSION="${PIG_FALLBACK_VERSION:-0.9.5}"
 
 # The version the app passed in: no tag means "whatever is newest".
 requested="${1:-${PIG_VERSION:-}}"
@@ -101,6 +108,38 @@ curl_get() {  # url dest [extra curl args...]
 
 fetch() {
     curl_get "$1" "$2"
+}
+
+# version_gt A B: true when A is a newer dotted version than B. Only numeric
+# components matter; a pre-release suffix like -rc1 compares as 0.
+version_gt() {
+    awk -v a="$1" -v b="$2" 'BEGIN {
+        na = split(a, x, "."); nb = split(b, y, ".");
+        n = na > nb ? na : nb;
+        for (i = 1; i <= n; i++) {
+            ai = (i <= na ? x[i] + 0 : 0);
+            bi = (i <= nb ? y[i] + 0 : 0);
+            if (ai > bi) exit 0;
+            if (ai < bi) exit 1;
+        }
+        exit 1;
+    }'
+}
+
+# installed_pig_version prints the PiG release (not the pinned Pi version).
+# 0.8 changed `pig --version` to print the Pi version, so `pig version` is the
+# only reliable source; the old "<pig>+<pi>" form is a fallback for older
+# builds. Empty output means "missing or too old to tell".
+installed_pig_version() {
+    command -v pig >/dev/null 2>&1 || return 0
+    _ipv=$(pig version 2>/dev/null | sed -n 's/^pig:[[:space:]]*//p' | head -1)
+    if [ -z "$_ipv" ]; then
+        _ipv=$(pig --version 2>/dev/null | sed -n 's/^\([0-9][0-9A-Za-z.-]*\)+.*/\1/p' | head -1)
+    fi
+    case "$_ipv" in
+        *[!0-9A-Za-z.-]*) _ipv="" ;;
+    esac
+    printf '%s' "$_ipv"
 }
 
 # A sidecar file that may legitimately be absent (older releases, mirrors).
@@ -227,7 +266,7 @@ command -v termux-reload-settings >/dev/null 2>&1 && termux-reload-settings || t
 # for half an hour (the app only sees "step 4"), so try it under a timeout and
 # fall back to the release asset through a mirror prefix.
 install_pig_asset() {
-    _pig_api="https://api.github.com/repos/MichaelKinsy/PiG/releases/latest"
+    _pig_api="https://api.github.com/repos/$PIG_REPO_SLUG/releases/latest"
     _pig_json="$PREFIX/tmp/pig-release.json"
     _pig_version=""
     _pig_url=""
@@ -235,10 +274,10 @@ install_pig_asset() {
         _pig_version=$(sed -n 's/.*"tag_name": *"v\{0,1\}\([^"]*\)".*/\1/p' "$_pig_json" | head -1)
         _pig_url=$(grep -o 'https://[^"]*pig-[0-9][^"]*-android-arm64\.tar\.gz' "$_pig_json" | head -1)
     fi
-    [ -n "$_pig_version" ] || _pig_version="${PIG_VERSION_FALLBACK:-0.5.3}"
+    [ -n "$_pig_version" ] || _pig_version="$PIG_FALLBACK_VERSION"
     [ -n "$_pig_url" ] ||
-        _pig_url="https://github.com/MichaelKinsy/PiG/releases/download/v$_pig_version/pig-$_pig_version-android-arm64.tar.gz"
-    status 4 running "安装 pig（镜像下载 $_pig_version）"
+        _pig_url="$PIG_REPO/releases/download/v$_pig_version/pig-$_pig_version-android-arm64.tar.gz"
+    status 4 running "安装或更新 pig（镜像下载 $_pig_version）"
     say "downloading pig $_pig_version via mirror"
     _pig_tmp="$PREFIX/tmp/pig.tar.gz"
     _pig_ok=0
@@ -265,12 +304,16 @@ install_pig_asset() {
         say "pig binary missing from the archive"
         return 1
     fi
-    install -m 755 "$_pig_bin" "$PREFIX/bin/pig" || return 1
+    _pig_new="$PREFIX/bin/.pig.new.$$"
+    install -m 755 "$_pig_bin" "$_pig_new" || return 1
+    # Atomic: a running pig keeps the old inode until its next start.
+    mv -f "$_pig_new" "$PREFIX/bin/pig" || { rm -f "$_pig_new"; return 1; }
+    mkdir -p "$HOME/.pig"
     cat > "$HOME/.pig/install-receipt" <<RECEIPT
 kind=standalone
 executable=$PREFIX/bin/pig
 pig-version=$_pig_version
-update-source=https://github.com/MichaelKinsy/PiG/releases/latest/download/update.json
+update-source=$PIG_REPO/releases/latest/download/update.json
 RECEIPT
     rm -f "$_pig_tmp"
     rm -r "$_pig_dir" 2>/dev/null || true
@@ -278,7 +321,7 @@ RECEIPT
     return 0
 }
 
-step 4 "安装 pig"
+step 4 "安装/更新 pig"
 if command -v pig >/dev/null 2>&1; then
     say "pig already installed: $(command -v pig)"
 else
@@ -303,8 +346,28 @@ if ! command -v pig >/dev/null 2>&1; then
     fail_install "pig 下载失败：官方安装器和镜像都没有成功，请检查网络后重试"
 fi
 
-if ! command -v pig >/dev/null 2>&1; then
-    fail_install "pig 没有安装成功；请在 Termux 里查看上面的输出"
+# The embedded Go extensions use the Pi-in-Go/PiG module path introduced in
+# 0.9.5; an older pig cannot build them. Upgrade an existing install here
+# instead of leaving it at 0.7/0.8 and failing at the extension step later.
+pig_have=$(installed_pig_version)
+if [ -z "$pig_have" ] || version_gt "$PIG_MIN_VERSION" "$pig_have"; then
+    say "pig ${pig_have:-unknown} is older than $PIG_MIN_VERSION; updating"
+    status 4 running "更新 pig（${pig_have:-unknown} → $PIG_MIN_VERSION+）"
+    if ! install_pig_asset; then
+        fail_install "pig 更新失败（当前 ${pig_have:-unknown}，需要 $PIG_MIN_VERSION+）；请检查网络后重试"
+    fi
+    pig_have=$(installed_pig_version)
+    if [ -z "$pig_have" ] || version_gt "$PIG_MIN_VERSION" "$pig_have"; then
+        fail_install "pig 升级后版本仍为 ${pig_have:-unknown}，需要 $PIG_MIN_VERSION+"
+    fi
+fi
+say "pig version: $pig_have"
+# Stage this build's extension SDK and drop builds made by an older one (the
+# 0.9.5 module path moved to github.com/Pi-in-Go/PiG/extensions/sdk).
+if command -v timeout >/dev/null 2>&1; then
+    timeout 120 pig reload >/dev/null 2>&1 || true
+else
+    pig reload >/dev/null 2>&1 || true
 fi
 
 # pig-relay carries the plan extension as Go sources and builds them with the
@@ -336,22 +399,6 @@ RELAY="$PREFIX/bin/pig-relay"
 relay_version() {
     [ -x "$RELAY" ] || return 0
     "$RELAY" --version 2>/dev/null | awk 'NR == 1 { print $2 }'
-}
-# version_gt A B: true when A is a newer dotted version than B. A pre-1.1.27
-# relay prints only `relay/1`, which yields an empty version; a local `dev-...`
-# build parses as 0, so a tagged release can replace it.
-version_gt() {
-    awk -v a="$1" -v b="$2" 'BEGIN {
-        na = split(a, x, "."); nb = split(b, y, ".");
-        n = na > nb ? na : nb;
-        for (i = 1; i <= n; i++) {
-            ai = (i <= na ? x[i] + 0 : 0);
-            bi = (i <= nb ? y[i] + 0 : 0);
-            if (ai > bi) exit 0;
-            if (ai < bi) exit 1;
-        }
-        exit 1;
-    }'
 }
 have=$(relay_version)
 
@@ -503,8 +550,10 @@ else
     printf '!! pig is missing the bundled extensions. Until this is\n'
     printf '!! fixed the app has no /provider-ui, /endpoints or /plan.\n'
     printf '%s\n' "$probe" | tail -6
-    say "rebuilding them: pig update --extensions"
+    say "rebuilding them: pig reload + pig update --extensions"
+    pig reload >/dev/null 2>&1 || true
     pig update --extensions --no-approve >/dev/null 2>&1 ||
+        pig update --extensions >/dev/null 2>&1 ||
         say "pig update --extensions failed; probing once more anyway"
     probe=$(probe_extensions)
     if probe_ok; then

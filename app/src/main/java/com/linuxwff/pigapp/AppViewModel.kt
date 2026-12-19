@@ -5320,6 +5320,9 @@ class AppViewModel @JvmOverloads constructor(
                     installStatusRemote = installStatusRemote,
                     archiveRemote = archiveRemote,
                     relayVersion = relayVersion,
+                    pigVersion = event.optString("pigVersion").trim(),
+                    pigPiVersion = event.optString("pigPiVersion").trim(),
+                    pigCompatVersion = event.optString("pigCompatVersion").trim(),
                     safeMode = event.optString("safeMode"),
                     relayOutdated = relayOutdated,
                     relayAhead = relayAhead,
@@ -5488,6 +5491,7 @@ class AppViewModel @JvmOverloads constructor(
                 }
             }
             "relay_exit" -> {
+                val code = event.optInt("code")
                 val reason = event.optString("reason").ifBlank {
                     val tail = event.optJSONArray("stderr")
                     if (tail != null && tail.length() > 0) {
@@ -5496,14 +5500,28 @@ class AppViewModel @JvmOverloads constructor(
                         ""
                     }
                 }
-                val exitText = str("error.relayExited", "pig 已退出（code {code}），正在重连…")
-                    .replace("{code}", event.optInt("code").toString()) +
+                AppLog.event("relay", "pig exit code=$code reason=$reason")
+                // pig 0.7+ exits 143 on SIGTERM and can exit 0 on its own when
+                // an extension calls ctx.shutdown(). Reconnecting after a
+                // requested shutdown would immediately spawn pig again (and
+                // loop if the extension asks again), and the red "exited" error
+                // makes a clean stop look like a crash.
+                val requestedStop = code == 0
+                val exitText = if (requestedStop) {
+                    str("notice.pigStopped", "pig 已停止")
+                } else if (code == 143 || code == 129) {
+                    str("notice.pigTerminated", "pig 已停止（code {code}），正在重连…")
+                        .replace("{code}", code.toString())
+                } else {
+                    str("error.relayExited", "pig 已退出（code {code}），正在重连…")
+                        .replace("{code}", code.toString())
+                } +
                     if (reason.isBlank()) "" else "\n$reason"
-                AppLog.event("relay", "pig exit code=${event.optInt("code")} reason=$reason")
                 ui = ui.copy(
                     busy = false,
                     status = "",
-                    error = exitText,
+                    error = if (requestedStop) null else exitText,
+                    toast = if (requestedStop) exitText else ui.toast,
                     streamingId = null,
                     pendingMessages = 0,
                     historyLoading = false,
@@ -5513,13 +5531,15 @@ class AppViewModel @JvmOverloads constructor(
                 clearLive()
                 pendingToolPartials.clear()
                 client.close()
-                if (foreground) {
-                    startAutoReconnect()
-                } else if (ui.keepAlive) {
-                    // The keep-alive service exists to stay attached while the
-                    // app is away: without this a pig crash in the background
-                    // left the session silently dead until the next onResume.
-                    client.connect()
+                if (!requestedStop) {
+                    if (foreground) {
+                        startAutoReconnect()
+                    } else if (ui.keepAlive) {
+                        // The keep-alive service exists to stay attached while the
+                        // app is away: without this a pig crash in the background
+                        // left the session silently dead until the next onResume.
+                        client.connect()
+                    }
                 }
             }
             "relay_image_data" -> handleImageData(event)
@@ -5608,7 +5628,9 @@ class AppViewModel @JvmOverloads constructor(
                     settingsRemote = true,
                     compactionReserveTokens = compaction.optInt("reserveTokens", 0),
                     compactionKeepRecentTokens = compaction.optInt("keepRecentTokens", 0),
-                    cacheWarming = settings.optString("cacheWarming", ""),
+                    // PiG 0.8 turned cache warming on by default ("idle");
+                    // an absent key means that, not "unset".
+                    cacheWarming = settings.optString("cacheWarming", "").ifBlank { "idle" },
                     retryMaxRetries = retry.optInt("maxRetries", 0),
                     hideThinkingBlock = settings.optBoolean("hideThinkingBlock", false),
                 )
@@ -8159,6 +8181,10 @@ internal fun isSwitchConfirmation(desiredSessionPath: String?, reportedFile: Str
         desiredSessionPath == reportedFile
 
 /** Numeric comparison of dot-separated version names; null when either is not numeric. */
+/** PiG release this pig-android build is adapted to; fallback when an older
+ *  relay does not report `pigCompatVersion` yet. */
+internal const val PIG_COMPAT_VERSION = "0.9.5"
+
 internal fun compareVersionNames(left: String, right: String): Int? {
     fun parts(value: String): List<Int>? {
         val trimmed = value.trim()

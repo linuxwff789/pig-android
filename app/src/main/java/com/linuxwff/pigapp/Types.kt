@@ -654,6 +654,12 @@ data class AppUiState(
     val installStatusRemote: Boolean = false,
     /** `version` from relay_hello (empty for relays older than 1.1.27). */
     val relayVersion: String = "",
+    /** PiG release installed in Termux, detected by the relay from `pig version`. */
+    val pigVersion: String = "",
+    /** Pinned upstream Pi version reported by `pig version` (e.g. 1.9.0). */
+    val pigPiVersion: String = "",
+    /** PiG release this relay/app build is adapted to (relay_hello). */
+    val pigCompatVersion: String = "",
     /** Relay is older than this app (missing features); offer an in-place update. */
     val relayOutdated: Boolean = false,
     /** Relay is newer than this app; suggest updating the app, never downgrade. */
@@ -726,8 +732,8 @@ data class AppUiState(
     val compactionReserveTokens: Int = 0,
     /** `compaction.keepRecentTokens` from settings.json (0 = unknown). */
     val compactionKeepRecentTokens: Int = 0,
-    /** `cacheWarming`: off / streaming / idle. */
-    val cacheWarming: String = "",
+    /** `cacheWarming`: off / streaming / idle (pig's default is idle). */
+    val cacheWarming: String = "idle",
     /** `retry.maxRetries` from settings.json. */
     val retryMaxRetries: Int = 0,
     val assetCount: Int = 0,

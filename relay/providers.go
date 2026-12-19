@@ -622,14 +622,21 @@ func (s *session) repairModelMetadata() int {
 			}
 		}
 	}
-	if data, err := os.ReadFile(modelsPath); err == nil && len(bytes.TrimSpace(data)) > 0 {
-		if store, err := readJSONObjectFile(modelsPath); err == nil {
-			if _, ok := store["providers"].(map[string]any); !ok {
-				store["providers"] = map[string]any{}
-				_ = writeJSONAtomic(modelsPath, store)
-			}
+	_ = withFileLock(modelsPath, func() error {
+		data, err := os.ReadFile(modelsPath)
+		if err != nil || len(bytes.TrimSpace(data)) == 0 {
+			return nil
 		}
-	}
+		store, err := readJSONObjectFile(modelsPath)
+		if err != nil {
+			return nil
+		}
+		if _, ok := store["providers"].(map[string]any); !ok {
+			store["providers"] = map[string]any{}
+			return writeJSONAtomic(modelsPath, store)
+		}
+		return nil
+	})
 	return fixedCount
 }
 

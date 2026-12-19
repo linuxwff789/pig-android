@@ -217,42 +217,42 @@ func syncPigkitPackage(dir string, files map[string][]byte) (string, error) {
 // pointing at the same directory counts; an entry with the same package name
 // somewhere else wins, because loading both would register the commands twice.
 func (s *session) registerPigkitPackages(agentDir, target string, pkgs []string) error {
-	settingsWriteMu.Lock()
-	defer settingsWriteMu.Unlock()
-	settings, err := readSettingsFile(s.settingsPath)
-	if err != nil {
-		return err
-	}
-	entries := stringList(settings["packages"])
-	// An entry the user disabled in the app is parked in the stash. Skipping it
-	// here is what makes "disable" survive a relay restart: without this the
-	// installer appended every embedded package again on the next start.
-	disabled := s.readStash()
-	changed := false
-	for _, pkg := range pkgs {
-		if indexOf(disabled, "pigkit/"+pkg) >= 0 {
-			continue
+	return s.withSettingsLock(func() error {
+		settings, err := readSettingsFile(s.settingsPath)
+		if err != nil {
+			return err
 		}
-		dir := filepath.Join(target, pkg)
-		provided, by := packageProvided(entries, dir, agentDir, pkg)
-		if provided {
-			if !samePath(resolvePackageEntry(by, agentDir), dir) {
-				logf("pigkit/%s is already provided by %s; not registering it twice", pkg, by)
+		entries := stringList(settings["packages"])
+		// An entry the user disabled in the app is parked in the stash. Skipping it
+		// here is what makes "disable" survive a relay restart: without this the
+		// installer appended every embedded package again on the next start.
+		disabled := s.readStash()
+		changed := false
+		for _, pkg := range pkgs {
+			if indexOf(disabled, "pigkit/"+pkg) >= 0 {
+				continue
 			}
-			continue
+			dir := filepath.Join(target, pkg)
+			provided, by := packageProvided(entries, dir, agentDir, pkg)
+			if provided {
+				if !samePath(resolvePackageEntry(by, agentDir), dir) {
+					logf("pigkit/%s is already provided by %s; not registering it twice", pkg, by)
+				}
+				continue
+			}
+			entries = append(entries, "pigkit/"+pkg)
+			changed = true
 		}
-		entries = append(entries, "pigkit/"+pkg)
-		changed = true
-	}
-	if !changed {
-		return nil
-	}
-	asAny := make([]interface{}, 0, len(entries))
-	for _, entry := range entries {
-		asAny = append(asAny, entry)
-	}
-	settings["packages"] = asAny
-	return writeSettingsFile(s.settingsPath, settings)
+		if !changed {
+			return nil
+		}
+		asAny := make([]interface{}, 0, len(entries))
+		for _, entry := range entries {
+			asAny = append(asAny, entry)
+		}
+		settings["packages"] = asAny
+		return writeSettingsFile(s.settingsPath, settings)
+	})
 }
 
 // packageProvided reports whether entries already provide the package at dir,

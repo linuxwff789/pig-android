@@ -900,16 +900,20 @@ func (s *session) attach(conn net.Conn) (*connWriter, uint64, error) {
 	if a := s.activeAgent(); a != nil && a.pig.cmd.Process != nil {
 		pid = a.pig.cmd.Process.Pid
 	}
+	pigVersion, piVersion := s.pigVersionInfo()
 	_ = out.send(frame{
-		"type":       "relay_hello",
-		"protocol":   protocol,
-		"version":    buildVersion,
-		"features":   relayFeatures,
-		"installing": !s.install.isReady(),
-		"cwd":        s.cwd,
-		"uiDir":      s.uiDir,
-		"pigPid":     pid,
-		"safeMode":   s.safeMode,
+		"type":             "relay_hello",
+		"protocol":         protocol,
+		"version":          buildVersion,
+		"features":         relayFeatures,
+		"installing":       !s.install.isReady(),
+		"cwd":              s.cwd,
+		"uiDir":            s.uiDir,
+		"pigPid":           pid,
+		"safeMode":         s.safeMode,
+		"pigVersion":       pigVersion,
+		"pigPiVersion":     piVersion,
+		"pigCompatVersion": pigCompatVersion,
 	})
 	// What the relay said before this client existed: a failed extension
 	// build, a pig crash, a refused payload. Without this the app only saw
@@ -2101,17 +2105,24 @@ var editableSettings = map[string]settingsKey{
 // no lock (and a fixed .tmp name) one writer silently replaced the other.
 var settingsWriteMu sync.Mutex
 
+// pig 0.8 changed cacheWarming's default from "streaming" to "idle". An
+// absent key means that effective default; report it so the app does not draw
+// an empty choice while pig is actually warming the cache between turns.
+const defaultCacheWarming = "idle"
+
 // handleSettings reads settings.json, or merges the allow-listed keys from the
 // frame's `set` object and writes it back. Unknown keys are preserved.
 func handleSettings(s *session, id any, set map[string]any) {
-	settingsWriteMu.Lock()
-	root, err := readSettingsFile(s.settingsPath)
-	if err != nil {
-		settingsWriteMu.Unlock()
-		_ = s.send(frame{"type": "relay_settings_error", "id": id, "message": err.Error()})
-		return
-	}
-	if set != nil {
+	var root map[string]interface{}
+	err := s.withSettingsLock(func() error {
+		var err error
+		root, err = readSettingsFile(s.settingsPath)
+		if err != nil {
+			return err
+		}
+		if set == nil {
+			return nil
+		}
 		for path, raw := range set {
 			key, ok := editableSettings[path]
 			if !ok {
@@ -2123,13 +2134,17 @@ func handleSettings(s *session, id any, set map[string]any) {
 			}
 			setPath(root, path, value)
 		}
-		if err := writeSettingsFile(s.settingsPath, root); err != nil {
-			settingsWriteMu.Unlock()
-			_ = s.send(frame{"type": "relay_settings_error", "id": id, "message": err.Error()})
-			return
-		}
+		return writeSettingsFile(s.settingsPath, root)
+	})
+	if err != nil {
+		_ = s.send(frame{"type": "relay_settings_error", "id": id, "message": err.Error()})
+		return
 	}
-	settingsWriteMu.Unlock()
+	// Resolve the effective defaults after the write, so an unrelated save
+	// does not persist a key the user never set.
+	if value, _ := root["cacheWarming"].(string); value == "" {
+		root["cacheWarming"] = defaultCacheWarming
+	}
 	_ = s.send(frame{
 		"type":     "relay_settings",
 		"id":       id,
@@ -2165,48 +2180,52 @@ func handleModelOverride(s *session, id any, provider, model string, window *int
 		return
 	}
 	path := filepath.Join(filepath.Dir(s.settingsPath), "models.json")
-	root, err := readSettingsFile(path)
-	if err != nil {
-		fail(err.Error())
-		return
-	}
-	providers, _ := root["providers"].(map[string]interface{})
-	if providers == nil {
-		// A fresh install can have an empty (or missing) models.json. Creating
-		// the container is safe: the only owner of this file is the app.
-		providers = map[string]interface{}{}
-		root["providers"] = providers
-	}
-	entry, _ := providers[provider].(map[string]interface{})
-	if entry == nil {
-		// Keep the pin instead of failing: an entry with only modelOverrides is
-		// valid for pig (custom-endpoints still supplies baseUrl/apiKey).
-		entry = map[string]interface{}{}
-		providers[provider] = entry
-	}
-	overrides, _ := entry["modelOverrides"].(map[string]interface{})
-	if overrides == nil {
-		overrides = map[string]interface{}{}
-		entry["modelOverrides"] = overrides
-	}
-	fields, _ := overrides[model].(map[string]interface{})
-	if fields == nil {
-		fields = map[string]interface{}{}
-	}
 	value := 0
 	if window != nil && *window > 0 {
 		value = *window
-		fields["contextWindow"] = value
-		overrides[model] = fields
-	} else {
-		delete(fields, "contextWindow")
-		if len(fields) == 0 {
-			delete(overrides, model)
-		} else {
-			overrides[model] = fields
-		}
 	}
-	if err := writeSettingsFile(path, root); err != nil {
+	err := withFileLock(path, func() error {
+		root, err := readSettingsFile(path)
+		if err != nil {
+			return err
+		}
+		providers, _ := root["providers"].(map[string]interface{})
+		if providers == nil {
+			// A fresh install can have an empty (or missing) models.json. Creating
+			// the container is safe: the only owner of this file is the app.
+			providers = map[string]interface{}{}
+			root["providers"] = providers
+		}
+		entry, _ := providers[provider].(map[string]interface{})
+		if entry == nil {
+			// Keep the pin instead of failing: an entry with only modelOverrides is
+			// valid for pig (custom-endpoints still supplies baseUrl/apiKey).
+			entry = map[string]interface{}{}
+			providers[provider] = entry
+		}
+		overrides, _ := entry["modelOverrides"].(map[string]interface{})
+		if overrides == nil {
+			overrides = map[string]interface{}{}
+			entry["modelOverrides"] = overrides
+		}
+		fields, _ := overrides[model].(map[string]interface{})
+		if fields == nil {
+			fields = map[string]interface{}{}
+		}
+		if window != nil && *window > 0 {
+			fields["contextWindow"] = value
+			overrides[model] = fields
+		} else {
+			delete(fields, "contextWindow")
+			if len(fields) == 0 {
+				delete(overrides, model)
+			} else {
+				overrides[model] = fields
+			}
+		}
+		return writeSettingsFile(path, root)
+	})
+	if err != nil {
 		fail(err.Error())
 		return
 	}

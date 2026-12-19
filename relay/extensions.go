@@ -318,13 +318,14 @@ func indexOf(list []string, value string) int {
 	return -1
 }
 
-// withSettingsLock serializes a read-modify-write of settings.json. Callers
-// must not call registerPigkitPackages or handleSettings inside fn: the lock is
-// not reentrant.
-func withSettingsLock(fn func() error) error {
+// withSettingsLock serializes a read-modify-write of settings.json, both
+// inside this process and against a running pig (Pi's "<file>.lock" directory
+// protocol). Callers must not call registerPigkitPackages or handleSettings
+// inside fn: the lock is not reentrant.
+func (s *session) withSettingsLock(fn func() error) error {
 	settingsWriteMu.Lock()
 	defer settingsWriteMu.Unlock()
-	return fn()
+	return withFileLock(s.settingsPath, fn)
 }
 
 // setExtensionEnabled toggles a package entry. It mirrors what `pig config`
@@ -341,7 +342,7 @@ func (s *session) setExtensionEnabled(source, path, name string, enabled bool) e
 		// write the same file. Without this lock one read-modify-write silently
 		// replaced the other: a disabled extension came back, or a new setting
 		// was lost.
-		err := withSettingsLock(func() error {
+		err := s.withSettingsLock(func() error {
 			doc, packages, err := s.settingsPackages()
 			if err != nil {
 				return err
@@ -426,7 +427,7 @@ func (s *session) setDiscoveredEnabled(path, name string, enabled bool) error {
 	s.addStashEntry(entry)
 	// A package entry that pointed at the moved directory would make pig fail
 	// to load a missing path; drop it and let re-enable install it again.
-	_ = withSettingsLock(func() error {
+	_ = s.withSettingsLock(func() error {
 		doc, packages, err := s.settingsPackages()
 		if err != nil {
 			return err
@@ -448,7 +449,7 @@ func (s *session) setDiscoveredEnabled(path, name string, enabled bool) error {
 }
 
 func (s *session) addStashEntry(entry string) {
-	_ = withSettingsLock(func() error {
+	_ = s.withSettingsLock(func() error {
 		stash := s.readStash()
 		if indexOf(stash, entry) >= 0 {
 			return nil
@@ -458,7 +459,7 @@ func (s *session) addStashEntry(entry string) {
 }
 
 func (s *session) dropStashEntry(entry string) {
-	_ = withSettingsLock(func() error {
+	_ = s.withSettingsLock(func() error {
 		stash := s.readStash()
 		at := indexOf(stash, entry)
 		if at < 0 {
@@ -478,7 +479,7 @@ func (s *session) removeExtension(source string, deleteFiles bool) (string, erro
 	if strings.HasPrefix(source, "pigkit/") {
 		return "", fmt.Errorf("内置扩展不能卸载，只能停用")
 	}
-	err := withSettingsLock(func() error {
+	err := s.withSettingsLock(func() error {
 		doc, packages, err := s.settingsPackages()
 		if err != nil {
 			return err

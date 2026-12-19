@@ -27,7 +27,10 @@ curl -fsSL https://github.com/linuxwff789/pig-android/releases/download/v1.1.27/
 1. 当 Termux 主仓库还指向 `packages.termux.dev`、且这次确实要用 `pkg install`
    （缺 curl 或缺 Go）时换成国内镜像；默认清华 TUNA，`PIG_TERMUX_MIRROR=…` 换别的，
    `PIG_NO_MIRROR=1` 跳过，`PIG_FORCE_MIRROR=1` 强制换；旧文件备份为 `sources.list.bak-pig`；
-2. 缺少 `pig` 时，用官方 `https://pi-in-go.dev/install.sh` 安装；
+2. 缺少 `pig` 时，用官方 `https://pi-in-go.dev/install.sh` 安装；已有 `pig`
+   低于 **0.9.5** 时自动升级（0.9.5 起 Go 扩展 SDK 迁到
+   `github.com/Pi-in-Go/PiG`，内置扩展在更旧版本上编译不了）。0.8 起 PiG
+   版本号要用 `pig version` 查看，`pig --version` 打印的是 Pi 的版本；
 3. 缺少 Go 工具链时用 `pkg install golang` 安装——relay 首次启动要用它编译自带的 plan 扩展；
 4. 下载 `pig-relay-android-arm64` 到 `$PREFIX/bin/pig-relay`，版本不同会原子替换
    （`pig-relay --version` 会打印版本号，所以旧版本是被升级而不是被跳过）；不带 tag
@@ -95,7 +98,7 @@ curl -fsSL -o "$PREFIX/bin/pig-relay" \
 chmod 755 "$PREFIX/bin/pig-relay"
 mkdir -p ~/.pig/android-ui/{theme,layout,windows}
 
-pig --version
+pig version
 pig-relay --version
 ```
 
@@ -124,7 +127,7 @@ App ── TCP 127.0.0.1:8791 ──▶ pig-relay ── stdio ──▶ pig --m
 | --- | --- |
 | `pig-relay: not found` | 重新运行安装脚本；它必须位于 `$PREFIX/bin`。 |
 | 12 秒后连接被拒绝 | relay 未运行，或 Termux 拒绝了 RUN_COMMAND。检查 `allow-external-apps` 并打开一次 Termux。 |
-| `cannot start pig` | `pig` 缺失或不可执行：`command -v pig`，然后 `pig --version`。 |
+| `cannot start pig` | `pig` 缺失或不可执行：`command -v pig`，然后 `pig version`（需要 0.9.5+）。 |
 | `pkg: command not found` | 你不在 Termux 中，或 Termux 太旧。从 F-Droid 重新安装。 |
 | `curl: not found` | `pkg install -y curl`。 |
 | `curl: (35) TLS connect error: error:00000000:lib(0)::reason(0)` | 代理/中间盒掐断了握手。App 会先试 GitHub 再试 jsDelivr；也可以自己下脚本：`curl -fsSL --tls-max 1.2 https://cdn.jsdelivr.net/gh/linuxwff789/pig-android@main/scripts/install-termux.sh -o "$PREFIX/tmp/i.sh"`。relay 二进制可设 `PIG_RELAY_MIRRORS`（URL 前缀，如 `https://ghfast.top/`）再跑脚本。 |

@@ -16,7 +16,7 @@ done
 if [ -n "$sdk" ]; then
     cp "$root"/extensions/plan/*.go "$root/extensions/plan/go.mod" "$tmp"/
     {
-        printf '\nreplace github.com/MichaelKinsy/PiG/extensions/sdk => %s\n' "$sdk"
+        printf '\nreplace github.com/Pi-in-Go/PiG/extensions/sdk => %s\n' "$sdk"
     } >> "$tmp/go.mod"
     (cd "$tmp" && GOFLAGS=-mod=mod go test ./...)
     exit 0

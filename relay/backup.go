@@ -150,6 +150,13 @@ func (f backupFilter) roots() []string {
 }
 
 func (f backupFilter) skipDir(path, name string) bool {
+	// Pi's directory-lock protocol keeps `<file>.lock` directories beside the
+	// files they guard, and a session view endpoint lives under its own socket
+	// directory. Neither is configuration; restoring a stale lock could block
+	// pig's next write for up to its lock timeout.
+	if strings.HasSuffix(name, ".lock") || name == "view-endpoint" {
+		return true
+	}
 	switch name {
 	case "node_modules", "__pycache__", ".git", "crash-output", "backups":
 		return true
@@ -184,7 +191,8 @@ func (f backupFilter) relayManaged(path string) bool {
 
 func (f backupFilter) skipFile(path, name string) bool {
 	if strings.HasSuffix(name, ".log") || strings.HasSuffix(name, ".sock") ||
-		strings.HasSuffix(name, ".pid") || name == ".DS_Store" {
+		strings.HasSuffix(name, ".pid") || strings.HasSuffix(name, ".lock") ||
+		name == ".DS_Store" {
 		return true
 	}
 	// The pig binary and its ad-hoc backups are installed, not configured.
@@ -1058,45 +1066,48 @@ func sanitizeRestoredSettings(home string) (removed []string, warning string) {
 		return nil, ""
 	}
 	settingsPath := filepath.Join(agentDir, "settings.json")
-	root, err := readJSONObjectFile(settingsPath)
-	if err != nil || len(root) == 0 {
-		return nil, ""
-	}
-	raw, ok := root["packages"].([]any)
-	if !ok {
-		return nil, ""
-	}
-	kept := make([]any, 0, len(raw))
-	hasEmbedded := false
-	for _, item := range raw {
-		entry, _ := item.(string)
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			continue
+	err := withFileLock(settingsPath, func() error {
+		root, err := readJSONObjectFile(settingsPath)
+		if err != nil || len(root) == 0 {
+			return nil
 		}
-		resolved := entry
-		if !filepath.IsAbs(resolved) {
-			resolved = filepath.Join(agentDir, resolved)
+		raw, ok := root["packages"].([]any)
+		if !ok {
+			return nil
 		}
-		resolved = filepath.Clean(resolved)
-		if filepath.Base(resolved) == "plan" {
-			if resolved == embeddedPlan {
-				hasEmbedded = true
-			} else {
-				removed = append(removed, entry)
+		kept := make([]any, 0, len(raw))
+		hasEmbedded := false
+		for _, item := range raw {
+			entry, _ := item.(string)
+			entry = strings.TrimSpace(entry)
+			if entry == "" {
 				continue
 			}
+			resolved := entry
+			if !filepath.IsAbs(resolved) {
+				resolved = filepath.Join(agentDir, resolved)
+			}
+			resolved = filepath.Clean(resolved)
+			if filepath.Base(resolved) == "plan" {
+				if resolved == embeddedPlan {
+					hasEmbedded = true
+				} else {
+					removed = append(removed, entry)
+					continue
+				}
+			}
+			kept = append(kept, item)
 		}
-		kept = append(kept, item)
-	}
-	if len(removed) == 0 {
-		return nil, ""
-	}
-	if !hasEmbedded {
-		kept = append(kept, "extensions/plan")
-	}
-	root["packages"] = kept
-	if err := writeJSONAtomic(settingsPath, root); err != nil {
+		if len(removed) == 0 {
+			return nil
+		}
+		if !hasEmbedded {
+			kept = append(kept, "extensions/plan")
+		}
+		root["packages"] = kept
+		return writeJSONAtomic(settingsPath, root)
+	})
+	if err != nil {
 		return removed, "已恢复，但清理冲突的 plan 扩展失败: " + err.Error()
 	}
 	return removed, ""
