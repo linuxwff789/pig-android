@@ -142,6 +142,25 @@ data class SessionInfo(
 data class AppWidget(val key: String, val lines: List<String>, val placement: String)
 
 /**
+ * One extension view mount from the PiG 0.9.5 `ui_view` carrier.
+ *
+ * [raw] is the snapshot as JSON; the renderer parses the view tree from it.
+ * Keeping the carrier data model separate from Compose means a resync only has
+ * to compare digests/strings and Compose sees a normal immutable state update.
+ */
+@Immutable
+data class ExtViewMount(
+    val plugin: String,
+    val key: String,
+    val slot: String,
+    val epoch: Long,
+    val rev: Long,
+    val state: String,
+    val title: String,
+    val raw: String,
+)
+
+/**
  * One message that matched a history search. The relay scans the session files
  * (title and preview only cover the first turn); [messageId] lets the chat list
  * scroll to the hit after switching sessions.
@@ -622,6 +641,8 @@ data class AppUiState(
     val windows: List<AppWindow> = emptyList(),
     val windowError: String? = null,
     val widgets: List<AppWidget> = emptyList(),
+    /** Extension views mounted through the PiG 0.9.5 `ui_view` carrier. */
+    val extViews: List<ExtViewMount> = emptyList(),
     val titleOverride: String? = null,
     val availableModelCount: Int = 0,
     val contextWindow: Int = 0,

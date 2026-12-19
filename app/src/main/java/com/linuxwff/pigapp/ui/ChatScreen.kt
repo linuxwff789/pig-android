@@ -530,6 +530,7 @@ fun PigApp(vm: AppViewModel) {
                             .imePadding(),
                     ) {
                         InlineWindows(ui.windows, "aboveComposer", vm)
+                        ExtensionViewPanels(vm, ui)
                         WidgetPane(ui.widgets, "aboveEditor", vm)
                         if (ui.connected && ui.modelsLoaded && ui.availableModelCount == 0 &&
                             !ui.providerSetupDismissed && !ui.installRunning
@@ -746,6 +747,7 @@ fun PigApp(vm: AppViewModel) {
         ImageViewer.close()
     }
     ModelPickerDialog(vm)
+    ExtensionViewDialogs(vm, ui)
     if (showWebDav) {
         WebDavDialog(vm) { showWebDav = false }
     }

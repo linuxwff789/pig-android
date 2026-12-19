@@ -133,6 +133,15 @@ session, so the app can load every turn.
 Everything else is a pig RPC frame (`response`, `message_update`,
 `extension_ui_request`, ...).
 
+Extension views (PiG 0.9.5, `ui_view_attach` / `ui_view` / `ui_view_intent` /
+…) pass through as ordinary agent frames. The relay remembers the active
+attachment number and sends `ui_view_detach` before a reconnecting client
+attaches, before a new pig process takes over, and when a connection closes;
+the host allows only one attachment per connection. When there is no active
+session and nothing to restore, `ui_view_attach` is answered `unsupported`
+without starting a blank pig; the app attaches again when `agent_start` starts
+one.
+
 The app keeps relay-level failures as notices in the transcript: they are
 appended to `files/notices/<session>.jsonl` and replayed with the history, so
 they survive a reconnect. Failures pig itself records (an assistant message with

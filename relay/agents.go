@@ -46,6 +46,10 @@ type agentProc struct {
 	// The last transition frame (message_end/agent_end) that no client received.
 	// Sent once on the next attach; see rememberEnd.
 	lastEnd json.RawMessage
+	// The active `ui_view` carrier attachment of the current client (PiG 0.9.5).
+	// Kept so a reconnect can end it before the app attaches again: the host
+	// allows one attachment per connection.
+	viewAttachment json.RawMessage
 }
 
 type toolProgress struct {
@@ -309,8 +313,10 @@ func (a *agentProc) trackFrame(s *session, payload []byte) {
 	var head struct {
 		Type    string `json:"type"`
 		Command string `json:"command"`
+		Success bool   `json:"success"`
 		Data    struct {
-			SessionFile string `json:"sessionFile"`
+			SessionFile string          `json:"sessionFile"`
+			Attachment  json.RawMessage `json:"attachment"`
 		} `json:"data"`
 		Message struct {
 			Role string `json:"role"`
@@ -345,6 +351,20 @@ func (a *agentProc) trackFrame(s *session, payload []byte) {
 	case "response":
 		if head.Command == "get_state" && head.Data.SessionFile != "" {
 			s.mapAgentPath(a, head.Data.SessionFile)
+		}
+		switch head.Command {
+		case "ui_view_attach":
+			if head.Success && len(head.Data.Attachment) > 0 {
+				a.mu.Lock()
+				a.viewAttachment = append(json.RawMessage(nil), head.Data.Attachment...)
+				a.mu.Unlock()
+			}
+		case "ui_view_detach", "new_session", "switch_session":
+			if head.Success {
+				a.mu.Lock()
+				a.viewAttachment = nil
+				a.mu.Unlock()
+			}
 		}
 	case "agent_start":
 		a.mu.Lock()
@@ -676,9 +696,13 @@ func (s *session) ensureAgent(path string, load bool) (*agentProc, error) {
 	s.agentMu.Lock()
 	if path != "" {
 		if a := s.agents[path]; a != nil {
+			old := s.active
 			s.active = a
 			s.activePath = path
 			s.agentMu.Unlock()
+			if old != nil && old != a {
+				old.sendViewDetach()
+			}
 			return a, nil
 		}
 	}
@@ -689,9 +713,13 @@ func (s *session) ensureAgent(path string, load bool) (*agentProc, error) {
 	s.agentMu.Lock()
 	if path != "" {
 		if a := s.agents[path]; a != nil {
+			old := s.active
 			s.active = a
 			s.activePath = path
 			s.agentMu.Unlock()
+			if old != nil && old != a {
+				old.sendViewDetach()
+			}
 			return a, nil
 		}
 	}
@@ -702,16 +730,20 @@ func (s *session) ensureAgent(path string, load bool) (*agentProc, error) {
 		return nil, err
 	}
 	s.agentMu.Lock()
+	old := s.active
 	if path == "" {
-		if old := s.agents[""]; old != nil && old != a {
+		if stale := s.agents[""]; stale != nil && stale != a {
 			delete(s.agents, "")
-			go old.pig.stop()
+			go stale.pig.stop()
 		}
 	}
 	s.agents[path] = a
 	s.active = a
 	s.activePath = path
 	s.agentMu.Unlock()
+	if old != nil && old != a {
+		old.sendViewDetach()
+	}
 	return a, nil
 }
 
@@ -780,6 +812,9 @@ func (s *session) promoteEmptyParked() *agentProc {
 			toStop = old
 		}
 		s.agentMu.Unlock()
+		if old != nil && old != a {
+			old.sendViewDetach()
+		}
 		if toStop != nil {
 			go s.stopAgent(toStop)
 		}
@@ -802,8 +837,13 @@ func (s *session) switchTo(path string) *agentProc {
 	s.active = a
 	s.activePath = path
 	s.agentMu.Unlock()
-	if old != nil && old != a && !old.isBusy() && sessionHasContent(s.agentPath(old)) {
-		s.stopAgent(old)
+	if old != nil && old != a {
+		// The app is leaving this session's view attachment behind; the
+		// carrier allows one per connection, and a busy parked pig comes back.
+		old.sendViewDetach()
+		if !old.isBusy() && sessionHasContent(s.agentPath(old)) {
+			s.stopAgent(old)
+		}
 	}
 	return a
 }
@@ -883,6 +923,27 @@ func (s *session) replayAgent(a *agentProc) {
 	}
 }
 
+// sendViewDetach ends the carrier attachment this agent holds, if any. The
+// app always attaches again after reconnecting; leaving the old attachment
+// behind would make ui_view_attach fail with code "limit".
+func (a *agentProc) sendViewDetach() {
+	a.mu.Lock()
+	attachment := a.viewAttachment
+	a.viewAttachment = nil
+	a.mu.Unlock()
+	if len(attachment) == 0 || a.pig == nil {
+		return
+	}
+	line, err := json.Marshal(struct {
+		Type       string          `json:"type"`
+		Attachment json.RawMessage `json:"attachment"`
+	}{"ui_view_detach", attachment})
+	if err != nil {
+		return
+	}
+	_ = a.pig.write(line)
+}
+
 func (s *session) attach(conn net.Conn) (*connWriter, uint64, error) {
 	s.mu.Lock()
 	old := s.conn
@@ -896,6 +957,11 @@ func (s *session) attach(conn net.Conn) (*connWriter, uint64, error) {
 		_ = old.Close()
 	}
 
+	// A new client connection is a new carrier connection. End any attachment
+	// left by the previous one before it sends its own ui_view_attach.
+	if a := s.activeAgent(); a != nil {
+		a.sendViewDetach()
+	}
 	pid := 0
 	if a := s.activeAgent(); a != nil && a.pig.cmd.Process != nil {
 		pid = a.pig.cmd.Process.Pid
@@ -968,6 +1034,11 @@ func (s *session) detach(conn net.Conn, gen uint64) {
 	// staging file / freshly started pig.
 	if gen != currentGen {
 		return
+	}
+	// The carrier attachment ends with this client connection; the extension
+	// mounts stay live in the host and are sent again on the next attach.
+	if a := s.activeAgent(); a != nil {
+		a.sendViewDetach()
 	}
 	// A backup/restore is a request from this client; without it the transfer
 	// has nowhere to go and must not hold ~/.pig hostage.
@@ -1636,6 +1707,31 @@ func (s *session) handleAgentFrame(line []byte, typ string, id any, sessionPath 
 			_ = a.pig.write(line)
 		}
 	default:
+		// No active session and no session to restore: there is no extension
+		// host to attach to. Do not spawn a blank pig just to answer the carrier
+		// (the app attaches again on agent_start once the first prompt starts it).
+		if strings.HasPrefix(typ, "ui_view_") && s.activeAgent() == nil && s.activePathValue() == "" {
+			switch typ {
+			case "ui_view_detach":
+				_ = s.send(frame{
+					"type": "response", "id": id, "command": typ,
+					"success": true, "data": frame{},
+				})
+			case "ui_view_attach":
+				_ = s.send(frame{
+					"type": "response", "id": id, "command": typ,
+					"success": false, "code": "unsupported",
+					"error": "unsupported: no active extension host",
+				})
+			default:
+				_ = s.send(frame{
+					"type": "response", "id": id, "command": typ,
+					"success": false, "code": "stale",
+					"error": "stale: the connection does not hold an attachment",
+				})
+			}
+			return
+		}
 		a := s.activeAgent()
 		if a == nil {
 			var err error

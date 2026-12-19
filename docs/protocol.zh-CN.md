@@ -114,6 +114,13 @@ App 首次只取 200 条，之后每上滑到顶部再取 200 条，并由 `hist
 
 其余一切都是 pig RPC 帧（`response`、`message_update`、`extension_ui_request`、……）。
 
+扩展视图（PiG 0.9.5 的 `ui_view_attach` / `ui_view` / `ui_view_intent` /……）
+作为普通 agent 帧透传。relay 记住当前 attachment 编号，并在客户端重连后
+重新 attach 之前、新的 pig 进程接管之前，以及连接关闭时发送
+`ui_view_detach`（宿主允许每条连接只有一个 attachment）。没有活动会话且没有
+可恢复会话时，`ui_view_attach` 直接应答 `unsupported`，不会为了它启动一个空的
+pig；App 会在 `agent_start` 启动 pig 后重新 attach。
+
 App 将 relay 级故障作为提示保留在对话记录中：它们会追加到 `files/notices/<session>.jsonl`，并随历史记录一起重放，因此能在重连后保留。pig 自身记录的故障（带 `errorMessage` 的 assistant 消息）则改为从 pig 的历史记录重放。
 
 ## 设置

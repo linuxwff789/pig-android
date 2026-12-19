@@ -238,6 +238,21 @@ class AppViewModel @JvmOverloads constructor(
     private val widgetSnapshots = LinkedHashMap<String, JSONObject>()
     /** Session file the cards in [ui] belong to; "" while no frame arrived. */
     private var widgetsFile = ""
+    /** Connection-scoped attachment handed out by the host's `ui_view_attach`. */
+    private var viewAttachment: Long? = null
+    /** Last `ui_view` delivery number applied for [viewAttachment]. */
+    private var viewSeq: Long = -1L
+    /** Session identity the current attachment belongs to (sessionId or file). */
+    private var viewSessionKey = ""
+    private var viewAttachInFlight = false
+    /** A reattach was requested while one was already in flight. */
+    private var viewAttachWanted = false
+    private var viewAttachPendingId = ""
+    private var viewAttachRetries = 0
+    private var viewResyncPendingId = ""
+    private var viewAttachJob: Job? = null
+    /** Mounts of the attached client, keyed by `plugin + NUL + key`. */
+    private val viewMounts = LinkedHashMap<String, ExtViewMount>()
     /** Thinking level to restore once the pending set_model is confirmed. */
     private var pendingThinkingRestore: String? = null
     /** `provider/model` -> last thinking level the user picked for it. */
@@ -366,6 +381,13 @@ class AppViewModel @JvmOverloads constructor(
                 if (connected) {
                     lastPongAt = System.currentTimeMillis()
                     syncUiLanguage()
+                } else if (
+                    viewAttachment != null || viewAttachInFlight ||
+                    viewAttachWanted || viewMounts.isNotEmpty()
+                ) {
+                    // The host ends an attachment with the connection; keep no
+                    // stale extension UI around while the socket is down.
+                    resetExtensionViews()
                 }
             }
         }
@@ -5277,11 +5299,297 @@ class AppViewModel @JvmOverloads constructor(
         messages = messages.filterNot { it.id == id }
     }
 
+    /** `ui_view_*` carrier support (PiG 0.9.5, docs/ui-view-carrier.md). */
+    private fun viewMountId(plugin: String, key: String): String = "$plugin\u0000$key"
+
+    private fun viewAbilities(): JSONObject {
+        val limits = JSONObject()
+            .put("nodes", 512)
+            .put("depth", 16)
+            .put("snapshotBytes", 262144)
+            .put("textBytes", 65536)
+            .put("mounts", 16)
+            .put("intentArgBytes", 4096)
+        return JSONObject()
+            .put("slots", JSONArray().put("panel").put("dialog"))
+            .put(
+                "nodes",
+                JSONArray()
+                    .put("vstack").put("hstack").put("container").put("box")
+                    .put("text").put("truncated-text").put("markdown").put("lines")
+                    .put("spacer").put("dynamic-border")
+                    .put("select-list").put("settings-list").put("input").put("editor")
+                    .put("mouse-region").put("scroll-view"),
+            )
+            .put("markdown", true)
+            .put("imageFormats", JSONArray())
+            .put("limits", limits)
+            .put("input", JSONObject().put("keyboard", false).put("pointer", true).put("text", true))
+    }
+
+    private fun publishExtensionViews() {
+        val next = viewMounts.values.toList()
+        if (ui.extViews != next) ui = ui.copy(extViews = next)
+    }
+
+    private fun resetExtensionViews(keepSessionKey: Boolean = false) {
+        viewAttachJob?.cancel()
+        viewAttachJob = null
+        viewAttachment = null
+        viewSeq = -1L
+        viewAttachInFlight = false
+        viewAttachWanted = false
+        viewAttachPendingId = ""
+        viewAttachRetries = 0
+        viewResyncPendingId = ""
+        if (!keepSessionKey) viewSessionKey = ""
+        if (viewMounts.isNotEmpty()) {
+            viewMounts.clear()
+            publishExtensionViews()
+        } else if (ui.extViews.isNotEmpty()) {
+            publishExtensionViews()
+        }
+    }
+
+    private fun requestViewAttach(delayMs: Long = 120L) {
+        if (!client.connected.value) return
+        viewAttachWanted = true
+        viewAttachJob?.cancel()
+        viewAttachJob = viewModelScope.launch {
+            delay(delayMs)
+            driveViewAttach()
+        }
+    }
+
+    private fun driveViewAttach() {
+        if (!client.connected.value) {
+            viewAttachWanted = false
+            return
+        }
+        if (viewAttachInFlight || !viewAttachWanted) return
+        viewAttachWanted = false
+        viewAttachment?.let { old ->
+            // Detach before reattaching: the connection allows one attachment
+            // at a time and a pig runtime switch invalidates the old number.
+            viewAttachment = null
+            viewSeq = -1L
+            viewMounts.clear()
+            publishExtensionViews()
+            client.send(
+                JSONObject()
+                    .put("id", "view-detach-${nextId++}")
+                    .put("type", "ui_view_detach")
+                    .put("attachment", old),
+            )
+        }
+        val id = "view-attach-${nextId++}"
+        viewAttachPendingId = id
+        viewAttachInFlight = true
+        AppLog.event("view", "attach requested id=$id")
+        client.send(
+            JSONObject()
+                .put("id", id)
+                .put("type", "ui_view_attach")
+                .put("abilities", viewAbilities()),
+        )
+    }
+
+    private fun requestViewResync() {
+        val attachment = viewAttachment ?: return
+        if (viewResyncPendingId.isNotBlank()) return
+        val id = "view-resync-${nextId++}"
+        viewResyncPendingId = id
+        AppLog.event("view", "resync requested attachment=$attachment")
+        client.send(
+            JSONObject()
+                .put("id", id)
+                .put("type", "ui_view_resync")
+                .put("attachment", attachment),
+        )
+    }
+
+    private fun publishViewSnapshot(snapshot: JSONObject?) {
+        if (snapshot == null) return
+        val plugin = snapshot.optString("plugin").trim()
+        val mount = snapshot.optJSONObject("mount") ?: return
+        val key = mount.optString("key").trim()
+        if (plugin.isEmpty() || key.isEmpty()) return
+        val id = viewMountId(plugin, key)
+        val state = snapshot.optString("state")
+        val slot = snapshot.optString("slot")
+        val gone = state == "finished" || state == "removed" || state == "broken"
+        if (gone || (slot != "panel" && slot != "dialog")) {
+            if (viewMounts.remove(id) != null) publishExtensionViews()
+            return
+        }
+        // Reinsert so an updated dialog becomes the topmost one.
+        viewMounts.remove(id)
+        viewMounts[id] = ExtViewMount(
+            plugin = plugin,
+            key = key,
+            slot = slot,
+            epoch = mount.optLong("epoch"),
+            rev = mount.optLong("rev"),
+            state = state,
+            title = snapshot.optString("title"),
+            raw = snapshot.toString(),
+        )
+        publishExtensionViews()
+    }
+
+    private fun applyViewSnapshots(snapshots: JSONArray?) {
+        viewMounts.clear()
+        if (snapshots != null) {
+            for (i in 0 until snapshots.length()) {
+                publishViewSnapshot(snapshots.optJSONObject(i))
+            }
+        }
+        publishExtensionViews()
+    }
+
+    private fun handleUiViewEvent(event: JSONObject) {
+        val attachment = event.optLong("attachment", -1L)
+        if (attachment != viewAttachment) return
+        if (viewResyncPendingId.isNotBlank()) return
+        val seq = event.optLong("seq", -1L)
+        if (seq < 0 || seq <= viewSeq) return
+        if (viewSeq >= 0 && seq != viewSeq + 1L) {
+            requestViewResync()
+            return
+        }
+        viewSeq = seq
+        publishViewSnapshot(event.optJSONObject("snapshot"))
+    }
+
+    private fun handleUiViewGap(event: JSONObject) {
+        val attachment = event.optLong("attachment", -1L)
+        if (attachment != viewAttachment) return
+        requestViewResync()
+    }
+
+    private fun jsonLong(value: Any?): Long? = when (value) {
+        is Number -> value.toLong()
+        is String -> value.toLongOrNull()
+        else -> null
+    }
+
+    private fun handleUiViewResponse(event: JSONObject): Boolean {
+        val command = event.optString("command")
+        val id = event.optString("id")
+        val success = event.optBoolean("success", true)
+        val data = event.optJSONObject("data")
+        when (command) {
+            "ui_view_attach" -> {
+                if (id != viewAttachPendingId) return true
+                viewAttachInFlight = false
+                viewAttachPendingId = ""
+                if (success) {
+                    val attachment = jsonLong(data?.opt("attachment"))
+                    if (attachment != null) {
+                        viewAttachment = attachment
+                        viewSeq = data?.optLong("seq", 0L) ?: 0L
+                        viewAttachRetries = 0
+                        applyViewSnapshots(data?.optJSONArray("snapshots"))
+                    } else {
+                        AppLog.event("view", "attach reply missing attachment")
+                    }
+                    if (viewAttachWanted) driveViewAttach()
+                } else {
+                    val code = event.optString("code")
+                    val error = event.optString("error")
+                    AppLog.event("view", "attach failed code=$code error=${error.take(160)}")
+                    if (error.contains("install in progress") && viewAttachRetries < 20) {
+                        viewAttachRetries++
+                        requestViewAttach(3000)
+                    } else if (viewAttachWanted) {
+                        driveViewAttach()
+                    }
+                }
+            }
+            "ui_view_resync" -> {
+                if (id != viewResyncPendingId) return true
+                viewResyncPendingId = ""
+                if (success && data != null) {
+                    viewSeq = data.optLong("seq", viewSeq)
+                    applyViewSnapshots(data.optJSONArray("snapshots"))
+                } else {
+                    AppLog.event("view", "resync failed code=${event.optString("code")}")
+                    if (event.optString("code") == "stale") {
+                        viewAttachment = null
+                        viewSeq = -1L
+                        viewMounts.clear()
+                        publishExtensionViews()
+                        requestViewAttach(50)
+                    }
+                }
+            }
+            "ui_view_intent" -> {
+                if (!success) {
+                    AppLog.event("view", "intent rejected code=${event.optString("code")}")
+                } else if (data != null) {
+                    val outcome = data.optString("outcome")
+                    if (outcome != "done") {
+                        val error = data.optString("error").ifBlank { outcome }
+                        AppLog.event("view", "intent $outcome $error")
+                        if (outcome == "failed" || outcome == "refused" || outcome == "timeout") {
+                            ui = ui.copy(
+                                toast = str("toast.viewIntentFailed", "扩展操作失败：{error}")
+                                    .replace("{error}", error),
+                            )
+                        }
+                    }
+                }
+            }
+            "ui_view_detach" -> {
+                if (!success && event.optString("code") != "stale") {
+                    AppLog.event("view", "detach failed code=${event.optString("code")}")
+                }
+            }
+            "ui_view_abilities", "ui_view_report", "ui_view_intent_cancel" -> {}
+        }
+        return true
+    }
+
+    /** Raise an intent of a mounted extension view. */
+    fun raiseViewIntent(
+        mount: ExtViewMount,
+        intentName: String,
+        nodeKey: String?,
+        arg: JSONObject,
+    ) {
+        val attachment = viewAttachment ?: return
+        val request = JSONObject()
+            .put("id", "view-intent-${nextId++}")
+            .put("type", "ui_view_intent")
+            .put("attachment", attachment)
+            .put("plugin", mount.plugin)
+            .put(
+                "mount",
+                JSONObject()
+                    .put("key", mount.key)
+                    .put("epoch", mount.epoch)
+                    .put("rev", mount.rev),
+            )
+            .put("intent", intentName)
+            .put("arg", arg)
+        if (!nodeKey.isNullOrBlank()) request.put("nodeKey", nodeKey)
+        AppLog.event("view", "intent ${mount.plugin}/${mount.key} $intentName")
+        client.send(request)
+    }
+
     private fun handle(event: JSONObject) {
         // Any frame proves the socket is alive, not just a pong. Streaming used
         // to leave lastPongAt behind whenever a pong raced a large frame.
         lastPongAt = System.currentTimeMillis()
         when (val type = event.optString("type")) {
+            "ui_view" -> {
+                handleUiViewEvent(event)
+                return
+            }
+            "ui_view_gap" -> {
+                handleUiViewGap(event)
+                return
+            }
             "relay_safe_mode_ok" -> {
                 ui = ui.copy(safeMode = event.optString("mode"))
             }
@@ -5373,6 +5681,10 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 warnedMissingExtensions = ""
                 warnedIncompleteRelayPack = false
+                // A new socket is a new carrier connection: start from no
+                // attachment and let the host send every current mount.
+                resetExtensionViews()
+                requestViewAttach(120)
                 AppLog.event(
                     "vm",
                     "relay hello: protocol=${event.optString("protocol")} " +
@@ -5540,6 +5852,7 @@ class AppViewModel @JvmOverloads constructor(
                 lastPongAt = 0
                 clearLive()
                 pendingToolPartials.clear()
+                resetExtensionViews()
                 client.close()
                 if (!requestedStop) {
                     if (foreground) {
@@ -5605,6 +5918,8 @@ class AppViewModel @JvmOverloads constructor(
                         // Agent RPCs sent during the install were dropped by
                         // the gate; ask again now that pig may start.
                         requestState()
+                        viewAttachRetries = 0
+                        requestViewAttach(300)
                         requestStats()
                         requestSessions()
                         requestModels()
@@ -5697,6 +6012,8 @@ class AppViewModel @JvmOverloads constructor(
                 // A provider save or a models.json edit also only becomes live
                 // with this restart: refresh the list the picker shows.
                 requestModels()
+                resetExtensionViews(keepSessionKey = true)
+                requestViewAttach(100)
                 providerRestartPending = false
             }
             "relay_model_override_error" -> {
@@ -5933,6 +6250,12 @@ class AppViewModel @JvmOverloads constructor(
                 // A just-started pig is when the model list becomes readable
                 // again after the relay restarted without an agent.
                 if (models.isEmpty()) requestModels()
+                // A blank session with no pig attached earlier deferred its
+                // view attachment; a fresh pig process has no attachment yet.
+                if (viewAttachment == null && !viewAttachInFlight) {
+                    viewAttachRetries = 0
+                    requestViewAttach(80)
+                }
             }
             "turn_start" -> ui = ui.copy(status = "working")
             "agent_end", "agent_settled" -> {
@@ -6067,6 +6390,9 @@ class AppViewModel @JvmOverloads constructor(
 
     private fun handleResponse(event: JSONObject) {
         val responseCommand = event.optString("command")
+        // View carrier replies carry their own success/code semantics and must
+        // not go through the RPC failure banner or stale-filter paths below.
+        if (responseCommand.startsWith("ui_view_") && handleUiViewResponse(event)) return
         val responseId = event.optString("id")
         // Search is answered by the relay itself and has no session state to
         // reconcile, so it must not go through the get_messages filters below.
@@ -6474,6 +6800,12 @@ class AppViewModel @JvmOverloads constructor(
                     status = status,
                     toast = toast,
                 )
+                val viewKey = sessionId.ifBlank { sessionFile }
+                if (viewKey != viewSessionKey && (viewKey.isNotBlank() || viewSessionKey.isNotBlank())) {
+                    viewSessionKey = viewKey
+                    viewAttachRetries = 0
+                    requestViewAttach(120)
+                }
                 if (wasModelSwitch) {
                     val actual = listOfNotNull(
                         model?.optString("provider")?.takeIf { it.isNotBlank() },
