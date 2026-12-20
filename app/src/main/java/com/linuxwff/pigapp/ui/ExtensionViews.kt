@@ -242,10 +242,13 @@ fun ExtensionViewPanels(vm: AppViewModel, ui: AppUiState) {
     val panels = ui.extViews.filter { it.slot == "panel" }
     if (panels.isEmpty()) return
     val collapsed = remember { mutableStateMapOf<String, Boolean>() }
+    // A panel can be closed locally; like extension widgets the card returns
+    // when the extension pushes a new snapshot (rev/state changes).
+    val dismissed = remember { mutableStateMapOf<String, String>() }
     Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
         panels.forEach { mount ->
             key(mount.plugin + "\u0000" + mount.key) {
-                ExtensionPanelHost(mount, collapsed, vm)
+                ExtensionPanelHost(mount, collapsed, dismissed, vm)
             }
         }
     }
@@ -255,10 +258,13 @@ fun ExtensionViewPanels(vm: AppViewModel, ui: AppUiState) {
 private fun ExtensionPanelHost(
     mount: ExtViewMount,
     collapsed: MutableMap<String, Boolean>,
+    dismissed: MutableMap<String, String>,
     vm: AppViewModel,
 ) {
     val snapshot = mount.snapshot
     val id = mount.plugin + "\u0000" + mount.key
+    val signature = "${mount.epoch}:${mount.rev}:${mount.state}"
+    if (dismissed[id] == signature) return
     val title = mount.title.ifBlank { mount.plugin }
     val intents = remember(mount.epoch, mount.rev) { parseViewIntents(snapshot) }
     val bindings = remember(mount.epoch, mount.rev) { parseViewBindings(snapshot) }
@@ -290,6 +296,16 @@ private fun ExtensionPanelHost(
                         Text(actionLabel(intent.name, mount.plugin))
                     }
                 }
+                Text(
+                    "✕",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .clickable(
+                            onClickLabel = packText("view.close", "关闭视图"),
+                        ) { dismissed[id] = signature }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                )
             }
         }
         return
@@ -331,6 +347,17 @@ private fun ExtensionPanelHost(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "✕",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .clickable(
+                            onClickLabel = packText("view.close", "关闭视图"),
+                        ) { dismissed[id] = signature }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
                 )
             }
             if (!isCollapsed) {
