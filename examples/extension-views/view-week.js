@@ -73,8 +73,8 @@ export default function viewWeek(pi) {
                 : ["（这一天还没有安排）"],
             },
             {
-              kind: "hstack",
-              gap: 2,
+              kind: "vstack",
+              gap: 0,
               children: [
                 {
                   kind: "mouse-region",
