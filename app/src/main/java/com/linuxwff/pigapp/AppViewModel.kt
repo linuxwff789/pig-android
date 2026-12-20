@@ -4200,6 +4200,38 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    /** Cached decoded bytes for an extension `ui_view` image node hash. */
+    fun cachedViewImage(ref: String): ImageBitmap? {
+        if (ref.isBlank()) return null
+        return transcriptImages.get(ref)?.bitmap
+    }
+
+    /**
+     * Decode an inline `ui_view` image node with the same decoder and
+     * pixel-budgeted bitmap cache as transcript `ImageRef` images.
+     *
+     * Both carriers name image bytes by the lowercase SHA-256 of the bytes, so
+     * a picture seen in a transcript and in a panel shares one decoded bitmap.
+     * Decoding shares [imageDataMu] with relay image batches: one big bitmap
+     * decode at a time bounds the peak on small devices.
+     */
+    suspend fun loadViewImage(ref: String, mimeType: String, data: String): ImageBitmap? {
+        if (ref.isBlank() || data.isBlank()) return null
+        transcriptImages.get(ref)?.let { return it.bitmap }
+        return imageDataMu.withLock {
+            transcriptImages.get(ref)?.let { return@withLock it.bitmap }
+            val image = withContext(Dispatchers.Default) {
+                decodeChatImage(
+                    data,
+                    mimeType,
+                    maxSourcePixels = VIEW_IMAGE_MAX_SOURCE_PIXELS,
+                )
+            } ?: return@withLock null
+            transcriptImages.put(ref, image)
+            image.bitmap
+        }
+    }
+
     private fun handleImageData(event: JSONObject) {
         val images = event.optJSONArray("images")
         val failed = event.optJSONArray("missing")
@@ -5436,7 +5468,7 @@ class AppViewModel @JvmOverloads constructor(
             rev = mount.optLong("rev"),
             state = state,
             title = snapshot.optString("title"),
-            raw = snapshot.toString(),
+            snapshot = snapshot,
         )
         publishExtensionViews()
         reportUnsupportedViewBindings(plugin, key, epoch, snapshot)
@@ -8308,6 +8340,7 @@ class AppViewModel @JvmOverloads constructor(
         mimeType: String,
         budget: ImageBudget? = null,
         fitBudget: Boolean = false,
+        maxSourcePixels: Long = 0L,
     ): ChatImage? {
         if (base64.isEmpty() || base64.length > MAX_IMAGE_B64_CHARS) return null
         // Once the page budget is spent, don't even decode the bytes.
@@ -8316,6 +8349,11 @@ class AppViewModel @JvmOverloads constructor(
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        if (maxSourcePixels > 0 &&
+            bounds.outWidth.toLong() * bounds.outHeight > maxSourcePixels
+        ) {
+            return null
+        }
         var sample = 1
         while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= TRANSCRIPT_IMAGE_MAX_DIM) {
             sample *= 2
@@ -8667,6 +8705,8 @@ private const val HISTORY_CACHE_SESSIONS = 2
 
 /** Long edge of transcript images; 1024 px stays readable and cheap. */
 private const val TRANSCRIPT_IMAGE_MAX_DIM = 1024
+/** `ui_view` image nodes reject decompression bombs before sampling. */
+private const val VIEW_IMAGE_MAX_SOURCE_PIXELS = 64_000_000L
 
 /** Long edge of a pack asset decoded into the in-memory cache. */
 private const val PACK_IMAGE_MAX_DIM = 1024

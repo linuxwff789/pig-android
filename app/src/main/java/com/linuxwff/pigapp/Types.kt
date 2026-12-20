@@ -144,9 +144,11 @@ data class AppWidget(val key: String, val lines: List<String>, val placement: St
 /**
  * One extension view mount from the PiG 0.9.5 `ui_view` carrier.
  *
- * [raw] is the snapshot as JSON; the renderer parses the view tree from it.
- * Keeping the carrier data model separate from Compose means a resync only has
- * to compare digests/strings and Compose sees a normal immutable state update.
+ * [snapshot] is the already-parsed snapshot object from the relay frame. The
+ * carrier host limits it to 256 KB; keeping the parsed object avoids a
+ * `toString()` on the main thread plus a second parse in composition (the
+ * inline image base64 makes that copy noticeable). Snapshots are replaced,
+ * never mutated, so they are safe to read across recompositions.
  */
 @Immutable
 data class ExtViewMount(
@@ -157,7 +159,7 @@ data class ExtViewMount(
     val rev: Long,
     val state: String,
     val title: String,
-    val raw: String,
+    val snapshot: JSONObject,
 )
 
 /**

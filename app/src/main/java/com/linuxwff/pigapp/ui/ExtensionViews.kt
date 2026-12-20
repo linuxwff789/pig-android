@@ -1,7 +1,5 @@
 package com.linuxwff.pigapp.ui
 
-import android.graphics.BitmapFactory
-import android.util.Base64
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -44,8 +42,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontFamily
@@ -57,8 +53,6 @@ import androidx.compose.ui.unit.dp
 import com.linuxwff.pigapp.AppUiState
 import com.linuxwff.pigapp.AppViewModel
 import com.linuxwff.pigapp.ExtViewMount
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -157,46 +151,6 @@ private fun parseViewImages(snapshot: JSONObject): Map<String, ViewImageAsset> {
         )
     }
     return result
-}
-
-/** A decoded `image` node asset. The carrier bounds snapshot bytes; cap pixels too. */
-private object ViewImageCache {
-    private val cache = object : android.util.LruCache<String, ImageBitmap>(24 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: ImageBitmap): Int =
-            value.width * value.height * 4
-    }
-
-    fun get(ref: String): ImageBitmap? = cache.get(ref)
-
-    suspend fun load(asset: ViewImageAsset): ImageBitmap? {
-        cache.get(asset.ref)?.let { return it }
-        return withContext(Dispatchers.Default) {
-            cache.get(asset.ref)?.let { return@withContext it }
-            val bytes = runCatching {
-                Base64.decode(asset.data, Base64.DEFAULT)
-            }.getOrNull() ?: return@withContext null
-            if (bytes.isEmpty() || bytes.size > 2 * 1024 * 1024) return@withContext null
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
-            if (bounds.outWidth.toLong() * bounds.outHeight > 64_000_000L) {
-                return@withContext null
-            }
-            var sample = 1
-            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1024) {
-                sample *= 2
-            }
-            val bitmap = BitmapFactory.decodeByteArray(
-                bytes,
-                0,
-                bytes.size,
-                BitmapFactory.Options().apply { inSampleSize = sample },
-            ) ?: return@withContext null
-            val image = bitmap.asImageBitmap()
-            cache.put(asset.ref, image)
-            image
-        }
-    }
 }
 
 private data class LoadedViewImage(val bitmap: ImageBitmap?, val failed: Boolean)
@@ -303,14 +257,12 @@ private fun ExtensionPanelHost(
     collapsed: MutableMap<String, Boolean>,
     vm: AppViewModel,
 ) {
-    val snapshot = remember(mount.raw) {
-        runCatching { JSONObject(mount.raw) }.getOrNull()
-    } ?: return
+    val snapshot = mount.snapshot
     val id = mount.plugin + "\u0000" + mount.key
     val title = mount.title.ifBlank { mount.plugin }
-    val intents = remember(mount.raw) { parseViewIntents(snapshot) }
-    val bindings = remember(mount.raw) { parseViewBindings(snapshot) }
-    val images = remember(mount.raw) { parseViewImages(snapshot) }
+    val intents = remember(mount.epoch, mount.rev) { parseViewIntents(snapshot) }
+    val bindings = remember(mount.epoch, mount.rev) { parseViewBindings(snapshot) }
+    val images = remember(mount.epoch, mount.rev) { parseViewImages(snapshot) }
     val ctx = ViewRenderContext(mount, intents, bindings, images, vm)
     if (mount.state == "hidden") {
         Surface(
@@ -440,12 +392,10 @@ private fun ViewActionButtons(
 fun ExtensionViewDialogs(vm: AppViewModel, ui: AppUiState) {
     val dialogs = ui.extViews.filter { it.slot == "dialog" && it.state == "live" }
     val mount = dialogs.lastOrNull() ?: return
-    val snapshot = remember(mount.raw) {
-        runCatching { JSONObject(mount.raw) }.getOrNull()
-    } ?: return
-    val intents = remember(mount.raw) { parseViewIntents(snapshot) }
-    val bindings = remember(mount.raw) { parseViewBindings(snapshot) }
-    val images = remember(mount.raw) { parseViewImages(snapshot) }
+    val snapshot = mount.snapshot
+    val intents = remember(mount.epoch, mount.rev) { parseViewIntents(snapshot) }
+    val bindings = remember(mount.epoch, mount.rev) { parseViewBindings(snapshot) }
+    val images = remember(mount.epoch, mount.rev) { parseViewImages(snapshot) }
     val ctx = ViewRenderContext(mount, intents, bindings, images, vm)
     val dismissIntent = intents.firstOrNull { it.dismiss }
     val title = mount.title.ifBlank { mount.plugin }
@@ -798,11 +748,11 @@ private fun ViewNode(node: JSONObject, ctx: ViewRenderContext, modifier: Modifie
                 }
             } else {
                 val state by produceState(
-                    initialValue = LoadedViewImage(ViewImageCache.get(asset.ref), false),
+                    initialValue = LoadedViewImage(ctx.vm.cachedViewImage(asset.ref), false),
                     key1 = asset.ref,
                 ) {
                     if (value.bitmap == null) {
-                        val loaded = ViewImageCache.load(asset)
+                        val loaded = ctx.vm.loadViewImage(asset.ref, asset.mimeType, asset.data)
                         value = LoadedViewImage(loaded, loaded == null)
                     }
                 }
