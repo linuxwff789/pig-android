@@ -253,6 +253,8 @@ class AppViewModel @JvmOverloads constructor(
     private var viewAttachJob: Job? = null
     /** Mounts of the attached client, keyed by `plugin + NUL + key`. */
     private val viewMounts = LinkedHashMap<String, ExtViewMount>()
+    /** Bindings already reported unsupported to the host (path bindings[i]). */
+    private val viewReportedBindings = LinkedHashSet<String>()
     /** Thinking level to restore once the pending set_model is confirmed. */
     private var pendingThinkingRestore: String? = null
     /** `provider/model` -> last thinking level the user picked for it. */
@@ -5319,10 +5321,10 @@ class AppViewModel @JvmOverloads constructor(
                     .put("text").put("truncated-text").put("markdown").put("lines")
                     .put("spacer").put("dynamic-border")
                     .put("select-list").put("settings-list").put("input").put("editor")
-                    .put("mouse-region").put("scroll-view"),
+                    .put("mouse-region").put("scroll-view").put("grid").put("image"),
             )
             .put("markdown", true)
-            .put("imageFormats", JSONArray())
+            .put("imageFormats", JSONArray().put("png").put("jpeg").put("gif").put("webp"))
             .put("limits", limits)
             .put("input", JSONObject().put("keyboard", false).put("pointer", true).put("text", true))
     }
@@ -5342,6 +5344,7 @@ class AppViewModel @JvmOverloads constructor(
         viewAttachPendingId = ""
         viewAttachRetries = 0
         viewResyncPendingId = ""
+        viewReportedBindings.clear()
         if (!keepSessionKey) viewSessionKey = ""
         if (viewMounts.isNotEmpty()) {
             viewMounts.clear()
@@ -5424,17 +5427,70 @@ class AppViewModel @JvmOverloads constructor(
         }
         // Reinsert so an updated dialog becomes the topmost one.
         viewMounts.remove(id)
+        val epoch = mount.optLong("epoch")
         viewMounts[id] = ExtViewMount(
             plugin = plugin,
             key = key,
             slot = slot,
-            epoch = mount.optLong("epoch"),
+            epoch = epoch,
             rev = mount.optLong("rev"),
             state = state,
             title = snapshot.optString("title"),
             raw = snapshot.toString(),
         )
         publishExtensionViews()
+        reportUnsupportedViewBindings(plugin, key, epoch, snapshot)
+    }
+
+    /**
+     * We render bindings as touch buttons, but do not honor key/gesture
+     * bindings themselves; the carrier asks clients to leave an unsupported
+     * notice for each one (once per mount incarnation/binding).
+     */
+    private fun reportUnsupportedViewBindings(
+        plugin: String,
+        key: String,
+        epoch: Long,
+        snapshot: JSONObject,
+    ) {
+        val attachment = viewAttachment ?: return
+        val bindings = snapshot.optJSONArray("bindings") ?: return
+        for (i in 0 until bindings.length()) {
+            val binding = bindings.optJSONObject(i) ?: continue
+            val signature = listOf(
+                binding.optString("key"),
+                binding.optString("gesture"),
+                binding.optString("intent"),
+                binding.optString("name"),
+            ).joinToString("\u0000")
+            val token = "$plugin\u0000$key\u0000$epoch\u0000$i\u0000$signature"
+            if (!viewReportedBindings.add(token)) continue
+            if (viewReportedBindings.size > 256) {
+                val it = viewReportedBindings.iterator()
+                if (it.hasNext()) {
+                    it.next()
+                    it.remove()
+                }
+            }
+            client.send(
+                JSONObject()
+                    .put("id", "view-report-${nextId++}")
+                    .put("type", "ui_view_report")
+                    .put("attachment", attachment)
+                    .put("plugin", plugin)
+                    .put(
+                        "mount",
+                        JSONObject().put("key", key).put("epoch", epoch),
+                    )
+                    .put(
+                        "notice",
+                        JSONObject()
+                            .put("code", "unsupported")
+                            .put("severity", "info")
+                            .put("path", "bindings[$i]"),
+                    ),
+            )
+        }
     }
 
     private fun applyViewSnapshots(snapshots: JSONArray?) {
