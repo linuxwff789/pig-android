@@ -4,7 +4,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.ImageBitmap
 import org.json.JSONObject
 
-enum class Role { USER, ASSISTANT, TOOL, NOTICE }
+enum class Role { USER, ASSISTANT, TOOL, NOTICE, SUMMARY }
 
 /**
  * One inline image decoded from a transcript block (user attachment, tool
@@ -58,6 +58,27 @@ data class QueuedMessage(
     val isSteer: Boolean get() = kind == "steer"
 }
 
+/** Per-turn footer metrics computed from the turn's assistant messages. */
+@Immutable
+data class TurnSummary(
+    /** Wall-clock time from the user message to the turn settling (includes tool waits). */
+    val durationMs: Long = 0L,
+    /** Number of assistant model steps in the turn. */
+    val steps: Int = 0,
+    /** Sum of output tokens across assistant steps. */
+    val outputTokens: Long = 0L,
+    /** Sum of assistant generation durations; used for average tok/s. */
+    val generationMs: Long = 0L,
+) {
+    val tokensPerSecond: Double
+        get() = when {
+            outputTokens <= 0 -> 0.0
+            generationMs > 0 -> outputTokens * 1000.0 / generationMs
+            durationMs > 0 -> outputTokens * 1000.0 / durationMs
+            else -> 0.0
+        }
+}
+
 @Immutable
 data class ChatMsg(
     val id: String,
@@ -97,6 +118,8 @@ data class ChatMsg(
      *  ChatMsg, so one [sourceId] cannot name both; search indexes each row
      *  separately and a hit on the output arrives with this id. */
     val resultSourceId: String = "",
+    /** Set on Role.SUMMARY rows: time, steps and average speed of one turn. */
+    val summary: TurnSummary? = null,
 )
 
 /** Cumulative counters from `get_session_stats` (whole session file). */

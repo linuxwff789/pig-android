@@ -232,6 +232,12 @@ class AppViewModel @JvmOverloads constructor(
     private val pendingNewSessionPrompts = mutableListOf<JSONObject>()
     /** A toolbar/toggle reload arrived mid-turn; send it silently once idle. */
     private var pendingSilentReload = false
+    // Per-turn live metrics: reset at agent_start, finalized at agent_settled.
+    private var liveTurnActive = false
+    private var liveTurnStartAt = 0L
+    private var liveTurnSteps = 0
+    private var liveTurnOutputTokens = 0L
+    private var liveTurnGenerationMs = 0L
     /** Composer text per session, so switching away never loses a draft. */
     private val drafts = LinkedHashMap<String, String>()
     private var draftsFlushedAt = 0L
@@ -1336,6 +1342,61 @@ class AppViewModel @JvmOverloads constructor(
         if (path.isBlank()) return
         if (savedSession() != path) prefs.edit().putString("lastSessionFile", path).apply()
         markVisited(path)
+    }
+
+    private fun resetTurnStats() {
+        liveTurnActive = false
+        liveTurnStartAt = 0L
+        liveTurnSteps = 0
+        liveTurnOutputTokens = 0L
+        liveTurnGenerationMs = 0L
+    }
+
+    private fun beginTurnIfNeeded() {
+        if (liveTurnActive) return
+        liveTurnActive = true
+        liveTurnStartAt = System.currentTimeMillis()
+        liveTurnSteps = 0
+        liveTurnOutputTokens = 0L
+        liveTurnGenerationMs = 0L
+    }
+
+    private fun accumulateTurnMessage(message: JSONObject) {
+        if (message.optString("role") != "assistant") return
+        beginTurnIfNeeded()
+        liveTurnSteps += 1
+        val output = message.optJSONObject("usage")?.optLong("output", 0L) ?: 0L
+        if (output > 0) liveTurnOutputTokens += output
+        val duration = message.optLong("durationMs", 0L)
+        if (duration > 0) liveTurnGenerationMs += duration
+    }
+
+    private fun finalizeTurnSummary() {
+        if (!liveTurnActive) return
+        val steps = liveTurnSteps
+        val output = liveTurnOutputTokens
+        val generation = liveTurnGenerationMs
+        val wall = (System.currentTimeMillis() - liveTurnStartAt).coerceAtLeast(0L)
+        val id = "sum-live-$liveTurnStartAt"
+        resetTurnStats()
+        if (steps <= 0) return
+        // A history rebuild may already have inserted the same turn's footer.
+        if (messages.lastOrNull()?.summary?.steps == steps &&
+            messages.lastOrNull()?.summary?.outputTokens == output
+        ) return
+        append(
+            ChatMsg(
+                id = id,
+                role = Role.SUMMARY,
+                at = System.currentTimeMillis(),
+                summary = TurnSummary(
+                    durationMs = wall,
+                    steps = steps,
+                    outputTokens = output,
+                    generationMs = generation,
+                ),
+            ),
+        )
     }
 
     private fun clearLive() {
@@ -2832,6 +2893,7 @@ class AppViewModel @JvmOverloads constructor(
     fun abort() {
         // Stop is immediate for the UI even if the frame is dropped or the
         // reply is late; otherwise the spinner can outlive the stop button.
+        finalizeTurnSummary()
         ui = ui.copy(busy = false, status = "", streamingId = null, pendingMessages = 0)
         client.send(JSONObject().put("id", "abort-${nextId++}").put("type", "abort"))
     }
@@ -4694,6 +4756,7 @@ class AppViewModel @JvmOverloads constructor(
         drafts.remove(pendingDraftKey)
         saveDrafts(force = true)
         toolPartialRaw.clear()
+        resetTurnStats()
         ui = ui.copy(
             status = "switching",
             // Another conversation: the composer loads that session's draft.
@@ -4738,6 +4801,7 @@ class AppViewModel @JvmOverloads constructor(
         currentAssistant = null
         toolPartialRaw.clear()
         clearLive()
+        resetTurnStats()
         pendingToolPartials.clear()
         prefs.edit().remove("lastSessionFile").apply()
         desiredSessionPath = null
@@ -6162,6 +6226,7 @@ class AppViewModel @JvmOverloads constructor(
                     flushSessionSettings()
                 }
                 clearLive()
+                resetTurnStats()
                 ui = ui.copy(
                     streamingId = null,
                     pendingMessages = 0,
@@ -6683,6 +6748,7 @@ class AppViewModel @JvmOverloads constructor(
                 )
             }
             "agent_start" -> {
+                beginTurnIfNeeded()
                 ui = ui.copy(busy = true, status = "thinking")
                 // A just-started pig is when the model list becomes readable
                 // again after the relay restarted without an agent.
@@ -6703,6 +6769,7 @@ class AppViewModel @JvmOverloads constructor(
                     "stream",
                     "$type streaming=${ui.streamingId ?: "-"} busy=${ui.busy}",
                 )
+                if (type == "agent_settled") finalizeTurnSummary()
                 ui = ui.copy(
                     busy = false,
                     status = "",
@@ -7026,6 +7093,7 @@ class AppViewModel @JvmOverloads constructor(
                 cacheInputTokens = if (switchingToFile) 0 else ui.cacheInputTokens,
             )
             clearLive()
+            resetTurnStats()
             pendingToolPartials.clear()
             historyHealTried = false
             needsHistory = false
@@ -7661,6 +7729,41 @@ class AppViewModel @JvmOverloads constructor(
             null
         }
         var counter = 1
+        // Per-user-turn summary accumulation for the history path.
+        var turnOpen = false
+        var turnUserAt = 0L
+        var turnStartStamp = ""
+        var turnSteps = 0
+        var turnTokens = 0L
+        var turnGenMs = 0L
+        var turnEndAt = 0L
+        var turnLastStop = ""
+        fun closeTurn(complete: Boolean) {
+            if (turnOpen && turnSteps > 0 && complete) {
+                val wall = if (turnUserAt > 0 && turnEndAt > turnUserAt) turnEndAt - turnUserAt else 0L
+                out.add(
+                    ChatMsg(
+                        id = "sum-$turnStartStamp",
+                        role = Role.SUMMARY,
+                        at = turnEndAt.takeIf { it > 0 } ?: turnUserAt,
+                        summary = TurnSummary(
+                            durationMs = wall,
+                            steps = turnSteps,
+                            outputTokens = turnTokens,
+                            generationMs = turnGenMs,
+                        ),
+                    ),
+                )
+            }
+            turnOpen = false
+            turnUserAt = 0L
+            turnStartStamp = ""
+            turnSteps = 0
+            turnTokens = 0L
+            turnGenMs = 0L
+            turnEndAt = 0L
+            turnLastStop = ""
+        }
         // Screenshots are decoded here (this runs on Dispatchers.Default) and
         // the pixel budget keeps a long session from holding hundreds of
         // bitmaps. The budget is spent newest-first: those are the messages on
@@ -7688,6 +7791,12 @@ class AppViewModel @JvmOverloads constructor(
             fun itemId(): String = "h$stamp-$index-${slot++}"
             when (message.optString("role")) {
                 "user" -> {
+                    closeTurn(true)
+                    if (at > 0) {
+                        turnOpen = true
+                        turnUserAt = at
+                        turnStartStamp = stamp
+                    }
                     val text = contentText(message)
                     val decoded = decodedImages[index] ?: DecodedImages(emptyList(), 0)
                     if (text.isNotBlank() || decoded.images.isNotEmpty()) {
@@ -7706,6 +7815,16 @@ class AppViewModel @JvmOverloads constructor(
                     }
                 }
                 "assistant" -> {
+                    if (turnOpen) {
+                        turnSteps += 1
+                        val usage = message.optJSONObject("usage")
+                        val output = usage?.optLong("output", 0L) ?: 0L
+                        if (output > 0) turnTokens += output
+                        val duration = message.optLong("durationMs", 0L)
+                        if (duration > 0) turnGenMs += duration
+                        turnLastStop = message.optString("stopReason")
+                        if (at > 0) turnEndAt = maxOf(turnEndAt, at + maxOf(duration, 0L))
+                    }
                     val text = contentText(message)
                     val thinkingParts = contentThinkingParts(message, redactedLabel)
                     val thinking = thinkingParts.joinToString("\n\n")
@@ -7800,6 +7919,10 @@ class AppViewModel @JvmOverloads constructor(
                     }
                 }
                 "toolResult" -> {
+                    if (turnOpen) {
+                        val duration = message.optLong("durationMs", 0L)
+                        if (at > 0) turnEndAt = maxOf(turnEndAt, at + maxOf(duration, 0L))
+                    }
                     val text = contentText(message)
                     val decoded = decodedImages[index] ?: DecodedImages(emptyList(), 0)
                     val id = toolIds[message.optString("toolCallId")]
@@ -7869,6 +7992,11 @@ class AppViewModel @JvmOverloads constructor(
                 assistantId = id
             }
         }
+        val lastRaw = if (messages.length() > 0) messages.optJSONObject(messages.length() - 1) else null
+        val tailComplete = live == null &&
+            lastRaw?.optString("role") == "assistant" &&
+            lastRaw.optString("stopReason") != "toolUse"
+        closeTurn(tailComplete)
         // App-recorded failures (relay/transport) are not in pig's file, so
         // replay them from the per-session log *at their timestamp*: appending
         // them all put every old error under the newest turn.
@@ -8316,6 +8444,7 @@ class AppViewModel @JvmOverloads constructor(
 
     private fun handleMessageEnd(message: JSONObject?) {
         if (message == null || message.optString("role") != "assistant") return
+        accumulateTurnMessage(message)
         // A failed turn is stored as an assistant message with errorMessage and
         // reported right here. History reload already turns it into a notice
         // (see buildHistory), but nothing did it live: the failure showed up

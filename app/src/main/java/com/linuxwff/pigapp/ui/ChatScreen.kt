@@ -6668,6 +6668,27 @@ private fun MessageRow(
             )
         }
 
+        Role.SUMMARY -> {
+            val summary = message.summary
+            if (summary != null) {
+                val text = turnSummaryText(summary)
+                if (text.isNotBlank()) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = 33.dp, top = 2.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                        )
+                    }
+                }
+            }
+        }
+
         Role.NOTICE -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             // Notices are the app's own error channel: long-press to select
             // and copy instead of retyping what is on screen.
@@ -6704,6 +6725,36 @@ private fun toolCardWidth(appearance: UiToolCardAppearance): Modifier =
     } else {
         Modifier.fillMaxWidth()
     }
+
+/** Per-turn footer text: `用时 12.3s · 3 步 · 871 tok · 均速 45.2 tok/s`. */
+@Composable
+private fun turnSummaryText(summary: com.linuxwff.pigapp.TurnSummary): String {
+    val parts = ArrayList<String>(4)
+    if (summary.durationMs > 0) {
+        parts.add(
+            packText("turn.summaryDuration", "用时 {d}")
+                .replace("{d}", formatToolDuration(summary.durationMs)),
+        )
+    }
+    if (summary.steps > 0) {
+        parts.add(packText("turn.summarySteps", "{n} 步").replace("{n}", summary.steps.toString()))
+    }
+    if (summary.outputTokens > 0) {
+        parts.add(
+            packText("turn.summaryTokens", "{n} tok")
+                .replace("{n}", summary.outputTokens.toString()),
+        )
+    }
+    val speed = summary.tokensPerSecond
+    if (speed > 0) {
+        val formatted = if (speed >= 100) "%.0f".format(speed) else "%.1f".format(speed)
+        parts.add(
+            packText("turn.summarySpeed", "均速 {v} tok/s")
+                .replace("{v}", formatted),
+        )
+    }
+    return parts.joinToString(" · ")
+}
 
 /** `14:03 · 1.2s`: when the call ran and how long it took (either may be absent). */
 private fun toolTiming(message: ChatMsg, showTimestamps: Boolean, elapsedMs: Long = 0L): String {
