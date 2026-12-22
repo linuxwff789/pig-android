@@ -8930,6 +8930,94 @@ private fun formatTokens(tokens: Int): String = when {
     else -> "$tokens"
 }
 
+@Composable
+private fun ImportExtensionDialog(
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onPickZip: () -> Unit,
+    onPickDir: () -> Unit,
+    onInstallSource: (String) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    var link by remember { mutableStateOf("") }
+    PackPageDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(packText("ext.importTitle", "导入插件")) },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    packText(
+                        "ext.importHint",
+                        "支持三种方式：ZIP 插件包、插件文件夹，或 Git / npm / HTTPS 链接。" +
+                            "PiG 侧会解包、安装并校验编译，随后自动重新加载。",
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                )
+                OutlinedButton(
+                    onClick = onPickZip,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text(packText("ext.importZip", "选择 ZIP 压缩包"))
+                }
+                OutlinedButton(
+                    onClick = onPickDir,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text(packText("ext.importDir", "选择插件文件夹"))
+                }
+                HorizontalDivider(color = scheme.outline.copy(alpha = 0.2f))
+                Text(
+                    packText("ext.importLinkTitle", "从链接或路径安装"),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = link,
+                    onValueChange = { link = it },
+                    enabled = !busy,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = {
+                        Text(
+                            "git:https://... / npm:@scope/pkg / https://...",
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    },
+                )
+                Text(
+                    packText(
+                        "ext.importLinkHint",
+                        "支持 git:、npm:、https://、ssh://、git@ 链接，或 Termux 里的绝对目录路径。",
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onInstallSource(link) },
+                enabled = !busy && link.isNotBlank(),
+            ) {
+                ButtonText(packText("ext.importLinkAction", "安装链接"))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                ButtonText(packText("dialog.cancel", "取消"))
+            }
+        },
+    )
+}
+
 /**
  * Plugin screen: what pig actually loaded, plus the two actions that need the
  * Termux side (toggle a `settings.json` package entry, unregister one). Both are
@@ -8949,6 +9037,13 @@ private fun ExtensionManagerDialog(
     val extLang = LocalLang.current
     val enabled = ui.extensions.count { it.enabled }
     val broken = ui.extensions.filter { it.health.isNotBlank() }
+    var showImport by remember { mutableStateOf(false) }
+    val zipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(vm::importExtensionZip)
+    }
+    val dirPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        uri?.let(vm::importExtensionDir)
+    }
 
     PackPageDialog(
         onDismissRequest = onDismiss,
@@ -8993,6 +9088,51 @@ private fun ExtensionManagerDialog(
                 )
                 ui.extensionsError?.let {
                     Text(it, style = MaterialTheme.typography.labelSmall, color = scheme.error)
+                }
+                if (ui.extImportRemote) {
+                    OutlinedButton(
+                        onClick = {
+                            vm.clearExtensionImportError()
+                            showImport = true
+                        },
+                        enabled = !ui.extensionImportBusy,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape((ui.uiPack.theme.cornerRadius / 2).coerceAtLeast(8).dp),
+                    ) {
+                        Text(packText("ext.importButton", "导入插件（ZIP / 文件夹 / 链接）"))
+                    }
+                    if (ui.extensionImportBusy) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                ui.extensionImportLabel.ifBlank {
+                                    packText("ext.importBusyLabel", "正在导入插件…")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    ui.extensionImportError?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.error,
+                        )
+                    }
+                } else {
+                    Text(
+                        packText(
+                            "ext.importNeedRelayHint",
+                            "需要新版 relay 才能从 App 导入插件：设置 → 连接 → 更新 relay",
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                    )
                 }
                 HorizontalDivider(color = scheme.outline.copy(alpha = 0.2f))
                 Text(
@@ -9094,6 +9234,25 @@ private fun ExtensionManagerDialog(
             }
         },
     )
+
+    if (showImport) {
+        ImportExtensionDialog(
+            busy = ui.extensionImportBusy,
+            onDismiss = { showImport = false },
+            onPickZip = {
+                showImport = false
+                zipPicker.launch(arrayOf("application/zip", "application/octet-stream"))
+            },
+            onPickDir = {
+                showImport = false
+                dirPicker.launch(null)
+            },
+            onInstallSource = { link ->
+                showImport = false
+                vm.importExtensionSource(link)
+            },
+        )
+    }
 
     confirmRemove?.let { row ->
         PackAlertDialog(

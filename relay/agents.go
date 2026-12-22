@@ -50,7 +50,28 @@ type agentProc struct {
 	// Kept so a reconnect can end it before the app attaches again: the host
 	// allows one attachment per connection.
 	viewAttachment json.RawMessage
+
+	// An abort is in flight: pig has not confirmed it yet (response abort) and
+	// prompts sent meanwhile wait here instead of racing the dying turn.
+	abortMu      sync.Mutex
+	abortPending bool
+	abortID      any
+	abortTimer   *time.Timer
+	abortSeq     uint64
+	abortQueue   []queuedAgentFrame
 }
+
+type queuedAgentFrame struct {
+	line        []byte
+	typ         string
+	id          any
+	sessionPath string
+}
+
+// abortStopGrace is how long pig gets to confirm an abort before the relay
+// stops the process. A wedged agent (for example one deadlocked inside a
+// connection teardown) never answers abort at all.
+const abortStopGrace = 8 * time.Second
 
 type toolProgress struct {
 	Name    string
@@ -114,6 +135,9 @@ type session struct {
 
 	// One backup/restore at a time; see backup.go.
 	transfer transferState
+	// extImportMu serializes plugin imports (zip extraction + `pig install`)
+	// so two imports cannot race settings.json or the extract directory.
+	extImportMu sync.Mutex
 	// Metadata of the session files listed in the drawer, keyed by path and
 	// invalidated by size/mtime; see listSessions.
 	metaCache sessionMetaCache
@@ -130,6 +154,8 @@ type session struct {
 	// only the bundled extensions load. Persisted next to the state dir so a
 	// relay restart keeps the choice.
 	safeMode string
+	// abortForceDelay overrides abortStopGrace in tests.
+	abortForceDelay time.Duration
 }
 
 func newSession(token, cwd, uiDir, sessionsDir, pigBin string) *session {
@@ -255,6 +281,178 @@ func (a *agentProc) isBusy() bool {
 	return a.busy
 }
 
+func abortQueueable(typ string) bool {
+	switch typ {
+	case "prompt", "steer", "follow_up":
+		return true
+	}
+	return false
+}
+
+func (s *session) abortDelay() time.Duration {
+	if s.abortForceDelay > 0 {
+		return s.abortForceDelay
+	}
+	return abortStopGrace
+}
+
+// ownsAgent reports whether a is still registered to this session (active or
+// parked). A stale watchdog must not touch a process that was already replaced.
+func (s *session) ownsAgent(a *agentProc) bool {
+	if a == nil {
+		return false
+	}
+	s.agentMu.Lock()
+	defer s.agentMu.Unlock()
+	if s.active == a {
+		return true
+	}
+	for _, x := range s.agents {
+		if x == a {
+			return true
+		}
+	}
+	return false
+}
+
+// queueAbortFrame holds prompt frames that arrive before pig confirms an abort.
+// Forwarding them immediately fails with "Agent is already processing" (or,
+// when pig is wedged, disappears into its dead stdin). They are replayed when
+// the abort settles.
+func (s *session) queueAbortFrame(a *agentProc, line []byte, typ string, id any, sessionPath string) bool {
+	if a == nil || !abortQueueable(typ) {
+		return false
+	}
+	a.abortMu.Lock()
+	defer a.abortMu.Unlock()
+	if !a.abortPending {
+		return false
+	}
+	a.abortQueue = append(a.abortQueue, queuedAgentFrame{
+		line:        append([]byte(nil), line...),
+		typ:         typ,
+		id:          id,
+		sessionPath: sessionPath,
+	})
+	return true
+}
+
+// startAbortWatch arms the abort watchdog for a. It is disarmed by pig's
+// response to the abort; if that never comes, abortWatchExpired stops pig.
+func (s *session) startAbortWatch(a *agentProc, id any) {
+	if a == nil {
+		return
+	}
+	a.abortMu.Lock()
+	a.abortPending = true
+	a.abortID = id
+	a.abortSeq++
+	seq := a.abortSeq
+	if a.abortTimer != nil {
+		a.abortTimer.Stop()
+	}
+	a.abortTimer = time.AfterFunc(s.abortDelay(), func() {
+		s.abortWatchExpired(a, seq)
+	})
+	a.abortMu.Unlock()
+}
+
+// dropAbort cancels the watchdog and discards anything waiting on it.
+func (s *session) dropAbort(a *agentProc) {
+	if a == nil {
+		return
+	}
+	a.abortMu.Lock()
+	if a.abortTimer != nil {
+		a.abortTimer.Stop()
+		a.abortTimer = nil
+	}
+	a.abortPending = false
+	a.abortID = nil
+	a.abortQueue = nil
+	a.abortSeq++
+	a.abortMu.Unlock()
+}
+
+// finishAbort handles pig's acknowledgement of an abort: the watchdog is
+// disarmed and prompts typed while stopping are delivered to the idle agent.
+func (s *session) finishAbort(a *agentProc) {
+	if a == nil {
+		return
+	}
+	active := s.isActive(a)
+	a.abortMu.Lock()
+	a.abortPending = false
+	a.abortID = nil
+	if a.abortTimer != nil {
+		a.abortTimer.Stop()
+		a.abortTimer = nil
+	}
+	a.abortSeq++
+	queued := a.abortQueue
+	a.abortQueue = nil
+	a.abortMu.Unlock()
+	if active {
+		s.replayAbortQueue(queued)
+	}
+}
+
+func (s *session) replayAbortQueue(frames []queuedAgentFrame) {
+	for _, f := range frames {
+		// A session switch while stopping means these prompts belonged to the
+		// conversation the user left; do not run them against the new one.
+		if f.sessionPath != "" && s.activePathValue() != f.sessionPath {
+			continue
+		}
+		s.handleAgentFrame(f.line, f.typ, f.id, f.sessionPath)
+	}
+}
+
+// abortWatchExpired stops a pig that did not answer abort. The app's stop
+// button has no other way out of a deadlocked agent, and the next prompt
+// reopens the same session file in a fresh process.
+func (s *session) abortWatchExpired(a *agentProc, seq uint64) {
+	a.abortMu.Lock()
+	if !a.abortPending || a.abortSeq != seq {
+		a.abortMu.Unlock()
+		return
+	}
+	id := a.abortID
+	a.abortPending = false
+	a.abortID = nil
+	if a.abortTimer != nil {
+		a.abortTimer.Stop()
+		a.abortTimer = nil
+	}
+	a.abortSeq++
+	queued := a.abortQueue
+	a.abortQueue = nil
+	a.abortMu.Unlock()
+	if !s.ownsAgent(a) {
+		return
+	}
+	active := s.isActive(a)
+	pid := 0
+	if a.pig != nil && a.pig.cmd != nil && a.pig.cmd.Process != nil {
+		pid = a.pig.cmd.Process.Pid
+	}
+	logf("abort watchdog stopping wedged pig after %s (pid=%d path=%q)", s.abortDelay(), pid, s.agentPath(a))
+	s.stopAgent(a)
+	if !active {
+		// The user switched away while the abort was pending: stop the parked
+		// process, but do not feed its terminal frames to another session.
+		return
+	}
+	_ = s.send(frame{"type": "agent_end"})
+	_ = s.send(frame{"type": "agent_settled", "aborted": true})
+	if id != nil {
+		_ = s.send(frame{"type": "response", "id": id, "command": "abort", "success": true, "data": frame{}})
+	} else {
+		_ = s.send(frame{"type": "response", "command": "abort", "success": true, "data": frame{}})
+	}
+	s.replayAbortQueue(queued)
+}
+
 // transitionFrame reports whether a pig frame carries a state change the host
 // sends once: losing it leaves the client's bubble in its streaming branch until
 // something unrelated forces a transcript reload.
@@ -364,6 +562,14 @@ func (a *agentProc) trackFrame(s *session, payload []byte) {
 				a.mu.Lock()
 				a.viewAttachment = nil
 				a.mu.Unlock()
+			}
+		case "abort":
+			// pig answers abort after the run settled; until then the watchdog
+			// stays armed and prompts wait in abortQueue.
+			if head.Success {
+				s.finishAbort(a)
+			} else {
+				s.dropAbort(a)
 			}
 		}
 	case "agent_start":
@@ -762,6 +968,7 @@ func (s *session) stopAgent(a *agentProc) {
 		s.active = nil
 	}
 	s.agentMu.Unlock()
+	s.dropAbort(a)
 	a.pig.stop()
 }
 
@@ -1578,6 +1785,11 @@ func (s *session) handleAgentFrame(line []byte, typ string, id any, sessionPath 
 		}
 		return
 	}
+	if abortQueueable(typ) {
+		if a := s.activeAgent(); a != nil && s.queueAbortFrame(a, line, typ, id, sessionPath) {
+			return
+		}
+	}
 	switch typ {
 	case "switch_session":
 		// Every other path-taking command validates; without this a client
@@ -1650,6 +1862,25 @@ func (s *session) handleAgentFrame(line []byte, typ string, id any, sessionPath 
 				"success": true, "data": empty,
 			})
 		}
+	case "abort":
+		a := s.activeAgent()
+		if a == nil {
+			// Never spawn a fresh pig just to stop nothing.
+			_ = s.send(frame{
+				"type": "response", "id": id, "command": "abort",
+				"success": true, "data": frame{},
+			})
+			return
+		}
+		if err := a.pig.write(line); err != nil {
+			s.stopAgent(a)
+			_ = s.send(frame{
+				"type": "response", "id": id, "command": "abort",
+				"success": true, "data": frame{},
+			})
+			return
+		}
+		s.startAbortWatch(a, id)
 	case "prompt":
 		a := s.activeAgent()
 		if a == nil {
@@ -2050,6 +2281,14 @@ func (s *session) handleClientLine(line []byte) {
 		s.restoreChunk(head.ID, head.Data)
 	case "relay_restore_end":
 		s.endRestore(head.ID, head.Sha256)
+	case "relay_ext_import_begin":
+		s.beginExtensionImport(head.ID, head.Name, head.Size)
+	case "relay_ext_import_chunk":
+		s.extensionImportChunk(head.ID, head.Data)
+	case "relay_ext_import_end":
+		s.endExtensionImport(head.ID, head.Sha256)
+	case "relay_ext_import_url":
+		s.importExtensionSource(head.ID, head.Source)
 	case "relay_providers":
 		s.sendProviders(head.ID)
 	case "relay_provider_save":

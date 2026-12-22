@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Base64
 import android.util.Log
@@ -3856,6 +3857,221 @@ class AppViewModel @JvmOverloads constructor(
         sendPrompt("/reload-runtime")
     }
 
+    // ---- Plugin import (ZIP / directory / source link) -------------------
+
+    private fun setExtensionImportState(busy: Boolean, label: String = "", error: String? = null) {
+        ui = ui.copy(
+            extensionImportBusy = busy,
+            extensionImportLabel = label,
+            extensionImportError = error,
+        )
+    }
+
+    private suspend fun finishExtensionImport(result: Result<JSONObject>) {
+        withContext(Dispatchers.Main) {
+            result.onSuccess { data ->
+                val kind = data.optString("kind")
+                val name = data.optString("name").ifBlank { data.optString("source") }
+                val message = when (kind) {
+                    "package" -> str("ext.importedPackage", "已导入 Package：{name}").replace("{name}", name)
+                    "extension" -> str("ext.importedExtension", "已导入扩展：{name}").replace("{name}", name)
+                    else -> str("ext.importedSource", "已安装：{name}").replace("{name}", name)
+                }
+                ui = ui.copy(
+                    extensionImportBusy = false,
+                    extensionImportLabel = "",
+                    extensionImportError = null,
+                    extensionsError = null,
+                    toast = message,
+                )
+                refreshExtensions(force = true)
+                sendPrompt("/reload-runtime")
+            }.onFailure { error ->
+                val message = error.message ?: error.toString()
+                ui = ui.copy(
+                    extensionImportBusy = false,
+                    extensionImportLabel = "",
+                    extensionImportError = message,
+                    extensionsError = message,
+                    toast = str("toast.extImportFailed", "插件导入失败：{error}")
+                        .replace("{error}", message.take(160)),
+                )
+            }
+        }
+    }
+
+    fun clearExtensionImportError() {
+        ui = ui.copy(extensionImportError = null)
+    }
+
+    private fun extensionZipName(ctx: Context, uri: Uri): String {
+        var name = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "plugin.zip"
+        runCatching {
+            ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (index >= 0) cursor.getString(index)?.takeIf { it.isNotBlank() }?.let { name = it }
+                }
+            }
+        }
+        return if (name.endsWith(".zip", ignoreCase = true)) name else "$name.zip"
+    }
+
+    private fun extensionZipSize(ctx: Context, uri: Uri): Long {
+        var size = -1L
+        runCatching {
+            ctx.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (index >= 0 && !cursor.isNull(index)) size = cursor.getLong(index)
+                }
+            }
+        }
+        return size
+    }
+
+    private fun extensionTreeName(ctx: Context, uri: Uri): String {
+        val treeId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull().orEmpty()
+        val fromId = treeId.substringAfterLast('/').substringAfterLast(':')
+        if (fromId.isNotBlank()) return fromId
+        var name = ""
+        runCatching {
+            val rootUri = DocumentsContract.buildDocumentUriUsingTree(uri, treeId)
+            ctx.contentResolver.query(
+                rootUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    if (index >= 0) name = cursor.getString(index) ?: ""
+                }
+            }
+        }
+        return name.trim().ifBlank { "plugin" }
+    }
+
+    private fun zipExtensionTree(root: File, target: File, top: String) {
+        ZipOutputStream(target.outputStream().buffered()).use { zip ->
+            var entries = 0
+            fun walk(dir: File, prefix: String) {
+                dir.listFiles().orEmpty().sortedBy { it.name }.forEach { file ->
+                    if (file.name == ".DS_Store") return@forEach
+                    val entry = if (prefix.isBlank()) file.name else "$prefix/${file.name}"
+                    if (file.isDirectory) {
+                        walk(file, entry)
+                    } else {
+                        entries++
+                        if (entries > PACK_IMPORT_MAX_ENTRIES) {
+                            error(I18n.t("ext.tooManyFiles", "目录里的文件太多（上限 {max}）")
+                                .replace("{max}", PACK_IMPORT_MAX_ENTRIES.toString()))
+                        }
+                        zip.putNextEntry(java.util.zip.ZipEntry(entry))
+                        file.inputStream().use { it.copyTo(zip) }
+                        zip.closeEntry()
+                    }
+                }
+            }
+            walk(root, top)
+        }
+    }
+
+    /** Import a plugin ZIP chosen with the system file picker. */
+    fun importExtensionZip(uri: Uri) {
+        if (ui.extensionImportBusy) {
+            ui = ui.copy(toast = str("ext.importBusy", "已有插件导入在进行"))
+            return
+        }
+        if (!client.connected.value || !ui.extImportRemote) {
+            ui = ui.copy(toast = str("ext.importNeedRelay", "需要新版 relay 才能导入插件：设置 → 连接 → 更新 relay"))
+            return
+        }
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            withContext(Dispatchers.Main) { setExtensionImportState(true, str("ext.importUploading", "正在上传插件压缩包…")) }
+            val result = runCatching {
+                val name = extensionZipName(ctx, uri)
+                val size = extensionZipSize(ctx, uri)
+                if (size > EXT_IMPORT_MAX_BYTES) {
+                    error(str("ext.importTooLarge", "插件压缩包过大（上限 {mb} MB）")
+                        .replace("{mb}", (EXT_IMPORT_MAX_BYTES / 1024 / 1024).toString()))
+                }
+                val input = ctx.contentResolver.openInputStream(uri)
+                    ?: error(str("ext.importUnreadable", "无法读取文件"))
+                input.use { stream ->
+                    client.importExtensionZip(stream, name, size) { _, _ -> }
+                }
+            }
+            finishExtensionImport(result)
+        }
+    }
+
+    /** Import a plugin directory chosen with the system folder picker. */
+    fun importExtensionDir(uri: Uri) {
+        if (ui.extensionImportBusy) {
+            ui = ui.copy(toast = str("ext.importBusy", "已有插件导入在进行"))
+            return
+        }
+        if (!client.connected.value || !ui.extImportRemote) {
+            ui = ui.copy(toast = str("ext.importNeedRelay", "需要新版 relay 才能导入插件：设置 → 连接 → 更新 relay"))
+            return
+        }
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            withContext(Dispatchers.Main) { setExtensionImportState(true, str("ext.importReadingDir", "正在读取插件目录…")) }
+            val staging = File(ctx.cacheDir, "ext-import-${System.nanoTime()}")
+            val zipFile = File(ctx.cacheDir, "ext-import-${System.nanoTime()}.zip")
+            val result = runCatching {
+                staging.mkdirs()
+                copyDocumentTree(ctx, uri, staging)
+                val dirName = extensionTreeName(ctx, uri)
+                zipExtensionTree(staging, zipFile, dirName)
+                if (zipFile.length() > EXT_IMPORT_MAX_BYTES) {
+                    error(str("ext.importTooLarge", "插件压缩包过大（上限 {mb} MB）")
+                        .replace("{mb}", (EXT_IMPORT_MAX_BYTES / 1024 / 1024).toString()))
+                }
+                withContext(Dispatchers.Main) {
+                    setExtensionImportState(true, str("ext.importUploading", "正在上传插件压缩包…"))
+                }
+                zipFile.inputStream().use { stream ->
+                    client.importExtensionZip(stream, "$dirName.zip", zipFile.length()) { _, _ -> }
+                }
+            }
+            staging.deleteRecursively()
+            zipFile.delete()
+            finishExtensionImport(result)
+        }
+    }
+
+    /** Install a plugin from a Git/npm/HTTPS link (or a Termux local path). */
+    fun importExtensionSource(source: String) {
+        val link = source.trim()
+        if (link.isBlank()) {
+            ui = ui.copy(toast = str("ext.importEmptySource", "请输入插件链接"))
+            return
+        }
+        if (ui.extensionImportBusy) {
+            ui = ui.copy(toast = str("ext.importBusy", "已有插件导入在进行"))
+            return
+        }
+        if (!client.connected.value || !ui.extImportRemote) {
+            ui = ui.copy(toast = str("ext.importNeedRelay", "需要新版 relay 才能导入插件：设置 → 连接 → 更新 relay"))
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            withContext(Dispatchers.Main) {
+                setExtensionImportState(
+                    true,
+                    str("ext.importInstallingSource", "正在安装：{source}").replace("{source}", link.take(80)),
+                )
+            }
+            val result = runCatching { client.importExtensionSource(link) }
+            finishExtensionImport(result)
+        }
+    }
+
     /**
      * Manual fallback, fired by "at the bottom, keep dragging up": ask for just
      * the tail of the transcript and repair the last assistant bubble if pig has
@@ -5688,6 +5904,7 @@ class AppViewModel @JvmOverloads constructor(
                 var providerRemote = false
                 var installStatusRemote = false
                 var archiveRemote = false
+                var extImportRemote = false
                 event.optJSONArray("features")?.let { features ->
                     for (i in 0 until features.length()) {
                         when (features.optString(i)) {
@@ -5695,6 +5912,7 @@ class AppViewModel @JvmOverloads constructor(
                             "providers" -> providerRemote = true
                             "install" -> installStatusRemote = true
                             "archive" -> archiveRemote = true
+                            "ext_import" -> extImportRemote = true
                         }
                     }
                 }
@@ -5725,6 +5943,7 @@ class AppViewModel @JvmOverloads constructor(
                     providerRemote = providerRemote,
                     installStatusRemote = installStatusRemote,
                     archiveRemote = archiveRemote,
+                    extImportRemote = extImportRemote,
                     relayVersion = relayVersion,
                     pigVersion = event.optString("pigVersion").trim(),
                     pigPiVersion = event.optString("pigPiVersion").trim(),
@@ -8717,6 +8936,7 @@ private const val PACK_IMAGE_CACHE_ENTRIES = 48
 private const val PACK_IMAGE_CACHE_BYTES = 40 * 1024 * 1024
 
 /** Hard limits for a pack imported from a zip or a folder. */
+private const val EXT_IMPORT_MAX_BYTES = 128L * 1024 * 1024
 private const val PACK_IMPORT_MAX_BYTES = 24L * 1024 * 1024
 private const val PACK_IMPORT_MAX_FILE = 4L * 1024 * 1024
 private const val PACK_IMPORT_MAX_ENTRIES = 4000

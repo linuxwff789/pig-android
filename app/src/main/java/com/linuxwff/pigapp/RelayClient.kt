@@ -88,9 +88,15 @@ class RelayClient(
     private var exportDone: CompletableDeferred<JSONObject>? = null
     private var restoreReady: CompletableDeferred<JSONObject>? = null
     private var restoreDone: CompletableDeferred<JSONObject>? = null
+    // Plugin import uses the same chunk framing but its own frames
+    // (`relay_ext_import_*`); a URL import has no upload stage.
+    private var importReady: CompletableDeferred<JSONObject>? = null
+    private var importDone: CompletableDeferred<JSONObject>? = null
     /** id of the transfer that owns the fields above; late frames are dropped. */
     @Volatile
     private var activeTransferId: String? = null
+    @Volatile
+    private var activeImportId: String? = null
 
     override fun connect() {
         if (job?.isActive == true) return
@@ -313,9 +319,116 @@ class RelayClient(
         }
     }
 
+    override suspend fun importExtensionZip(
+        input: InputStream,
+        name: String,
+        size: Long,
+        onProgress: (sent: Long, total: Long) -> Unit,
+    ): JSONObject = transferMutex.withLock {
+        val id = "extimport-${System.nanoTime()}"
+        val ready = CompletableDeferred<JSONObject>()
+        val done = CompletableDeferred<JSONObject>()
+        activeImportId = id
+        importReady = ready
+        importDone = done
+        try {
+            if (!sendNow(
+                JSONObject()
+                    .put("type", "relay_ext_import_begin")
+                    .put("id", id)
+                    .put("name", name)
+                    .put("size", size),
+            )
+            ) {
+                error(I18n.t("error.disconnected", "连接已断开"))
+            }
+            val accepted = withTimeout(READY_TIMEOUT_MS) { ready.await() }
+            if (accepted.optString("type") == "relay_ext_import_error") {
+                error(accepted.optString("message", "import rejected"))
+            }
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(CHUNK_BYTES)
+            var sent = 0L
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                if (read == 0) continue
+                digest.update(buffer, 0, read)
+                val chunk = if (read == buffer.size) buffer else buffer.copyOf(read)
+                val queued = sendNow(
+                    JSONObject()
+                        .put("type", "relay_ext_import_chunk")
+                        .put("id", id)
+                        .put("data", Base64.getEncoder().encodeToString(chunk)),
+                )
+                if (!queued) error(I18n.t("error.disconnected", "连接已断开"))
+                sent += read
+                onProgress(sent, size)
+            }
+            val sha = digest.digest().joinToString("") { "%02x".format(it) }
+            if (!sendNow(
+                JSONObject()
+                    .put("type", "relay_ext_import_end")
+                    .put("id", id)
+                    .put("sha256", sha),
+            )) {
+                error(I18n.t("error.disconnected", "连接已断开"))
+            }
+            val result = withTimeout(TRANSFER_TIMEOUT_MS) { done.await() }
+            if (result.optString("type") == "relay_ext_import_error") {
+                error(result.optString("message", "import failed"))
+            }
+            result
+        } catch (e: Exception) {
+            // Closing the socket drops a half-uploaded staging file on the
+            // relay side; without it transfer.busy would reject the next job.
+            runCatching { close() }
+            throw e
+        } finally {
+            if (activeImportId == id) {
+                activeImportId = null
+                importReady = null
+                importDone = null
+            }
+        }
+    }
+
+    override suspend fun importExtensionSource(source: String): JSONObject {
+        val id = "extsource-${System.nanoTime()}"
+        val done = CompletableDeferred<JSONObject>()
+        activeImportId = id
+        importDone = done
+        return try {
+            if (!sendNow(
+                JSONObject()
+                    .put("type", "relay_ext_import_url")
+                    .put("id", id)
+                    .put("source", source),
+            )) {
+                error(I18n.t("error.disconnected", "连接已断开"))
+            }
+            val result = withTimeout(TRANSFER_TIMEOUT_MS) { done.await() }
+            if (result.optString("type") == "relay_ext_import_error") {
+                error(result.optString("message", "import failed"))
+            }
+            result
+        } finally {
+            if (activeImportId == id) {
+                activeImportId = null
+                importReady = null
+                importDone = null
+            }
+        }
+    }
+
     /** Intercepts backup/restore frames so they never reach `events`. */
     private fun handleTransferFrame(obj: JSONObject): Boolean {
         val type = obj.optString("type")
+        if (type.startsWith("relay_ext_import")) {
+            val id = obj.optString("id")
+            val mine = activeImportId
+            if (mine == null || (id.isNotBlank() && id != mine)) return true
+        }
         if (type.startsWith("relay_backup") || type.startsWith("relay_restore")) {
             // A transfer that timed out or was cancelled can still have frames
             // in flight. Appending them to the next archive produced a
@@ -361,6 +474,16 @@ class RelayClient(
                 done.complete(obj)
                 return true
             }
+            "relay_ext_import_ready" -> {
+                val ready = importReady ?: return false
+                ready.complete(obj)
+                return true
+            }
+            "relay_ext_import_done", "relay_ext_import_error" -> {
+                val done = importDone ?: return false
+                done.complete(obj)
+                return true
+            }
         }
         return false
     }
@@ -402,6 +525,8 @@ class RelayClient(
         exportDone?.completeExceptionally(error)
         restoreReady?.completeExceptionally(error)
         restoreDone?.completeExceptionally(error)
+        importReady?.completeExceptionally(error)
+        importDone?.completeExceptionally(error)
     }
 
     override fun close() {

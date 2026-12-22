@@ -33,6 +33,8 @@ PiG 版本；App 在「设置 → 关于」同时显示两者。
 
 任何 `type` **不**以 `relay_` 开头的帧都会原样写入 pig 的 stdin。例如：`prompt`、`abort`、`get_state`、`new_session`、`extension_ui_response`。
 
+这些转发帧有两项中止保护：在 pig 确认 `abort` 之前到达的 `prompt`、`steer`、`follow_up` 会先由 relay 排队，等确认后再补发，避免收到 “Agent is already processing”。如果 pig 在 8 秒内没有确认中止（例如进程已卡死），relay 会结束它，并向 App 发送 `agent_end`、`agent_settled`（`aborted: true`）和成功的 `abort` `response`；下一次输入会在同一会话文件上启动新的 pig。
+
 控制帧：
 
 | 帧 | 字段 | 响应 |
@@ -52,6 +54,10 @@ PiG 版本；App 在「设置 → 关于」同时显示两者。
 | `relay_restore_begin` | `id`、`name`、`size`，可选 `skipSafetyBackup` | `relay_restore_ready`（`max` 为归档大小上限）或 `relay_restore_error` |
 | `relay_restore_chunk` | `id`、`data`（base64） | 无；出错时以 `relay_restore_error` 中止 |
 | `relay_restore_end` | `id`、已上传字节的 `sha256` | `relay_restore_done`（`entries`、`bytes`、`backup`）或 `relay_restore_error` |
+| `relay_ext_import_begin` | `id`、`name`（ZIP 文件名）、`size` | `relay_ext_import_ready`（`max` 为 ZIP 字节上限）或 `relay_ext_import_error` |
+| `relay_ext_import_chunk` | `id`、`data`（base64） | 无；出错时以 `relay_ext_import_error` 中止 |
+| `relay_ext_import_end` | `id`、已上传 ZIP 的 `sha256` | `relay_ext_import_done`（`kind`、`name`、`path`、`source`、`message`）或 `relay_ext_import_error` |
+| `relay_ext_import_url` | `id`、`source`（`git:` / `npm:` / `https://` / `ssh://` / 本地绝对路径） | `relay_ext_import_done`（`kind: "source"`、`name`、`source`、`message`）或 `relay_ext_import_error` |
 | `relay_stop` | | 关闭连接 |
 | `relay_search` | `id`、`query`，可选 `path`、`offset`、`limit`（≤60） | `response`，`command` 为 `relay_search`，含 `data.results[]` 与 `data.hasMore` |
 | `relay_image_get` | `id`、`refs`（≤8 个内容哈希） | `relay_image_data`（`images[]`、`missing[]`） |

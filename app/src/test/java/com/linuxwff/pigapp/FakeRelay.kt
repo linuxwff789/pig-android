@@ -44,6 +44,15 @@ internal class FakeRelay : RelayConnection {
         onProgress: (Long, Long) -> Unit,
     ): JSONObject = JSONObject()
 
+    override suspend fun importExtensionZip(
+        input: InputStream,
+        name: String,
+        size: Long,
+        onProgress: (Long, Long) -> Unit,
+    ): JSONObject = JSONObject()
+
+    override suspend fun importExtensionSource(source: String): JSONObject = JSONObject()
+
     fun emit(obj: JSONObject) {
         channel.trySend(obj)
     }

@@ -672,6 +672,12 @@ data class AppUiState(
     val archiveRemote: Boolean = false,
     /** Connected relay announces `providers` (native provider manager). */
     val providerRemote: Boolean = false,
+    /** Connected relay accepts plugin ZIP/source imports (`ext_import`). */
+    val extImportRemote: Boolean = false,
+    /** A plugin import is uploading/installing. */
+    val extensionImportBusy: Boolean = false,
+    val extensionImportLabel: String = "",
+    val extensionImportError: String? = null,
     /** At least one `get_available_models` answer arrived for this connection. */
     val modelsLoaded: Boolean = false,
     /** The "no models yet" banner was dismissed for this process. */

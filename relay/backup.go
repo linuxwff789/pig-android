@@ -53,7 +53,7 @@ var (
 
 // relayFeatures lets the app hide a button instead of discovering a missing
 // frame with "unknown relay frame".
-var relayFeatures = []string{"backup", "restore", "providers", "install", "archive"}
+var relayFeatures = []string{"backup", "restore", "providers", "install", "archive", "ext_import"}
 
 var errTransferCancelled = errors.New("transfer cancelled")
 
@@ -64,6 +64,9 @@ type transferState struct {
 	busy    bool
 	cancel  atomic.Bool
 	restore *restoreSession
+	// importZip is a plugin/package archive upload (relay_ext_import_*), kept
+	// apart from restore so a backup cannot collide with a plugin import.
+	importZip *importSession
 	// connGen is the connection that started this transfer; detach only
 	// abandons a transfer it owns.
 	connGen uint64
@@ -115,6 +118,7 @@ func (s *session) finishTransfer() {
 	s.transfer.mu.Lock()
 	s.transfer.busy = false
 	s.transfer.restore = nil
+	s.transfer.importZip = nil
 	s.transfer.connGen = 0
 	s.transfer.applyGen = 0
 	s.transfer.mu.Unlock()
@@ -624,10 +628,19 @@ func (s *session) abandonTransfer(gen uint64) {
 		s.transfer.restore = nil
 		s.transfer.busy = false
 	}
+	imp := s.transfer.importZip
+	if imp != nil {
+		s.transfer.importZip = nil
+		s.transfer.busy = false
+	}
 	s.transfer.mu.Unlock()
 	if r != nil {
 		_ = r.file.Close()
 		_ = os.Remove(r.path)
+	}
+	if imp != nil {
+		_ = imp.file.Close()
+		_ = os.Remove(imp.path)
 	}
 }
 

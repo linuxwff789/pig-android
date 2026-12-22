@@ -38,4 +38,13 @@ interface RelayConnection {
         skipSafetyBackup: Boolean = false,
         onProgress: (sent: Long, total: Long) -> Unit,
     ): JSONObject
+
+    suspend fun importExtensionZip(
+        input: InputStream,
+        name: String,
+        size: Long,
+        onProgress: (sent: Long, total: Long) -> Unit,
+    ): JSONObject
+
+    suspend fun importExtensionSource(source: String): JSONObject
 }

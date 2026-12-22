@@ -41,6 +41,14 @@ Any frame whose `type` does **not** start with `relay_` is written to pig's
 stdin unchanged. Examples: `prompt`, `abort`, `get_state`, `new_session`,
 `extension_ui_response`.
 
+Two abort safeguards apply to those forwarded frames. Prompts (`prompt`, `steer`,
+`follow_up`) sent before pig acknowledges an abort wait in the relay and are
+replayed once it answers, instead of failing with "Agent is already processing".
+If pig does not acknowledge an abort within 8 seconds (a wedged agent process),
+the relay stops it, emits `agent_end`, `agent_settled` (`aborted: true`), and a
+successful `response` for the abort so the client stops waiting; the next prompt
+reopens the same session file in a fresh pig.
+
 Control frames:
 
 | Frame | Fields | Response |
@@ -60,6 +68,10 @@ Control frames:
 | `relay_restore_begin` | `id`, `name`, `size`, optional `skipSafetyBackup` | `relay_restore_ready` (`max` archive size) or `relay_restore_error` |
 | `relay_restore_chunk` | `id`, `data` (base64) | none; an error aborts with `relay_restore_error` |
 | `relay_restore_end` | `id`, `sha256` of the uploaded bytes | `relay_restore_done` (`entries`, `bytes`, `backup`) or `relay_restore_error` |
+| `relay_ext_import_begin` | `id`, `name` (ZIP filename), `size` | `relay_ext_import_ready` (`max` ZIP bytes) or `relay_ext_import_error` |
+| `relay_ext_import_chunk` | `id`, `data` (base64) | none; an error aborts with `relay_ext_import_error` |
+| `relay_ext_import_end` | `id`, `sha256` of the uploaded ZIP | `relay_ext_import_done` (`kind`, `name`, `path`, `source`, `message`) or `relay_ext_import_error` |
+| `relay_ext_import_url` | `id`, `source` (`git:` / `npm:` / `https://` / `ssh://` / local absolute path) | `relay_ext_import_done` (`kind: "source"`, `name`, `source`, `message`) or `relay_ext_import_error` |
 | `relay_search` | `id`, `query`, optional `path`, `offset`, `limit` (≤60) | `response` with `command: relay_search`, `data.results[]`, `data.hasMore` |
 | `relay_image_get` | `id`, `refs` (≤8 content hashes) | `relay_image_data` (`images[]`, `missing[]`) |
 | `relay_stop` | | closes the connection |
