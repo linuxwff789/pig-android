@@ -230,6 +230,8 @@ class AppViewModel @JvmOverloads constructor(
     private val pendingSessionSettings = mutableListOf<JSONObject>()
     /** Prompts typed while the new session was still starting, in send order. */
     private val pendingNewSessionPrompts = mutableListOf<JSONObject>()
+    /** A toolbar/toggle reload arrived mid-turn; send it silently once idle. */
+    private var pendingSilentReload = false
     /** Composer text per session, so switching away never loses a draft. */
     private val drafts = LinkedHashMap<String, String>()
     private var draftsFlushedAt = 0L
@@ -2530,12 +2532,23 @@ class AppViewModel @JvmOverloads constructor(
                     return
                 }
                 append(ChatMsg(id = "u${nextId++}", role = Role.USER, text = text))
-                client.send(
-                    JSONObject()
-                        .put("id", "cmd-${nextId++}")
-                        .put("type", "prompt")
-                        .put("message", text),
-                )
+                val busy = agentBusyNow()
+                val cmd = JSONObject()
+                    .put("id", "cmd-${nextId++}")
+                    .put("type", "prompt")
+                    .put("message", text)
+                // PiG rejects a second plain `prompt` while a turn is running
+                // ("Agent is already processing"). Extension commands travel
+                // through `prompt`; marking them followUp runs/queues them after
+                // the current turn instead of failing silently.
+                if (busy) cmd.put("streamingBehavior", "followUp")
+                if (awaitingNewSession) pendingNewSessionPrompts += cmd else client.send(cmd)
+                if (busy) {
+                    ui = ui.copy(
+                        toast = str("toast.commandQueued", "会话运行中：/{command} 将在本轮结束后执行")
+                            .replace("{command}", command),
+                    )
+                }
                 viewModelScope.launch {
                     delay(1_500)
                     refreshCommands(true)
@@ -3856,9 +3869,46 @@ class AppViewModel @JvmOverloads constructor(
         )
     }
 
-    /** pig rebuilds its tool list only on reload, so both actions end with one. */
+    /** True while PiG will refuse a plain prompt (streaming or compacting). */
+    private fun agentBusyNow(): Boolean =
+        ui.busy || ui.streamingId != null || ui.status == "compacting" || ui.pendingMessages > 0
+
+    /**
+     * Send a slash command through pig's `prompt` without adding a user bubble.
+     * Used for internal maintenance commands such as /reload-runtime.
+     */
+    private fun sendSilentPrompt(message: String, behavior: String? = null): String {
+        val id = "cmd-${nextId++}"
+        val cmd = JSONObject()
+            .put("id", id)
+            .put("type", "prompt")
+            .put("message", message)
+        if (!behavior.isNullOrBlank()) cmd.put("streamingBehavior", behavior)
+        if (awaitingNewSession) pendingNewSessionPrompts += cmd else client.send(cmd)
+        return id
+    }
+
+    /**
+     * Reload extensions without echoing `/reload-runtime` into the transcript.
+     * If a turn is running, queue it locally and send it after the agent
+     * settles: PiG's `prompt` rejects a second prompt while busy.
+     */
     fun reloadExtensions() {
-        sendPrompt("/reload-runtime")
+        if (agentBusyNow()) {
+            pendingSilentReload = true
+            ui = ui.copy(
+                toast = str("ext.reloadQueued", "当前会话还在运行，结束后自动重新加载插件"),
+            )
+            return
+        }
+        pendingSilentReload = false
+        sendSilentPrompt("/reload-runtime")
+    }
+
+    private fun flushPendingReload() {
+        if (!pendingSilentReload || agentBusyNow()) return
+        pendingSilentReload = false
+        sendSilentPrompt("/reload-runtime")
     }
 
     // ---- Plugin import (ZIP / directory / source link) -------------------
@@ -3889,7 +3939,7 @@ class AppViewModel @JvmOverloads constructor(
                     toast = message,
                 )
                 refreshExtensions(force = true)
-                sendPrompt("/reload-runtime")
+                reloadExtensions()
             }.onFailure { error ->
                 val message = error.message ?: error.toString()
                 ui = ui.copy(
@@ -5147,15 +5197,21 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 val payload = formPayload(windowId)
                 val message = if (payload == null) "/$command" else "/$command $payload"
-                client.send(
-                    JSONObject()
-                        .put("id", "act-${nextId++}")
-                        .put("type", "prompt")
-                        .put("message", message),
-                )
+                val busy = agentBusyNow()
+                val cmd = JSONObject()
+                    .put("id", "act-${nextId++}")
+                    .put("type", "prompt")
+                    .put("message", message)
+                if (busy) cmd.put("streamingBehavior", "followUp")
+                if (awaitingNewSession) pendingNewSessionPrompts += cmd else client.send(cmd)
                 ui = ui.copy(
-                    toast = str("toast.commandSent", "已发送 /{command}")
-                        .replace("{command}", command),
+                    toast = if (busy) {
+                        str("toast.commandQueued", "会话运行中：/{command} 将在本轮结束后执行")
+                            .replace("{command}", command)
+                    } else {
+                        str("toast.commandSent", "已发送 /{command}")
+                            .replace("{command}", command)
+                    },
                 )
             }
             action.isBlank() -> Unit
@@ -6523,7 +6579,7 @@ class AppViewModel @JvmOverloads constructor(
                 // pig only rebuilds its tool list on reload, so a toggle that is
                 // not followed by one looks like it did nothing. An auto-disabled
                 // package already restarted the agent on the relay side.
-                if (!autoDisabled) sendPrompt("/reload-runtime")
+                if (!autoDisabled) reloadExtensions()
             }
             "relay_ext_error" -> {
                 val message = event.optString("message")
@@ -6659,6 +6715,7 @@ class AppViewModel @JvmOverloads constructor(
                 requestStats()
                 refreshCommands()
                 refreshDataSources("agent_end")
+                flushPendingReload()
                 if (type == "agent_settled" && !event.optBoolean("aborted", false) && ui.notifyDone) {
                     val last = messages.lastOrNull { it.role == Role.ASSISTANT }?.text.orEmpty()
                     notifySession(
@@ -6694,6 +6751,7 @@ class AppViewModel @JvmOverloads constructor(
                 ui = ui.copy(status = "", contextCompacted = true)
                 requestStats()
                 refreshDataSources("compaction_end")
+                flushPendingReload()
                 if (ui.notifyCompacted) {
                     notifySession(
                         SessionNotifications.Kind.COMPACTED,
@@ -6876,6 +6934,7 @@ class AppViewModel @JvmOverloads constructor(
             // Stopping is immediate for the UI even if pig's agent_end arrives
             // later; a spinner that outlives the stop is the classic symptom.
             ui = ui.copy(busy = false, status = "", streamingId = null, pendingMessages = 0)
+            flushPendingReload()
             return
         }
         if (command == "compact" && !event.optBoolean("success", true)) {
