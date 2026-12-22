@@ -3904,7 +3904,7 @@ class AppViewModel @JvmOverloads constructor(
         ui = ui.copy(extensionImportError = null)
     }
 
-    private fun extensionZipName(ctx: Context, uri: Uri): String {
+    private fun extensionFileName(ctx: Context, uri: Uri): String {
         var name = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "plugin.zip"
         runCatching {
             ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
@@ -3914,7 +3914,7 @@ class AppViewModel @JvmOverloads constructor(
                 }
             }
         }
-        return if (name.endsWith(".zip", ignoreCase = true)) name else "$name.zip"
+        return name
     }
 
     private fun extensionZipSize(ctx: Context, uri: Uri): Long {
@@ -3978,6 +3978,75 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    /**
+     * Import a plugin file chosen from the system file manager: a `.zip`
+     * archive, or a single-file Node/TS extension (`.js`, `.ts`, `.mjs`)
+     * packed into a one-entry ZIP so the relay has one import path.
+     */
+    fun importExtensionFile(uri: Uri) {
+        if (ui.extensionImportBusy) {
+            ui = ui.copy(toast = str("ext.importBusy", "已有插件导入在进行"))
+            return
+        }
+        if (!client.connected.value || !ui.extImportRemote) {
+            ui = ui.copy(toast = str("ext.importNeedRelay", "需要新版 relay 才能导入插件：设置 → 连接 → 更新 relay"))
+            return
+        }
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            withContext(Dispatchers.Main) { setExtensionImportState(true, str("ext.importReadingFile", "正在读取插件文件…")) }
+            val result = runCatching {
+                val name = extensionFileName(ctx, uri)
+                val lower = name.lowercase()
+                when {
+                    lower.endsWith(".zip") -> {
+                        val size = extensionZipSize(ctx, uri)
+                        if (size > EXT_IMPORT_MAX_BYTES) {
+                            error(str("ext.importTooLarge", "插件压缩包过大（上限 {mb} MB）")
+                                .replace("{mb}", (EXT_IMPORT_MAX_BYTES / 1024 / 1024).toString()))
+                        }
+                        val input = ctx.contentResolver.openInputStream(uri)
+                            ?: error(str("ext.importUnreadable", "无法读取文件"))
+                        input.use { stream ->
+                            client.importExtensionZip(stream, name, size) { _, _ -> }
+                        }
+                    }
+                    lower.endsWith(".js") || lower.endsWith(".ts") || lower.endsWith(".mjs") -> {
+                        val tempZip = File(ctx.cacheDir, "ext-single-${System.nanoTime()}.zip")
+                        try {
+                            ZipOutputStream(tempZip.outputStream().buffered()).use { zip ->
+                                zip.putNextEntry(java.util.zip.ZipEntry(name))
+                                val input = ctx.contentResolver.openInputStream(uri)
+                                    ?: error(str("ext.importUnreadable", "无法读取文件"))
+                                input.use { it.copyTo(zip, 64 * 1024) }
+                                zip.closeEntry()
+                            }
+                            if (tempZip.length() > EXT_IMPORT_MAX_BYTES) {
+                                error(str("ext.importTooLarge", "插件压缩包过大（上限 {mb} MB）")
+                                    .replace("{mb}", (EXT_IMPORT_MAX_BYTES / 1024 / 1024).toString()))
+                            }
+                            withContext(Dispatchers.Main) {
+                                setExtensionImportState(true, str("ext.importUploading", "正在上传插件压缩包…"))
+                            }
+                            tempZip.inputStream().use { stream ->
+                                client.importExtensionZip(stream, name, tempZip.length()) { _, _ -> }
+                            }
+                        } finally {
+                            tempZip.delete()
+                        }
+                    }
+                    else -> error(
+                        str(
+                            "ext.importUnsupportedFile",
+                            "请选择 .zip 压缩包或单文件扩展（.js / .ts / .mjs）；Go/Python 等扩展请选择文件夹或 ZIP",
+                        ),
+                    )
+                }
+            }
+            finishExtensionImport(result)
+        }
+    }
+
     /** Import a plugin ZIP chosen with the system file picker. */
     fun importExtensionZip(uri: Uri) {
         if (ui.extensionImportBusy) {
@@ -3992,7 +4061,8 @@ class AppViewModel @JvmOverloads constructor(
         viewModelScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) { setExtensionImportState(true, str("ext.importUploading", "正在上传插件压缩包…")) }
             val result = runCatching {
-                val name = extensionZipName(ctx, uri)
+                var name = extensionFileName(ctx, uri)
+                if (!name.endsWith(".zip", ignoreCase = true)) name = "$name.zip"
                 val size = extensionZipSize(ctx, uri)
                 if (size > EXT_IMPORT_MAX_BYTES) {
                     error(str("ext.importTooLarge", "插件压缩包过大（上限 {mb} MB）")

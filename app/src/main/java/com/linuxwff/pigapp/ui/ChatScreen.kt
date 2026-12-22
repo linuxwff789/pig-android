@@ -8934,15 +8934,13 @@ private fun formatTokens(tokens: Int): String = when {
 private fun ImportExtensionDialog(
     busy: Boolean,
     onDismiss: () -> Unit,
-    onPickZip: () -> Unit,
-    onPickDir: () -> Unit,
     onInstallSource: (String) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     var link by remember { mutableStateOf("") }
     PackPageDialog(
         onDismissRequest = onDismiss,
-        title = { Text(packText("ext.importTitle", "导入插件")) },
+        title = { Text(packText("ext.importLinkTitle", "从链接或路径安装插件")) },
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
@@ -8951,29 +8949,11 @@ private fun ImportExtensionDialog(
                 Text(
                     packText(
                         "ext.importHint",
-                        "支持三种方式：ZIP 插件包、插件文件夹，或 Git / npm / HTTPS 链接。" +
-                            "PiG 侧会解包、安装并校验编译，随后自动重新加载。",
+                        "PiG 侧会下载/安装并校验编译，随后自动重新加载。ZIP 或单文件扩展请用插件页的「文件管理器选文件」。",
                     ),
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.onSurfaceVariant,
                 )
-                OutlinedButton(
-                    onClick = onPickZip,
-                    enabled = !busy,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                ) {
-                    Text(packText("ext.importZip", "选择 ZIP 压缩包"))
-                }
-                OutlinedButton(
-                    onClick = onPickDir,
-                    enabled = !busy,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                ) {
-                    Text(packText("ext.importDir", "选择插件文件夹"))
-                }
-                HorizontalDivider(color = scheme.outline.copy(alpha = 0.2f))
                 Text(
                     packText("ext.importLinkTitle", "从链接或路径安装"),
                     style = MaterialTheme.typography.labelSmall,
@@ -9038,8 +9018,8 @@ private fun ExtensionManagerDialog(
     val enabled = ui.extensions.count { it.enabled }
     val broken = ui.extensions.filter { it.health.isNotBlank() }
     var showImport by remember { mutableStateOf(false) }
-    val zipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let(vm::importExtensionZip)
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(vm::importExtensionFile)
     }
     val dirPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         uri?.let(vm::importExtensionDir)
@@ -9090,6 +9070,38 @@ private fun ExtensionManagerDialog(
                     Text(it, style = MaterialTheme.typography.labelSmall, color = scheme.error)
                 }
                 if (ui.extImportRemote) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                vm.clearExtensionImportError()
+                                filePicker.launch(arrayOf("*/*"))
+                            },
+                            enabled = !ui.extensionImportBusy,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape((ui.uiPack.theme.cornerRadius / 2).coerceAtLeast(8).dp),
+                        ) {
+                            Text(
+                                packText("ext.importFileManager", "文件管理器选文件"),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                vm.clearExtensionImportError()
+                                dirPicker.launch(null)
+                            },
+                            enabled = !ui.extensionImportBusy,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape((ui.uiPack.theme.cornerRadius / 2).coerceAtLeast(8).dp),
+                        ) {
+                            Text(
+                                packText("ext.importFolder", "选择文件夹"),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                     OutlinedButton(
                         onClick = {
                             vm.clearExtensionImportError()
@@ -9099,8 +9111,13 @@ private fun ExtensionManagerDialog(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape((ui.uiPack.theme.cornerRadius / 2).coerceAtLeast(8).dp),
                     ) {
-                        Text(packText("ext.importButton", "导入插件（ZIP / 文件夹 / 链接）"))
+                        Text(packText("ext.importLinkButton", "从链接安装（git / npm / https / 路径）"))
                     }
+                    Text(
+                        packText("ext.importFileHint", "文件支持 .zip 或单文件扩展（.js / .ts / .mjs）；Go/Python 扩展请用文件夹或 ZIP。"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                    )
                     if (ui.extensionImportBusy) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(
@@ -9239,14 +9256,6 @@ private fun ExtensionManagerDialog(
         ImportExtensionDialog(
             busy = ui.extensionImportBusy,
             onDismiss = { showImport = false },
-            onPickZip = {
-                showImport = false
-                zipPicker.launch(arrayOf("application/zip", "application/octet-stream"))
-            },
-            onPickDir = {
-                showImport = false
-                dirPicker.launch(null)
-            },
             onInstallSource = { link ->
                 showImport = false
                 vm.importExtensionSource(link)
