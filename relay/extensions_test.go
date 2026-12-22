@@ -322,3 +322,42 @@ func TestUserExtensionDescriptionFile(t *testing.T) {
 		t.Fatalf("en description = %q", item.DescriptionEn)
 	}
 }
+
+func TestExtensionMetadataFromPackageJSON(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, "checkout", "pkg")
+	ext := filepath.Join(root, "extensions", "sample")
+	if err := os.MkdirAll(ext, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(root, "package.json"), `{
+		"name": "@me/sample-pkg",
+		"version": "2.3.4",
+		"description": "Sample description",
+		"author": {"name": "Tester"},
+		"license": "MIT",
+		"repository": {"url": "https://github.com/me/sample"}
+	}`)
+	item := &extResource{Source: root, Path: ext}
+	extensionMetadata(item, filepath.Join(home, ".pig", "agent"))
+	if item.Version != "2.3.4" || item.Author != "Tester" ||
+		item.License != "MIT" || item.Homepage != "https://github.com/me/sample" ||
+		item.Description != "Sample description" {
+		t.Fatalf("metadata = %+v", item)
+	}
+
+	// Package source relative to the agent directory is resolved too.
+	agent := filepath.Join(home, ".pig", "agent")
+	rel := "../../checkout/pkg"
+	item2 := &extResource{Source: rel, Path: ext}
+	extensionMetadata(item2, agent)
+	if item2.Version != "2.3.4" {
+		t.Fatalf("relative package version = %q", item2.Version)
+	}
+
+	builtin := &extResource{Source: "pigkit/model-speed", Path: filepath.Join(agent, "pigkit", "model-speed")}
+	extensionMetadata(builtin, agent)
+	if builtin.Version == "" {
+		t.Fatal("builtin version should follow relay build version")
+	}
+}

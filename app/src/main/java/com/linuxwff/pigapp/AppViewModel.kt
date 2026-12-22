@@ -3788,6 +3788,10 @@ class AppViewModel @JvmOverloads constructor(
                             deletable = item.optBoolean("deletable", false),
                             description = item.optString("description"),
                             descriptionEn = item.optString("descriptionEn"),
+                            version = item.optString("version"),
+                            author = item.optString("author"),
+                            homepage = item.optString("homepage"),
+                            license = item.optString("license"),
                         ),
                     )
                 }

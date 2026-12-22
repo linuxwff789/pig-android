@@ -211,6 +211,10 @@ data class ExtensionRow(
     val deletable: Boolean = false,
     val description: String = "",
     val descriptionEn: String = "",
+    val version: String = "",
+    val author: String = "",
+    val homepage: String = "",
+    val license: String = "",
 )
 /** One `dataSources` entry in `layout/chat.json`. */
 data class UiDataSource(

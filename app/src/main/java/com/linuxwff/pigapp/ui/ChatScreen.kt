@@ -9191,6 +9191,20 @@ private fun ExtensionManagerDialog(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    val meta = buildList {
+                                        if (row.version.isNotBlank()) add("v" + row.version.trimStart('v'))
+                                        if (row.author.isNotBlank()) add(row.author)
+                                        if (row.license.isNotBlank()) add(row.license)
+                                    }.joinToString(" · ")
+                                    if (meta.isNotBlank()) {
+                                        Text(
+                                            meta,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = scheme.primary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                     val description = if (extLang == I18n.EN) {
                                         row.descriptionEn.ifBlank { row.description }
                                     } else {

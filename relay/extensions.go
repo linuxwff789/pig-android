@@ -34,6 +34,12 @@ type extResource struct {
 	// packages can ship `description.txt` / `description.en.txt`.
 	Description   string `json:"description,omitempty"`
 	DescriptionEn string `json:"descriptionEn,omitempty"`
+	// Package metadata (package.json next to the extension/package, or relay
+	// version for the embedded sources); shown in the app's plugin screen.
+	Version  string `json:"version,omitempty"`
+	Author   string `json:"author,omitempty"`
+	Homepage string `json:"homepage,omitempty"`
+	License  string `json:"license,omitempty"`
 }
 
 // builtinExtDescriptions uses the `source` pig reports for a bundled extension.
@@ -62,6 +68,124 @@ func describeExtension(item *extResource) {
 	}
 	item.Description = readDescriptionFile(item.Path, "")
 	item.DescriptionEn = readDescriptionFile(item.Path, "en")
+}
+
+// extensionMetadata fills version/author/homepage/license from package.json:
+// first at the package root (settings source), then the extension directory
+// itself and its parents. Embedded extensions follow the relay version.
+func extensionMetadata(item *extResource, agentDir string) {
+	if item.Version != "" || item.Author != "" || item.Homepage != "" || item.License != "" {
+		return
+	}
+	if _, builtin := builtinExtDescriptions[item.Source]; builtin || strings.HasPrefix(item.Source, "pigkit/") || item.Source == "plan" {
+		if buildVersion != "" {
+			item.Version = buildVersion
+		}
+		return
+	}
+	var dirs []string
+	if item.Source != "" && item.Source != "auto" && agentDir != "" {
+		if root := resolveSourcePath(agentDir, item.Source); root != "" {
+			dirs = append(dirs, root)
+		}
+	}
+	dir := item.Path
+	if dir != "" {
+		if info, err := os.Stat(dir); err == nil && !info.IsDir() {
+			dir = filepath.Dir(dir)
+		}
+		for i := 0; i < 5 && dir != "" && dir != filepath.Dir(dir); i++ {
+			dirs = append(dirs, dir)
+			dir = filepath.Dir(dir)
+		}
+	}
+	seen := map[string]bool{}
+	for _, candidate := range dirs {
+		if seen[candidate] {
+			continue
+		}
+		seen[candidate] = true
+		raw, err := os.ReadFile(filepath.Join(candidate, "package.json"))
+		if err != nil || len(raw) > 256<<10 {
+			continue
+		}
+		var manifest struct {
+			Name        string          `json:"name"`
+			Version     string          `json:"version"`
+			Description string          `json:"description"`
+			Author      json.RawMessage `json:"author"`
+			Homepage    string          `json:"homepage"`
+			License     json.RawMessage `json:"license"`
+			Repository  json.RawMessage `json:"repository"`
+		}
+		if json.Unmarshal(raw, &manifest) != nil {
+			continue
+		}
+		item.Version = strings.TrimSpace(manifest.Version)
+		item.Author = manifestTextField(manifest.Author)
+		item.License = manifestTextField(manifest.License)
+		home := strings.TrimSpace(manifest.Homepage)
+		if home == "" {
+			home = manifestRepositoryURL(manifest.Repository)
+		}
+		item.Homepage = home
+		if item.Description == "" && item.DescriptionEn == "" && manifest.Description != "" {
+			item.DescriptionEn = strings.TrimSpace(manifest.Description)
+			item.Description = item.DescriptionEn
+		}
+		return
+	}
+}
+
+func manifestTextField(raw json.RawMessage) string {
+	text := strings.TrimSpace(string(raw))
+	if text == "" || text == "null" {
+		return ""
+	}
+	if text[0] == '"' {
+		var value string
+		if json.Unmarshal(raw, &value) == nil {
+			return strings.TrimSpace(value)
+		}
+		return ""
+	}
+	if text[0] == '{' {
+		var value map[string]any
+		if json.Unmarshal(raw, &value) == nil {
+			for _, key := range []string{"name", "type"} {
+				if v, ok := value[key].(string); ok && strings.TrimSpace(v) != "" {
+					return strings.TrimSpace(v)
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func manifestRepositoryURL(raw json.RawMessage) string {
+	text := strings.TrimSpace(string(raw))
+	if text == "" || text == "null" {
+		return ""
+	}
+	if text[0] == '"' {
+		var value string
+		if json.Unmarshal(raw, &value) == nil {
+			value = strings.TrimSpace(value)
+			if strings.HasPrefix(value, "github:") {
+				return "https://github.com/" + strings.TrimPrefix(value, "github:")
+			}
+			return value
+		}
+	}
+	if text[0] == '{' {
+		var value map[string]any
+		if json.Unmarshal(raw, &value) == nil {
+			if v, ok := value["url"].(string); ok {
+				return strings.TrimSpace(v)
+			}
+		}
+	}
+	return ""
 }
 
 // readDescriptionFile reads the first line of `description[.<lang>].txt` in an
@@ -149,6 +273,7 @@ func (s *session) extensionStatus(force bool) (pigStatus, error) {
 		clean := filepath.Clean(item.Path) + string(filepath.Separator)
 		item.Deletable = !item.Builtin && strings.HasPrefix(clean, extensionRoot)
 		describeExtension(item)
+		extensionMetadata(item, s.agentDir())
 	}
 	sort.SliceStable(status.Resources.Items, func(i, j int) bool {
 		if status.Resources.Items[i].Kind != status.Resources.Items[j].Kind {
@@ -209,6 +334,7 @@ func (s *session) appendDisabledResources(status *pigStatus) {
 			Deletable: false,
 		}
 		describeExtension(&row)
+		extensionMetadata(&row, agentDir)
 		status.Resources.Items = append(status.Resources.Items, row)
 		status.Resources.Disabled++
 	}
