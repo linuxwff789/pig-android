@@ -19,9 +19,10 @@ installer replaces a relay whose version differs from the app's.
 The relay carries the extensions it ships with: `relay/embedded/` holds copies
 of `extensions/` that the binary embeds and extracts on first start.
 
-- `extensions/plan` is written to `~/.pig/agent/extensions/plan/` and
-  registered with `pig install`. A plan extension the user configured (a
-  repository checkout, another package) always wins over the embedded copy.
+- `extensions/plan` and `extensions/subagent` are written to
+  `~/.pig/agent/extensions/<name>/` and registered with `pig install`. A copy
+  the user configured (a repository checkout, another package) always wins
+  over the embedded copy.
 - `extensions/pigkit` (the module behind the app's own UI: `/provider-ui` for
   the provider window, custom endpoints, model speed, memory, questionnaire,
   codegraph) is written to `~/.pig/agent/pigkit/` and each package is appended

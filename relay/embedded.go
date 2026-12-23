@@ -25,13 +25,18 @@ import (
 //go:embed embedded/plan/*
 var embeddedPlan embed.FS
 
+//go:embed embedded/subagent/*
+var embeddedSubagent embed.FS
+
 const (
-	embeddedPlanDir = "embedded/plan"
-	// pig matches an extension's directory name against its registered identity,
-	// so the extracted copy has to be called "plan".
-	embeddedPlanName  = "plan"
-	embeddedPlanHash  = ".embedded-hash"
-	embeddedInstallTO = 5 * time.Minute
+	embeddedPlanDir     = "embedded/plan"
+	embeddedSubagentDir = "embedded/subagent"
+	// pig matches an extension's directory name against its registered
+	// identity, so the extracted copy has to use the source directory name.
+	embeddedPlanName     = "plan"
+	embeddedSubagentName = "subagent"
+	embeddedPlanHash     = ".embedded-hash"
+	embeddedInstallTO    = 5 * time.Minute
 )
 
 // installEmbeddedExtensions writes and registers the extensions the relay
@@ -45,26 +50,40 @@ func (s *session) installEmbeddedExtensions() {
 	// pack) call its commands, and a backend without it silently answers with
 	// built-ins only. Its `packages` entries are written before plan reads them.
 	s.installEmbeddedPigkit(agentDir)
-	s.installEmbeddedPlan(agentDir)
+	s.installEmbeddedExtension(agentDir, embeddedPlanName, embeddedPlan, embeddedPlanDir)
+	s.installEmbeddedExtension(agentDir, embeddedSubagentName, embeddedSubagent, embeddedSubagentDir)
 }
 
 // installEmbeddedPlan writes the plan extension the relay carries into
 // <agent>/extensions/plan and registers it with `pig install`.
 func (s *session) installEmbeddedPlan(agentDir string) {
-	if indexOf(s.readStash(), "auto:extensions:"+embeddedPlanName) >= 0 {
-		// The user disabled plan in the app; re-extracting it would silently
-		// undo that on the next relay start.
-		logf("embedded plan extension disabled by the user; skipping")
+	s.installEmbeddedExtension(agentDir, embeddedPlanName, embeddedPlan, embeddedPlanDir)
+}
+
+// installEmbeddedSubagent writes the subagent extension the relay carries into
+// <agent>/extensions/subagent and registers it with `pig install`.
+func (s *session) installEmbeddedSubagent(agentDir string) {
+	s.installEmbeddedExtension(agentDir, embeddedSubagentName, embeddedSubagent, embeddedSubagentDir)
+}
+
+// installEmbeddedExtension syncs one embedded extension into
+// <agent>/extensions/<name> and registers it with `pig install`. A copy the
+// user configured, or a directory without the relay's marker, always wins.
+func (s *session) installEmbeddedExtension(agentDir, name string, fsys fs.FS, embedDir string) {
+	if indexOf(s.readStash(), "auto:extensions:"+name) >= 0 {
+		// The user disabled it in the app; re-extracting would silently undo
+		// that on the next relay start.
+		logf("embedded %s extension disabled by the user; skipping", name)
 		return
 	}
 	entries := settingsPackages(s.settingsPath)
-	target := filepath.Join(agentDir, "extensions", embeddedPlanName)
+	target := filepath.Join(agentDir, "extensions", name)
 
-	// A plan extension the user configured (this repo's checkout, a package, a
+	// A copy the user configured (this repo's checkout, a package, a
 	// hand-written copy) must not be loaded twice: same commands, same widget
 	// key. Leave it alone.
-	if other := configuredPlanElsewhere(entries, target, agentDir); other != "" {
-		logf("plan extension already configured at %s; embedded copy skipped", other)
+	if other := configuredExtensionElsewhere(entries, name, target, agentDir); other != "" {
+		logf("%s extension already configured at %s; embedded copy skipped", name, other)
 		return
 	}
 	// The folder is pig's; only manage it when it is ours (the marker) or when
@@ -76,9 +95,9 @@ func (s *session) installEmbeddedPlan(agentDir string) {
 		}
 	}
 
-	hash, err := extractEmbeddedPlan(target)
+	hash, err := extractEmbeddedExtension(target, fsys, embedDir, embeddedPlanHash)
 	if err != nil {
-		logf("embedded plan extension: %v", err)
+		logf("embedded %s extension: %v", name, err)
 		return
 	}
 	for _, entry := range entries {
@@ -91,16 +110,17 @@ func (s *session) installEmbeddedPlan(agentDir string) {
 		}
 	}
 	if err := runPigInstall(s.pigBin, target); err != nil {
-		logf("embedded plan extension not registered: %v", err)
+		logf("embedded %s extension not registered: %v", name, err)
 		logf("hint: Go extensions are built with the system Go toolchain (Termux: pkg install golang); the relay retries on its next start")
 		return
 	}
-	logf("embedded plan extension installed at %s (%s)", target, hash[:8])
+	logf("embedded %s extension installed at %s (%s)", name, target, hash[:8])
 }
 
-// configuredPlanElsewhere reports the package entry that already provides a plan
-// extension, if any. The entry the relay manages itself does not count.
-func configuredPlanElsewhere(entries []string, target, agentDir string) string {
+// configuredExtensionElsewhere reports the package entry that already provides
+// a copy of the named extension, if any. The entry the relay manages itself
+// does not count.
+func configuredExtensionElsewhere(entries []string, name, target, agentDir string) string {
 	for _, entry := range entries {
 		resolved := entry
 		if !filepath.IsAbs(resolved) {
@@ -109,11 +129,17 @@ func configuredPlanElsewhere(entries []string, target, agentDir string) string {
 		if filepath.Clean(resolved) == filepath.Clean(target) {
 			continue
 		}
-		if filepath.Base(filepath.Clean(entry)) == "plan" {
+		if filepath.Base(filepath.Clean(entry)) == name {
 			return entry
 		}
 	}
 	return ""
+}
+
+// configuredPlanElsewhere reports the package entry that already provides a plan
+// extension, if any. The entry the relay manages itself does not count.
+func configuredPlanElsewhere(entries []string, target, agentDir string) string {
+	return configuredExtensionElsewhere(entries, embeddedPlanName, target, agentDir)
 }
 
 // extractEmbeddedPlan syncs the embedded sources into target and returns their
@@ -121,14 +147,20 @@ func configuredPlanElsewhere(entries []string, target, agentDir string) string {
 // relay left behind are removed, so pig's build cache is not invalidated for
 // nothing and a removed file cannot linger.
 func extractEmbeddedPlan(target string) (string, error) {
-	files, hash, err := embeddedPlanFiles()
+	return extractEmbeddedExtension(target, embeddedPlan, embeddedPlanDir, embeddedPlanHash)
+}
+
+// extractEmbeddedExtension syncs one embedded file set into target and returns
+// its hash.
+func extractEmbeddedExtension(target string, fsys fs.FS, embedDir, marker string) (string, error) {
+	files, hash, err := embeddedExtensionFiles(fsys, embedDir)
 	if err != nil {
 		return "", err
 	}
 	// Compare the files, not just the marker: a truncated copy or a file a newer
 	// relay removed is repaired on the next start instead of failing the build.
-	if embeddedPlanMatches(target, files) {
-		_ = os.WriteFile(filepath.Join(target, embeddedPlanHash), []byte(hash+"\n"), 0o644)
+	if treeMatches(target, files, marker) {
+		_ = os.WriteFile(filepath.Join(target, marker), []byte(hash+"\n"), 0o644)
 		return hash, nil
 	}
 	if err := os.MkdirAll(target, 0o755); err != nil {
@@ -137,10 +169,10 @@ func extractEmbeddedPlan(target string) (string, error) {
 	// Write the marker before the payload: if the relay is killed mid-sync, the
 	// next start must still treat the directory as relay-managed and repair it
 	// instead of mistaking it for a user checkout and skipping it forever.
-	if err := os.WriteFile(filepath.Join(target, embeddedPlanHash), []byte(hash+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(target, marker), []byte(hash+"\n"), 0o644); err != nil {
 		return "", err
 	}
-	pruneTree(target, files, embeddedPlanHash)
+	pruneTree(target, files, marker)
 	names := make([]string, 0, len(files))
 	for name := range files {
 		names = append(names, name)
@@ -250,7 +282,7 @@ func treeMatches(target string, files map[string][]byte, marker string) bool {
 }
 
 // embeddedPlanMatches reports whether target already holds exactly the embedded
-// file set.
+// plan file set.
 func embeddedPlanMatches(target string, files map[string][]byte) bool {
 	return treeMatches(target, files, embeddedPlanHash)
 }
@@ -258,21 +290,32 @@ func embeddedPlanMatches(target string, files map[string][]byte) bool {
 // embeddedPlanFiles returns the extracted file set (name -> content, .txt
 // suffix dropped) and a hash over the whole set.
 func embeddedPlanFiles() (map[string][]byte, string, error) {
+	return embeddedExtensionFiles(embeddedPlan, embeddedPlanDir)
+}
+
+// embeddedSubagentFiles returns the extracted subagent file set and hash.
+func embeddedSubagentFiles() (map[string][]byte, string, error) {
+	return embeddedExtensionFiles(embeddedSubagent, embeddedSubagentDir)
+}
+
+// embeddedExtensionFiles returns the extracted file set (name -> content,
+// .txt suffix dropped) and a hash over the whole set.
+func embeddedExtensionFiles(fsys fs.FS, embedDir string) (map[string][]byte, string, error) {
 	files := make(map[string][]byte)
 	names := make([]string, 0)
 	contents := make(map[string][]byte)
-	err := fs.WalkDir(embeddedPlan, embeddedPlanDir, func(path string, entry fs.DirEntry, walkErr error) error {
+	err := fs.WalkDir(fsys, embedDir, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 		if entry.IsDir() {
 			return nil
 		}
-		rel, err := filepath.Rel(embeddedPlanDir, path)
+		rel, err := filepath.Rel(embedDir, path)
 		if err != nil {
 			return err
 		}
-		data, err := embeddedPlan.ReadFile(path)
+		data, err := fs.ReadFile(fsys, path)
 		if err != nil {
 			return err
 		}

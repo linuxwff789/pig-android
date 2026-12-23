@@ -3889,6 +3889,45 @@ class AppViewModel @JvmOverloads constructor(
         )
     }
 
+    // ---- Plugin marketplace -------------------------------------------------
+
+    fun refreshMarket(force: Boolean = false) {
+        if (!ui.marketRemote) return
+        ui = ui.copy(marketLoading = true, marketError = null)
+        client.send(
+            JSONObject()
+                .put("type", "relay_market_index")
+                .put("id", "market-${nextId++}")
+                .put("force", force),
+        )
+    }
+
+    fun installMarketPlugin(plugin: MarketPlugin) {
+        if (!ui.marketRemote) return
+        ui = ui.copy(
+            marketBusyPlugin = plugin.id,
+            marketError = null,
+            toast = str("toast.marketInstalling", "正在安装 {name}…").replace("{name}", plugin.name),
+        )
+        client.send(
+            JSONObject()
+                .put("type", "relay_market_install")
+                .put("id", "market-${nextId++}")
+                .put("plugin", plugin.id),
+        )
+    }
+
+    fun uninstallMarketPlugin(plugin: MarketPlugin) {
+        if (!ui.marketRemote) return
+        ui = ui.copy(marketBusyPlugin = plugin.id, marketError = null)
+        client.send(
+            JSONObject()
+                .put("type", "relay_market_uninstall")
+                .put("id", "market-${nextId++}")
+                .put("plugin", plugin.id),
+        )
+    }
+
     /** Escapes a wedged installer; the relay then starts pig in safe mode. */
     fun skipInstall() {
         client.send(
@@ -6099,6 +6138,7 @@ class AppViewModel @JvmOverloads constructor(
                 var installStatusRemote = false
                 var archiveRemote = false
                 var extImportRemote = false
+                var marketRemote = false
                 event.optJSONArray("features")?.let { features ->
                     for (i in 0 until features.length()) {
                         when (features.optString(i)) {
@@ -6107,6 +6147,7 @@ class AppViewModel @JvmOverloads constructor(
                             "install" -> installStatusRemote = true
                             "archive" -> archiveRemote = true
                             "ext_import" -> extImportRemote = true
+                            "market" -> marketRemote = true
                         }
                     }
                 }
@@ -6138,6 +6179,7 @@ class AppViewModel @JvmOverloads constructor(
                     installStatusRemote = installStatusRemote,
                     archiveRemote = archiveRemote,
                     extImportRemote = extImportRemote,
+                    marketRemote = marketRemote,
                     relayVersion = relayVersion,
                     pigVersion = event.optString("pigVersion").trim(),
                     pigPiVersion = event.optString("pigPiVersion").trim(),
@@ -6650,6 +6692,75 @@ class AppViewModel @JvmOverloads constructor(
                 val message = event.optString("message")
                 AppLog.event("ext", "error: $message")
                 ui = ui.copy(extensionsError = message, toast = message)
+            }
+            "relay_market_index" -> {
+                val array = event.optJSONArray("plugins") ?: JSONArray()
+                val plugins = buildList {
+                    for (index in 0 until array.length()) {
+                        val item = array.optJSONObject(index) ?: continue
+                        val id = item.optString("id").trim()
+                        val name = item.optString("name").trim()
+                        val source = item.optString("source").trim()
+                        if (id.isEmpty() || name.isEmpty() || source.isEmpty()) continue
+                        val tags = mutableListOf<String>()
+                        item.optJSONArray("tags")?.let { tagArray ->
+                            for (t in 0 until tagArray.length()) {
+                                tagArray.optString(t).takeIf { it.isNotBlank() }?.let(tags::add)
+                            }
+                        }
+                        add(
+                            MarketPlugin(
+                                id = id,
+                                name = name,
+                                version = item.optString("version"),
+                                description = item.optString("description"),
+                                descriptionEn = item.optString("descriptionEn"),
+                                source = source,
+                                author = item.optString("author"),
+                                homepage = item.optString("homepage"),
+                                license = item.optString("license"),
+                                tags = tags,
+                            ),
+                        )
+                    }
+                }
+                ui = ui.copy(
+                    marketPlugins = plugins,
+                    marketLoaded = true,
+                    marketLoading = false,
+                    marketError = null,
+                )
+            }
+            "relay_market_error" -> {
+                val message = event.optString("message").ifBlank {
+                    str("market.failed", "插件市场操作失败")
+                }
+                AppLog.event("market", "error: $message")
+                ui = ui.copy(
+                    marketLoading = false,
+                    marketBusyPlugin = "",
+                    marketError = message,
+                    toast = message,
+                )
+            }
+            "relay_market_done" -> {
+                val action = event.optString("action")
+                val name = event.optString("name").ifBlank { event.optString("plugin") }
+                val version = event.optString("version")
+                val message = when (action) {
+                    "uninstall" -> str("toast.marketUninstalled", "已卸载 {name}").replace("{name}", name)
+                    else -> {
+                        val base = str("toast.marketInstalled", "已安装 {name}").replace("{name}", name)
+                        if (version.isBlank()) base else "$base · v${version.trimStart('v')}"
+                    }
+                }
+                ui = ui.copy(
+                    marketBusyPlugin = "",
+                    marketError = null,
+                    toast = message,
+                )
+                refreshExtensions(force = true)
+                if (action != "uninstall") reloadExtensions()
             }
             "relay_archived_sessions" -> {
                 val array = event.optJSONArray("sessions") ?: JSONArray()

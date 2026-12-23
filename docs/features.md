@@ -84,6 +84,17 @@ The app is designed to survive screen locks, Doze and process death:
   50–80%) and an About section with the app version plus a GitHub release update
   check.
 
+## Plugin marketplace
+
+The plugin screen has a **Plugin market** section. The relay fetches a static
+`market.json` index (default:
+`https://raw.githubusercontent.com/linuxwff789/pig-extensions/main/market.json`,
+override with `PIG_MARKET_URL`), caches it for six hours, and installs an entry
+through the same `pig install` path as a pasted `git:`/`https:`/`npm:` link.
+Only remote sources are accepted; local paths and `http://` links are rejected.
+Installed entries show version/update state, and market installs record their
+version in `~/.pig/agent/market-state.json`.
+
 ## Backup, restore and uninstall
 
 Settings → **备份与维护** moves the whole Termux-side install around and removes

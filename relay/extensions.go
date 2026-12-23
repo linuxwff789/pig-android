@@ -45,6 +45,7 @@ type extResource struct {
 // builtinExtDescriptions uses the `source` pig reports for a bundled extension.
 var builtinExtDescriptions = map[string][2]string{
 	"plan":                        {"计划模式：只读执行计划，逐步标记完成", "Plan mode: read-only plan with step tracking"},
+	"subagent":                    {"把独立任务委派给子代理并取回结果", "Delegate a self-contained task to a child agent"},
 	"pigkit/secrets":              {"密钥打码：模型只看到占位符，工具仍拿到真值", "Secret masking: the model sees placeholders, tools get the real value"},
 	"pigkit/i18n":                 {"扩展界面语言：跟随 App 的中英文切换", "Extension UI language: follows the app's Chinese/English switch"},
 	"pigkit/custom-endpoints":     {"自定义模型供应商与接口", "Custom model providers and endpoints"},
@@ -56,6 +57,16 @@ var builtinExtDescriptions = map[string][2]string{
 	"pigkit/reload-runtime":       {"不重启 pig 重新加载扩展", "Reload extensions without restarting pig"},
 	"pigkit/codegraph":            {"代码索引与查询", "Code index and queries"},
 	"pigkit/fetch":                {"网页抓取与联网搜索路由", "Web fetching and search routing"},
+}
+
+// isBundledExtensionSource reports whether source names an extension the relay
+// itself installs (pigkit packages, plan, subagent).
+func isBundledExtensionSource(source string) bool {
+	if strings.HasPrefix(source, "pigkit/") {
+		return true
+	}
+	_, builtin := builtinExtDescriptions[source]
+	return builtin
 }
 
 func describeExtension(item *extResource) {
@@ -77,7 +88,7 @@ func extensionMetadata(item *extResource, agentDir string) {
 	if item.Version != "" || item.Author != "" || item.Homepage != "" || item.License != "" {
 		return
 	}
-	if _, builtin := builtinExtDescriptions[item.Source]; builtin || strings.HasPrefix(item.Source, "pigkit/") || item.Source == "plan" {
+	if _, builtin := builtinExtDescriptions[item.Source]; builtin || isBundledExtensionSource(item.Source) {
 		if buildVersion != "" {
 			item.Version = buildVersion
 		}
@@ -135,6 +146,40 @@ func extensionMetadata(item *extResource, agentDir string) {
 		}
 		return
 	}
+}
+
+// extensionMetadataWithMarket fills metadata from package.json and falls back
+// to the marketplace state for plugins whose extension directory has no
+// package.json (such as the Go rtk extension).
+func extensionMetadataWithMarket(item *extResource, agentDir string) {
+	extensionMetadata(item, agentDir)
+	if item.Version == "" {
+		item.Version = marketStateVersion(agentDir, item)
+	}
+}
+
+// marketStateVersion reads the installed version recorded by the marketplace.
+func marketStateVersion(agentDir string, item *extResource) string {
+	if agentDir == "" || item == nil {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(agentDir, "market-state.json"))
+	if err != nil {
+		return ""
+	}
+	var state map[string]struct {
+		Version string `json:"version"`
+	}
+	if json.Unmarshal(raw, &state) != nil {
+		return ""
+	}
+	keys := []string{item.Name, filepath.Base(item.Source)}
+	for _, key := range keys {
+		if entry, ok := state[key]; ok && strings.TrimSpace(entry.Version) != "" {
+			return strings.TrimSpace(entry.Version)
+		}
+	}
+	return ""
 }
 
 func manifestTextField(raw json.RawMessage) string {
@@ -269,11 +314,11 @@ func (s *session) extensionStatus(force bool) (pigStatus, error) {
 	extensionRoot = filepath.Clean(extensionRoot) + string(filepath.Separator)
 	for index := range status.Resources.Items {
 		item := &status.Resources.Items[index]
-		item.Builtin = strings.HasPrefix(item.Source, "pigkit/") || item.Source == "plan"
+		item.Builtin = isBundledExtensionSource(item.Source)
 		clean := filepath.Clean(item.Path) + string(filepath.Separator)
 		item.Deletable = !item.Builtin && strings.HasPrefix(clean, extensionRoot)
 		describeExtension(item)
-		extensionMetadata(item, s.agentDir())
+		extensionMetadataWithMarket(item, s.agentDir())
 	}
 	sort.SliceStable(status.Resources.Items, func(i, j int) bool {
 		if status.Resources.Items[i].Kind != status.Resources.Items[j].Kind {
@@ -334,7 +379,7 @@ func (s *session) appendDisabledResources(status *pigStatus) {
 			Deletable: false,
 		}
 		describeExtension(&row)
-		extensionMetadata(&row, agentDir)
+		extensionMetadataWithMarket(&row, agentDir)
 		status.Resources.Items = append(status.Resources.Items, row)
 		status.Resources.Disabled++
 	}

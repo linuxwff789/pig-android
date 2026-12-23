@@ -53,7 +53,7 @@ var (
 
 // relayFeatures lets the app hide a button instead of discovering a missing
 // frame with "unknown relay frame".
-var relayFeatures = []string{"backup", "restore", "providers", "install", "archive", "ext_import"}
+var relayFeatures = []string{"backup", "restore", "providers", "install", "archive", "ext_import", "market"}
 
 var errTransferCancelled = errors.New("transfer cancelled")
 
@@ -124,6 +124,17 @@ func (s *session) finishTransfer() {
 	s.transfer.mu.Unlock()
 }
 
+// backupRoot maps a directory (or file) on disk to its archive prefix.
+// archive is relative to $HOME; the main ~/.pig root uses an empty prefix so
+// its files keep their .pig/... paths unchanged.
+type backupRoot struct {
+	disk    string
+	archive string
+	id      string
+	relPath string
+	isDir   bool
+}
+
 // backupFilter decides what goes into an archive and where it comes from.
 type backupFilter struct {
 	home            string
@@ -132,25 +143,49 @@ type backupFilter struct {
 	uiDir           string
 	includeSessions bool
 	includeUI       bool
+	rootsList       []backupRoot
 }
 
 func (s *session) newBackupFilter(includeSessions, includeUI bool) backupFilter {
 	agentDir := filepath.Dir(s.sessionsDir)
-	return backupFilter{
-		home:            s.cwd,
+	home := s.cwd
+	f := backupFilter{
+		home:            home,
 		agentDir:        agentDir,
-		stateDir:        filepath.Join(s.cwd, ".pig", "state"),
+		stateDir:        filepath.Join(home, ".pig", "state"),
 		uiDir:           s.uiDir,
 		includeSessions: includeSessions,
 		includeUI:       includeUI,
 	}
-}
-
-func (f backupFilter) roots() []string {
 	// One root: the whole ~/.pig tree. Regenerable and shipped content is
 	// skipped below, so a file a user drops next to the config (secrets.yml, a
 	// script) is included instead of being silently left out.
-	return []string{filepath.Dir(f.agentDir)}
+	f.rootsList = append(f.rootsList, backupRoot{disk: filepath.Dir(agentDir)})
+	// Plugins/packages referenced from settings.json may live outside ~/.pig
+	// (a development checkout, ~/opt/...). Snapshot them into the archive under
+	// .pig/agent/.external-plugins/<id>/ and restore them to their original
+	// place after extraction.
+	f.rootsList = append(f.rootsList, externalBackupRoots(home, agentDir)...)
+	return f
+}
+
+func (f backupFilter) roots() []string {
+	out := make([]string, 0, len(f.rootsList))
+	for _, root := range f.rootsList {
+		out = append(out, root.disk)
+	}
+	return out
+}
+
+func (f backupFilter) externalMeta() []backupExternalRoot {
+	var out []backupExternalRoot
+	for _, root := range f.rootsList {
+		if root.id == "" {
+			continue
+		}
+		out = append(out, backupExternalRoot{ID: root.id, RelPath: root.relPath, Dir: root.isDir})
+	}
+	return out
 }
 
 func (f backupFilter) skipDir(path, name string) bool {
@@ -177,20 +212,12 @@ func (f backupFilter) skipDir(path, name string) bool {
 	if !f.includeSessions && path == filepath.Join(f.agentDir, "sessions") {
 		return true
 	}
-	// A copy the relay wrote itself is recreated on every start. Backing it up
-	// wastes space and can resurrect old extension sources over the shipped
-	// ones (and a stale plan copy used to make pig refuse to start). The pigkit
-	// root is exempt: user packages may live next to the managed ones, and only
-	// the marked subdirectories are ours.
-	if path != filepath.Join(f.agentDir, "pigkit") && f.relayManaged(path) {
+	// Snapshot staging area for plugins outside ~/.pig is rebuilt from their
+	// real locations; backing it up again would nest snapshots forever.
+	if path == filepath.Join(f.agentDir, ".external-plugins") {
 		return true
 	}
 	return false
-}
-
-func (f backupFilter) relayManaged(path string) bool {
-	_, err := os.Stat(filepath.Join(path, ".embedded-hash"))
-	return err == nil
 }
 
 func (f backupFilter) skipFile(path, name string) bool {
@@ -203,33 +230,74 @@ func (f backupFilter) skipFile(path, name string) bool {
 	if name == "pig" || strings.HasPrefix(name, "pig.bak-") || strings.HasPrefix(name, "pig-") {
 		return true
 	}
-	// The marker and the module file are recreated with the embedded sources.
-	if name == ".embedded-hash" {
-		return true
-	}
-	pigkitRoot := filepath.Join(f.agentDir, "pigkit")
-	if path == filepath.Join(pigkitRoot, "go.mod") && f.relayManaged(pigkitRoot) {
-		return true
-	}
 	return false
+}
+
+// archiveRel maps a file inside root to its archive path. The main ~/.pig root
+// is relative to the home directory; external plugin snapshots get their own
+// .pig/agent/.external-plugins/<id>/ prefix.
+func (f backupFilter) archiveRel(root backupRoot, path string) string {
+	if root.archive != "" {
+		rel, err := filepath.Rel(root.disk, path)
+		if err != nil {
+			return ""
+		}
+		rel = filepath.ToSlash(rel)
+		if rel == "." {
+			rel = filepath.Base(path)
+		}
+		if rel == ".." || strings.HasPrefix(rel, "../") {
+			return ""
+		}
+		return root.archive + "/" + rel
+	}
+	rel, err := filepath.Rel(f.home, path)
+	if err != nil {
+		return ""
+	}
+	rel = filepath.ToSlash(rel)
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+		return ""
+	}
+	return rel
 }
 
 // walk visits every file that belongs in the archive. Unreadable entries are
 // skipped instead of failing the whole backup: one broken session file must
 // not make the config unbackupable.
-func (f backupFilter) walk(fn func(path string, info os.FileInfo) error) (int, int64, error) {
+func (f backupFilter) walk(fn func(rel, path string, info os.FileInfo) error) (int, int64, error) {
 	entries := 0
 	var bytes int64
-	for _, root := range f.roots() {
-		if root == "" {
+	for _, root := range f.rootsList {
+		if root.disk == "" {
 			continue
 		}
-		err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		info, err := os.Stat(root.disk)
+		if err != nil {
+			continue
+		}
+		if !info.IsDir() {
+			// A package entry can point at a single file.
+			if info.Mode().IsRegular() {
+				rel := f.archiveRel(root, root.disk)
+				if rel != "" && !f.skipFile(root.disk, info.Name()) {
+					entries++
+					bytes += info.Size()
+					if fn != nil {
+						if err := fn(rel, root.disk, info); err != nil {
+							return entries, bytes, err
+						}
+					}
+				}
+			}
+			continue
+		}
+		err = filepath.WalkDir(root.disk, func(path string, d os.DirEntry, err error) error {
 			if err != nil {
 				return nil
 			}
 			if d.IsDir() {
-				if path != root && f.skipDir(path, d.Name()) {
+				if path != root.disk && f.skipDir(path, d.Name()) {
 					return filepath.SkipDir
 				}
 				return nil
@@ -245,10 +313,14 @@ func (f backupFilter) walk(fn func(path string, info os.FileInfo) error) (int, i
 			if err != nil {
 				return nil
 			}
+			rel := f.archiveRel(root, path)
+			if rel == "" {
+				return nil
+			}
 			entries++
 			bytes += info.Size()
 			if fn != nil {
-				return fn(path, info)
+				return fn(rel, path, info)
 			}
 			return nil
 		})
@@ -267,15 +339,7 @@ func (f backupFilter) write(w io.Writer) (int, error) {
 	}
 	tw := tar.NewWriter(gz)
 	written := 0
-	_, _, err = f.walk(func(path string, info os.FileInfo) error {
-		rel, err := filepath.Rel(f.home, path)
-		if err != nil {
-			return nil
-		}
-		rel = filepath.ToSlash(rel)
-		if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
-			return nil
-		}
+	_, _, err = f.walk(func(rel, path string, info os.FileInfo) error {
 		hdr := &tar.Header{
 			Name:     rel,
 			Mode:     0o600,
@@ -484,12 +548,13 @@ func (s *session) streamBackup(id any, opts backupOptions, cancel *atomic.Bool) 
 	})
 
 	meta := backupArchiveMeta{
-		Version: backupManifestVersion,
-		Kind:    kind,
-		Base:    base,
-		Parent:  base,
-		Created: time.Now().Unix(),
-		Deleted: deleted,
+		Version:  backupManifestVersion,
+		Kind:     kind,
+		Base:     base,
+		Parent:   base,
+		Created:  time.Now().Unix(),
+		Deleted:  deleted,
+		External: filter.externalMeta(),
 	}
 	w := newChunkWriter(s, id, cancel)
 	written, archived, err := filter.writePackage(w, meta, include)
@@ -946,6 +1011,7 @@ func extractArchiveCancellable(path, home string, cancelled func() bool) (int, e
 	entries := 0
 	var extracted int64
 	var deleted []string
+	var externalRoots []backupExternalRoot
 	for {
 		if cancelled != nil && cancelled() {
 			return entries, errTransferCancelled
@@ -986,6 +1052,7 @@ func extractArchiveCancellable(path, home string, cancelled func() bool) (int, e
 					var meta backupArchiveMeta
 					if json.Unmarshal(data, &meta) == nil {
 						deleted = append(deleted, meta.Deleted...)
+						externalRoots = append(externalRoots, meta.External...)
 					}
 				}
 				continue
@@ -1031,13 +1098,207 @@ func extractArchiveCancellable(path, home string, cancelled func() bool) (int, e
 	for _, rel := range deleted {
 		dest, ok := safeArchivePath(root, rel)
 		if !ok {
+			// A deleted external-plugin file also has to disappear from the
+			// restored plugin directory, not only from its snapshot.
+			if extDest, okExt := externalDeletedDest(root, rel, externalRoots); okExt {
+				if info, err := os.Lstat(extDest); err == nil && info.Mode().IsRegular() {
+					_ = os.Remove(extDest)
+				}
+			}
 			continue
 		}
 		if info, err := os.Lstat(dest); err == nil && info.Mode().IsRegular() {
 			_ = os.Remove(dest)
 		}
 	}
+	// External plugins were snapshotted under ~/.pig/agent/.external-plugins;
+	// put them back where settings.json expects them.
+	if err := restoreExternalRoots(root, rootReal, externalRoots, entries); err != nil {
+		return entries, err
+	}
 	return entries, nil
+}
+
+// restoreExternalRoots copies each snapshot back to its original path under
+// the home directory. Existing extra files (node_modules, .git) are kept: they
+// were not part of the backup and pruning them could destroy a checkout.
+func restoreExternalRoots(root, rootReal string, roots []backupExternalRoot, entries int) error {
+	for _, ext := range roots {
+		if ext.ID == "" || ext.RelPath == "" {
+			continue
+		}
+		rel := filepath.Clean(filepath.FromSlash(ext.RelPath))
+		if rel == "." || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		if rel == ".pig" || strings.HasPrefix(rel, ".pig"+string(filepath.Separator)) {
+			continue
+		}
+		dest := filepath.Join(root, rel)
+		if dest != root && !strings.HasPrefix(dest, root+string(filepath.Separator)) {
+			continue
+		}
+		snapshot := filepath.Join(root, ".pig", "agent", ".external-plugins", ext.ID)
+		if ext.Dir {
+			err := filepath.WalkDir(snapshot, func(path string, d os.DirEntry, err error) error {
+				if err != nil {
+					return nil
+				}
+				if d.IsDir() {
+					return nil
+				}
+				if !d.Type().IsRegular() {
+					return nil
+				}
+				sub, err := filepath.Rel(snapshot, path)
+				if err != nil || sub == ".." || strings.HasPrefix(sub, ".."+string(filepath.Separator)) {
+					return nil
+				}
+				target := filepath.Join(dest, sub)
+				if err := ensureRealParent(target, rootReal); err != nil {
+					return err
+				}
+				if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+					return err
+				}
+				return copyFileContents(path, target)
+			})
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		// Single-file package entry: the snapshot is named after the file.
+		src := filepath.Join(snapshot, filepath.Base(dest))
+		if _, err := os.Stat(src); err != nil {
+			continue
+		}
+		if err := ensureRealParent(dest, rootReal); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+			return err
+		}
+		if err := copyFileContents(src, dest); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func copyFileContents(src, dest string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return nil
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dest, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, in)
+	closeErr := out.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	return closeErr
+}
+
+// externalDeletedDest maps a deleted snapshot path back to the plugin file
+// under home so incremental restores remove it from the real directory too.
+func externalDeletedDest(root, rel string, roots []backupExternalRoot) (string, bool) {
+	const prefix = ".pig/agent/.external-plugins/"
+	if !strings.HasPrefix(rel, prefix) {
+		return "", false
+	}
+	rest := strings.TrimPrefix(rel, prefix)
+	slash := strings.Index(rest, "/")
+	if slash < 0 {
+		return "", false
+	}
+	id, sub := rest[:slash], rest[slash+1:]
+	for _, ext := range roots {
+		if ext.ID != id || ext.RelPath == "" {
+			continue
+		}
+		destRel := filepath.Join(filepath.FromSlash(ext.RelPath), filepath.FromSlash(sub))
+		dest := filepath.Join(root, destRel)
+		if !strings.HasPrefix(dest, root+string(filepath.Separator)) {
+			return "", false
+		}
+		return dest, true
+	}
+	return "", false
+}
+
+// externalBackupRoots discovers package/plugin directories named in
+// settings.json that live outside ~/.pig (a development checkout, a workspace).
+func externalBackupRoots(home, agentDir string) []backupRoot {
+	pigDir := filepath.Join(home, ".pig")
+	homeAbs, err := filepath.Abs(home)
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var roots []backupRoot
+	for _, entry := range settingsPackages(filepath.Join(agentDir, "settings.json")) {
+		resolved := entry
+		if !filepath.IsAbs(resolved) {
+			resolved = filepath.Join(agentDir, resolved)
+		}
+		abs, err := filepath.Abs(resolved)
+		if err != nil {
+			continue
+		}
+		abs = filepath.Clean(abs)
+		if abs == pigDir || strings.HasPrefix(abs, pigDir+string(filepath.Separator)) {
+			continue
+		}
+		if abs == homeAbs || !strings.HasPrefix(abs, homeAbs+string(filepath.Separator)) {
+			continue
+		}
+		if seen[abs] {
+			continue
+		}
+		info, err := os.Stat(abs)
+		if err != nil {
+			continue
+		}
+		seen[abs] = true
+		rel, err := filepath.Rel(homeAbs, abs)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		relSlash := filepath.ToSlash(rel)
+		id := externalRootID(relSlash)
+		roots = append(roots, backupRoot{
+			disk:    abs,
+			archive: ".pig/agent/.external-plugins/" + id,
+			id:      id,
+			relPath: relSlash,
+			isDir:   info.IsDir(),
+		})
+	}
+	return roots
+}
+
+func externalRootID(rel string) string {
+	base := filepath.Base(rel)
+	var clean strings.Builder
+	for _, r := range base {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '-', r == '_':
+			clean.WriteRune(r)
+		default:
+			clean.WriteByte('_')
+		}
+	}
+	name := clean.String()
+	if name == "" || name == "." || name == ".." {
+		name = "plugin"
+	}
+	sum := sha256.Sum256([]byte(rel))
+	return name + "-" + hex.EncodeToString(sum[:4])
 }
 
 func cleanArchiveName(name string) string {
@@ -1072,10 +1333,15 @@ func safeArchivePath(root, name string) (string, bool) {
 // fix: the relay updates it with the app, while the checkout goes stale.
 func sanitizeRestoredSettings(home string) (removed []string, warning string) {
 	agentDir := filepath.Join(home, ".pig", "agent")
-	embeddedPlan := filepath.Join(agentDir, "extensions", "plan")
-	// Only touch the file when the relay's own plan extension is present;
-	// without it, a single checkout entry is perfectly valid.
-	if _, err := os.Stat(filepath.Join(embeddedPlan, ".embedded-hash")); err != nil {
+	// Only touch the file when at least one relay-managed extension copy is
+	// present; without it, a single checkout entry is perfectly valid.
+	embeddedNames := make([]string, 0, 2)
+	for _, name := range []string{embeddedPlanName, embeddedSubagentName} {
+		if _, err := os.Stat(filepath.Join(agentDir, "extensions", name, ".embedded-hash")); err == nil {
+			embeddedNames = append(embeddedNames, name)
+		}
+	}
+	if len(embeddedNames) == 0 {
 		return nil, ""
 	}
 	settingsPath := filepath.Join(agentDir, "settings.json")
@@ -1089,7 +1355,11 @@ func sanitizeRestoredSettings(home string) (removed []string, warning string) {
 			return nil
 		}
 		kept := make([]any, 0, len(raw))
-		hasEmbedded := false
+		hasEmbedded := map[string]bool{}
+		managed := map[string]bool{}
+		for _, name := range embeddedNames {
+			managed[name] = true
+		}
 		for _, item := range raw {
 			entry, _ := item.(string)
 			entry = strings.TrimSpace(entry)
@@ -1101,9 +1371,10 @@ func sanitizeRestoredSettings(home string) (removed []string, warning string) {
 				resolved = filepath.Join(agentDir, resolved)
 			}
 			resolved = filepath.Clean(resolved)
-			if filepath.Base(resolved) == "plan" {
-				if resolved == embeddedPlan {
-					hasEmbedded = true
+			base := filepath.Base(resolved)
+			if managed[base] {
+				if resolved == filepath.Join(agentDir, "extensions", base) {
+					hasEmbedded[base] = true
 				} else {
 					removed = append(removed, entry)
 					continue
@@ -1114,14 +1385,16 @@ func sanitizeRestoredSettings(home string) (removed []string, warning string) {
 		if len(removed) == 0 {
 			return nil
 		}
-		if !hasEmbedded {
-			kept = append(kept, "extensions/plan")
+		for _, name := range embeddedNames {
+			if !hasEmbedded[name] {
+				kept = append(kept, "extensions/"+name)
+			}
 		}
 		root["packages"] = kept
 		return writeJSONAtomic(settingsPath, root)
 	})
 	if err != nil {
-		return removed, "已恢复，但清理冲突的 plan 扩展失败: " + err.Error()
+		return removed, "已恢复，但清理冲突的内嵌扩展失败: " + err.Error()
 	}
 	return removed, ""
 }

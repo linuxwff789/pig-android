@@ -5,6 +5,7 @@
 # them: they belong to pig, not to the relay.
 #
 #   extensions/plan     -> relay/embedded/plan/      (one extension)
+#   extensions/subagent -> relay/embedded/subagent/  (one extension)
 #   extensions/pigkit   -> relay/embedded/pigkit/    (the pigkit module: the
 #                          provider window the app shows, custom endpoints,
 #                          model speed, memory, ...)
@@ -20,19 +21,24 @@
 set -e
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
-src="$root/extensions/plan"
-dst="$root/relay/embedded/plan"
+for ext in plan subagent; do
+    src="$root/extensions/$ext"
+    dst="$root/relay/embedded/$ext"
 
-[ -d "$src" ] || { echo "missing $src" >&2; exit 1; }
-rm -rf "$dst"
-mkdir -p "$dst"
-for name in commands.go events.go extension.go i18n.go policy.go steps.go go.mod; do
-    [ -f "$src/$name" ] || { echo "missing $src/$name" >&2; exit 1; }
-    cp "$src/$name" "$dst/$name.txt"
+    [ -d "$src" ] || { echo "missing $src" >&2; exit 1; }
+    rm -rf "$dst"
+    mkdir -p "$dst"
+    (
+        cd "$src" &&
+        find . -type f \( -name '*.go' -o -name 'go.mod' \) ! -name '*_test.go' | sed 's|^\./||' | sort
+    ) | while IFS= read -r rel; do
+        mkdir -p "$dst/$(dirname "$rel")"
+        cp "$src/$rel" "$dst/$rel.txt"
+    done
+    [ -f "$src/README.md" ] && cp "$src/README.md" "$dst/README.md"
+    [ -f "$src/README.zh-CN.md" ] && cp "$src/README.zh-CN.md" "$dst/README.zh-CN.md"
+    echo "embedded: extensions/$ext -> relay/embedded/$ext"
 done
-[ -f "$src/README.md" ] && cp "$src/README.md" "$dst/README.md"
-[ -f "$src/README.zh-CN.md" ] && cp "$src/README.zh-CN.md" "$dst/README.zh-CN.md"
-echo "embedded: extensions/plan -> relay/embedded/plan"
 
 src="$root/extensions/pigkit"
 dst="$root/relay/embedded/pigkit"

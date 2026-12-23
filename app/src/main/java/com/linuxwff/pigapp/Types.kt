@@ -223,6 +223,19 @@ data class UiCommand(val name: String, val description: String = "")
  * may only be disabled, while [deletable] marks a directory that belongs to pig
  * (a source checkout elsewhere must never be deleted from the app).
  */
+data class MarketPlugin(
+    val id: String,
+    val name: String,
+    val version: String = "",
+    val description: String = "",
+    val descriptionEn: String = "",
+    val source: String = "",
+    val author: String = "",
+    val homepage: String = "",
+    val license: String = "",
+    val tags: List<String> = emptyList(),
+)
+
 data class ExtensionRow(
     val kind: String,
     val name: String,
@@ -701,6 +714,13 @@ data class AppUiState(
     val providerRemote: Boolean = false,
     /** Connected relay accepts plugin ZIP/source imports (`ext_import`). */
     val extImportRemote: Boolean = false,
+    /** Connected relay serves the plugin marketplace (`market`). */
+    val marketRemote: Boolean = false,
+    val marketPlugins: List<MarketPlugin> = emptyList(),
+    val marketLoaded: Boolean = false,
+    val marketLoading: Boolean = false,
+    val marketError: String? = null,
+    val marketBusyPlugin: String = "",
     /** A plugin import is uploading/installing. */
     val extensionImportBusy: Boolean = false,
     val extensionImportLabel: String = "",

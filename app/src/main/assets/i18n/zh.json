@@ -228,7 +228,16 @@
     "safeHint": "切换会重启 pig；生效后可在聊天页顶部退出",
     "safeBannerAll": "安全模式：全部扩展已停用",
     "safeBannerUser": "安全模式：仅加载内置扩展",
-    "safeExit": "退出"
+    "safeExit": "退出",
+    "marketTitle": "插件市场",
+    "marketRefresh": "刷新",
+    "marketLoading": "正在获取插件市场…",
+    "marketEmpty": "市场里还没有插件",
+    "marketInstall": "安装",
+    "marketUpdate": "更新",
+    "marketInstalled": "已安装",
+    "marketUninstall": "卸载",
+    "marketUpdateHint": "已安装 v{v}，可更新"
   },
   "header": {
     "cache": "缓存 {rate}%",
@@ -810,7 +819,10 @@
     "unknownCommand": "未知命令 /{command}",
     "usageName": "用法：/name 新名称",
     "wakeOff": "唤醒锁已关闭",
-    "wakeOn": "唤醒锁已开启（锁屏后 CPU 不休眠）"
+    "wakeOn": "唤醒锁已开启（锁屏后 CPU 不休眠）",
+    "marketInstalling": "正在安装 {name}…",
+    "marketInstalled": "已安装 {name}",
+    "marketUninstalled": "已卸载 {name}"
   },
   "tool": {
     "collapse": "收起",
@@ -932,5 +944,8 @@
   "window": {
     "noImage": "无图片",
     "unsupported": "不支持的元素：{type}"
+  },
+  "market": {
+    "failed": "插件市场操作失败"
   }
 }

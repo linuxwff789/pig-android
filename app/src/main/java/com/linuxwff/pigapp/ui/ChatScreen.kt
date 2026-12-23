@@ -9076,6 +9076,10 @@ private fun ExtensionManagerDialog(
         uri?.let(vm::importExtensionDir)
     }
 
+    LaunchedEffect(ui.marketRemote) {
+        if (ui.marketRemote && !ui.marketLoaded && !ui.marketLoading) vm.refreshMarket()
+    }
+
     PackPageDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(ui.uiPack.theme.cornerRadius.dp),
@@ -9119,6 +9123,143 @@ private fun ExtensionManagerDialog(
                 )
                 ui.extensionsError?.let {
                     Text(it, style = MaterialTheme.typography.labelSmall, color = scheme.error)
+                }
+                if (ui.marketRemote) {
+                    HorizontalDivider(color = scheme.outline.copy(alpha = 0.2f))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            packText("ext.marketTitle", "插件市场"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = scheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = { vm.refreshMarket(force = true) },
+                            enabled = !ui.marketLoading,
+                        ) {
+                            ButtonText(
+                                packText("ext.marketRefresh", "刷新"),
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
+                    if (ui.marketLoading && ui.marketPlugins.isEmpty()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                packText("ext.marketLoading", "正在获取插件市场…"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    ui.marketError?.let {
+                        Text(it, style = MaterialTheme.typography.labelSmall, color = scheme.error)
+                    }
+                    if (ui.marketLoaded && ui.marketPlugins.isEmpty() && ui.marketError == null) {
+                        Text(
+                            packText("ext.marketEmpty", "市场里还没有插件"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                    ui.marketPlugins.forEach { plugin ->
+                        val installed = ui.extensions.firstOrNull { row ->
+                            row.kind == "extensions" &&
+                                (row.name.equals(plugin.id, ignoreCase = true) ||
+                                    row.name.equals(plugin.name, ignoreCase = true))
+                        }
+                        val update = installed != null && versionIsNewer(plugin.version, installed.version)
+                        val busy = ui.marketBusyPlugin == plugin.id
+                        Column(Modifier.fillMaxWidth()) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        plugin.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val meta = buildList {
+                                        if (plugin.version.isNotBlank()) add("v" + plugin.version.trimStart('v'))
+                                        if (plugin.author.isNotBlank()) add(plugin.author)
+                                        if (plugin.license.isNotBlank()) add(plugin.license)
+                                    }.joinToString(" · ")
+                                    if (meta.isNotBlank()) {
+                                        Text(
+                                            meta,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = scheme.primary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    val description = if (extLang == I18n.EN) {
+                                        plugin.descriptionEn.ifBlank { plugin.description }
+                                    } else {
+                                        plugin.description
+                                    }
+                                    if (description.isNotBlank()) {
+                                        Text(
+                                            description,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = scheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (update && installed != null) {
+                                        Text(
+                                            packText("ext.marketUpdateHint", "已安装 v{v}，可更新")
+                                                .replace("{v}", installed.version.trimStart('v')),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = scheme.primary,
+                                        )
+                                    }
+                                }
+                                when {
+                                    busy -> CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                    installed == null || update -> OutlinedButton(
+                                        onClick = { vm.installMarketPlugin(plugin) },
+                                        enabled = ui.marketBusyPlugin.isBlank(),
+                                    ) {
+                                        ButtonText(
+                                            if (update) packText("ext.marketUpdate", "更新")
+                                            else packText("ext.marketInstall", "安装"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    }
+                                    else -> Text(
+                                        packText("ext.marketInstalled", "已安装"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = scheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            if (installed != null && installed.source == plugin.source && !installed.builtin) {
+                                TextButton(
+                                    onClick = { vm.uninstallMarketPlugin(plugin) },
+                                    enabled = ui.marketBusyPlugin.isBlank(),
+                                ) {
+                                    ButtonText(
+                                        packText("ext.marketUninstall", "卸载"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = scheme.error,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
                 if (ui.extImportRemote) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -9382,4 +9523,17 @@ private fun ExtensionManagerDialog(
             },
         )
     }
+}
+
+
+private fun versionIsNewer(candidate: String, installed: String): Boolean {
+    if (installed.isBlank()) return false
+    val a = candidate.trim().trimStart('v', 'V').split('.')
+    val b = installed.trim().trimStart('v', 'V').split('.')
+    for (i in 0 until maxOf(a.size, b.size)) {
+        val x = a.getOrNull(i)?.toIntOrNull() ?: 0
+        val y = b.getOrNull(i)?.toIntOrNull() ?: 0
+        if (x != y) return x > y
+    }
+    return false
 }

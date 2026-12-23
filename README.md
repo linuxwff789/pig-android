@@ -117,9 +117,10 @@ Full history: [releases](https://github.com/linuxwff789/pig-android/releases).
 | [development.md](docs/development.md) | Building, running and debugging locally |
 
 Optional Go extensions in this repository: [plan](extensions/plan/README.md)
-(read-only planning mode with a tickable plan card),
-[rtk](extensions/rtk/README.md) (compressed tool output) and
+(read-only planning mode with a tickable plan card) and
 [subagent](extensions/subagent/README.md) (child agents with their own context).
+Extensions not shipped with the relay, such as `rtk`, live in
+[pig-extensions](https://github.com/linuxwff789/pig-extensions).
 
 ## Security
 

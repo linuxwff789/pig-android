@@ -267,17 +267,17 @@ func TestSanitizeRestoredSettings(t *testing.T) {
 	}
 }
 
-func TestBackupSkipsRelayManagedSources(t *testing.T) {
+func TestBackupIncludesAllInstalledPlugins(t *testing.T) {
 	home := t.TempDir()
 	agent := filepath.Join(home, ".pig", "agent")
 	// Relay-managed pigkit root + one managed package, plus a user package
-	// sitting next to it that must survive.
+	// sitting next to it. Every plugin file must be backed up now so a restore
+	// reproduces the plugin set exactly.
 	writeFile(t, filepath.Join(agent, "pigkit", "go.mod"), "module example.com/pigkit\n")
 	writeFile(t, filepath.Join(agent, "pigkit", ".embedded-hash"), "relay")
 	writeFile(t, filepath.Join(agent, "pigkit", "managed", "extension.go"), "package managed")
 	writeFile(t, filepath.Join(agent, "pigkit", "managed", ".embedded-hash"), "relay")
 	writeFile(t, filepath.Join(agent, "pigkit", "mine", "extension.go"), "package mine")
-	// The embedded plan copy is relay-managed; a user extension is not.
 	writeFile(t, filepath.Join(agent, "extensions", "plan", "extension.go"), "package plan")
 	writeFile(t, filepath.Join(agent, "extensions", "plan", ".embedded-hash"), "relay")
 	writeFile(t, filepath.Join(agent, "extensions", "pi-permission-system", "config.json"), "{}")
@@ -303,22 +303,60 @@ func TestBackupSkipsRelayManagedSources(t *testing.T) {
 	joined := strings.Join(names, "\n")
 	for _, want := range []string{
 		".pig/agent/pigkit/mine/extension.go",
+		".pig/agent/pigkit/managed/extension.go",
+		".pig/agent/pigkit/managed/.embedded-hash",
+		".pig/agent/pigkit/go.mod",
+		".pig/agent/pigkit/.embedded-hash",
+		".pig/agent/extensions/plan/extension.go",
+		".pig/agent/extensions/plan/.embedded-hash",
 		".pig/agent/extensions/pi-permission-system/config.json",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("%q missing from archive:\n%s", want, joined)
 		}
 	}
-	for _, unwanted := range []string{
-		".pig/agent/pigkit/managed/",
-		".pig/agent/pigkit/go.mod",
-		".pig/agent/pigkit/.embedded-hash",
-		".pig/agent/extensions/plan/",
-		".embedded-hash",
-	} {
-		if strings.Contains(joined, unwanted) {
-			t.Fatalf("%q should not be archived:\n%s", unwanted, joined)
+}
+
+func TestExternalPluginBackupRestore(t *testing.T) {
+	home := t.TempDir()
+	agent := filepath.Join(home, ".pig", "agent")
+	extDir := filepath.Join(home, "dev", "plugins", "rtk")
+	writeFile(t, filepath.Join(extDir, "extension.go"), "package rtk")
+	writeFile(t, filepath.Join(extDir, "go.mod"), "module rtk")
+	// node_modules is skipped from the snapshot and must survive a restore.
+	writeFile(t, filepath.Join(extDir, "node_modules", "x.js"), "ignored")
+	writeFile(t, filepath.Join(agent, "settings.json"), `{"packages":["../../dev/plugins/rtk"]}`)
+
+	s := testSession(t, home)
+	filter := s.newBackupFilter(true, true)
+	manifest, _, _ := filter.buildManifest(nil)
+	if _, ok := manifest.Files[".pig/agent/.external-plugins/rtk-"+externalRootID("dev/plugins/rtk")[len("rtk-"):]+"/extension.go"]; !ok && len(manifest.Files) == 0 {
+		t.Fatal("no files in manifest")
+	}
+	var buf bytes.Buffer
+	if _, _, err := filter.writePackage(&buf, backupArchiveMeta{
+		Version: backupManifestVersion, Kind: backupKindFull, Created: 1,
+		External: filter.externalMeta(),
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Restore on a fresh device; the plugin must return to its original path.
+	home2 := t.TempDir()
+	archive := filepath.Join(home2, "a.tar.gz")
+	if err := os.WriteFile(archive, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := extractArchive(archive, home2); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"dev/plugins/rtk/extension.go", "dev/plugins/rtk/go.mod"} {
+		if _, err := os.Stat(filepath.Join(home2, rel)); err != nil {
+			t.Fatalf("restored external plugin file %s missing: %v", rel, err)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(home2, "dev/plugins/rtk/node_modules/x.js")); !os.IsNotExist(err) {
+		t.Fatalf("skipped node_modules unexpectedly restored")
 	}
 }
 

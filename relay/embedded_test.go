@@ -23,6 +23,38 @@ func TestEmbeddedPlanFilesAreComplete(t *testing.T) {
 	}
 }
 
+func TestEmbeddedSubagentFilesAreComplete(t *testing.T) {
+	files, hash, err := embeddedSubagentFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"extension.go", "go.mod", "README.md"} {
+		if len(files[name]) == 0 {
+			t.Fatalf("%s missing from the embedded subagent extension", name)
+		}
+	}
+	if len(hash) != 64 {
+		t.Fatalf("hash = %q, want 64 hex chars", hash)
+	}
+}
+
+func TestExtractEmbeddedSubagentWritesSources(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "extensions", "subagent")
+	hash, err := extractEmbeddedExtension(target, embeddedSubagent, embeddedSubagentDir, embeddedPlanHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hash == "" {
+		t.Fatal("empty hash")
+	}
+	if _, err := os.Stat(filepath.Join(target, "extension.go")); err != nil {
+		t.Fatalf("extension.go not written: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(target, embeddedPlanHash)); err != nil {
+		t.Fatalf("marker not written: %v", err)
+	}
+}
+
 func TestExtractEmbeddedPlanSyncsAndCleansUp(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "pig-plan")
 	if err := os.MkdirAll(target, 0o755); err != nil {

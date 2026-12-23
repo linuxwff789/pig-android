@@ -1,4 +1,4 @@
-module github.com/linuxwff789/pig-android/extensions/rtk
+module github.com/linuxwff789/pig-android/extensions/subagent
 
 go 1.26
 

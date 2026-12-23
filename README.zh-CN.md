@@ -108,8 +108,9 @@ Termux 让属性生效，然后安装 APK 并授予
 | [development.zh-CN.md](docs/development.zh-CN.md) | 本地构建、运行与调试 |
 
 仓库里还有几个可选的 Go 扩展：[plan](extensions/plan/README.zh-CN.md)（只读规划
-模式，带可打勾的计划卡片）、[rtk](extensions/rtk/README.zh-CN.md)（压缩工具输出）
-和 [subagent](extensions/subagent/README.zh-CN.md)（拥有独立上下文的子 agent）。
+模式，带可打勾的计划卡片）和 [subagent](extensions/subagent/README.zh-CN.md)
+（拥有独立上下文的子 agent）。未随 relay 分发的插件（如 `rtk`）放在
+[pig-extensions](https://github.com/linuxwff789/pig-extensions)。
 
 ## 安全
 

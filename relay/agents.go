@@ -135,6 +135,11 @@ type session struct {
 
 	// One backup/restore at a time; see backup.go.
 	transfer transferState
+	// Market index cache; see market.go.
+	marketMu     sync.Mutex
+	marketAt     time.Time
+	marketSource string
+	marketCached *marketIndex
 	// extImportMu serializes plugin imports (zip extraction + `pig install`)
 	// so two imports cannot race settings.json or the extract directory.
 	extImportMu sync.Mutex
@@ -1997,6 +2002,7 @@ func (s *session) handleClientLine(line []byte) {
 		Window      *int           `json:"contextWindow"`
 		Limit       *int           `json:"limit"`
 		Source      string         `json:"source"`
+		Plugin      string         `json:"plugin"`
 		Enabled     *bool          `json:"enabled"`
 		Delete      *bool          `json:"delete"`
 		Force       bool           `json:"force"`
@@ -2289,6 +2295,12 @@ func (s *session) handleClientLine(line []byte) {
 		s.endExtensionImport(head.ID, head.Sha256)
 	case "relay_ext_import_url":
 		s.importExtensionSource(head.ID, head.Source)
+	case "relay_market_index":
+		s.sendMarketIndex(head.ID, head.Force)
+	case "relay_market_install":
+		s.installMarketPlugin(head.ID, head.Plugin)
+	case "relay_market_uninstall":
+		s.uninstallMarketPlugin(head.ID, head.Plugin, head.Source)
 	case "relay_providers":
 		s.sendProviders(head.ID)
 	case "relay_provider_save":
@@ -2766,9 +2778,11 @@ func (s *session) builtinExtensionDirs() []string {
 			}
 		}
 	}
-	plan := filepath.Join(s.agentDir(), "extensions", "plan")
-	if _, err := os.Stat(filepath.Join(plan, "extension.go")); err == nil {
-		dirs = append(dirs, plan)
+	for _, name := range []string{"plan", "subagent"} {
+		dir := filepath.Join(s.agentDir(), "extensions", name)
+		if _, err := os.Stat(filepath.Join(dir, "extension.go")); err == nil {
+			dirs = append(dirs, dir)
+		}
 	}
 	return dirs
 }

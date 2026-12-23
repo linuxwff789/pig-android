@@ -66,6 +66,15 @@ app 的设计目标是能在锁屏、Doze 和进程被杀后存活：
   固定尺寸。它还有一个自定义自动压缩阈值（预设 50–80%），以及显示 App 版本并
   检查 GitHub 发布更新的「关于」区。
 
+## 插件市场
+
+插件页有**插件市场**区域。relay 拉取静态 `market.json` 索引（默认
+`https://raw.githubusercontent.com/linuxwff789/pig-extensions/main/market.json`，
+可用 `PIG_MARKET_URL` 覆盖），缓存 6 小时，并通过与粘贴 `git:`/`https:`/`npm:`
+链接相同的 `pig install` 流程安装。只接受远程来源，拒绝本地路径和 `http://`。
+已安装条目显示版本/更新状态，市场安装的版本记录在
+`~/.pig/agent/market-state.json`。
+
 ## 备份、恢复与卸载
 
 设置 → **备份与维护** 可以把整个 Termux 端安装搬走，也可以把它删掉。App 从不

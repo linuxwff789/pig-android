@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 )
@@ -47,12 +46,21 @@ type backupManifest struct {
 
 // backupArchiveMeta is the metadata header written first in each archive.
 type backupArchiveMeta struct {
-	Version int      `json:"version"`
-	Kind    string   `json:"kind"`
-	Base    string   `json:"base,omitempty"`
-	Parent  string   `json:"parent,omitempty"`
-	Created int64    `json:"created"`
-	Deleted []string `json:"deleted,omitempty"`
+	Version  int                  `json:"version"`
+	Kind     string               `json:"kind"`
+	Base     string               `json:"base,omitempty"`
+	Parent   string               `json:"parent,omitempty"`
+	Created  int64                `json:"created"`
+	Deleted  []string             `json:"deleted,omitempty"`
+	External []backupExternalRoot `json:"external,omitempty"`
+}
+
+// backupExternalRoot maps a snapshot under .pig/agent/.external-plugins/<id>
+// back to its original home-relative path after restore.
+type backupExternalRoot struct {
+	ID      string `json:"id"`
+	RelPath string `json:"path"`
+	Dir     bool   `json:"dir"`
 }
 
 type backupState struct {
@@ -137,15 +145,7 @@ func (f backupFilter) buildManifest(prev *backupManifest) (*backupManifest, map[
 		Files:   make(map[string]backupFileMeta),
 	}
 	changed := make(map[string]bool)
-	_, _, _ = f.walk(func(path string, info os.FileInfo) error {
-		rel, err := filepath.Rel(f.home, path)
-		if err != nil {
-			return nil
-		}
-		rel = filepath.ToSlash(rel)
-		if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
-			return nil
-		}
+	_, _, _ = f.walk(func(rel, path string, info os.FileInfo) error {
 		meta, err := hashBackupFile(path)
 		if err != nil {
 			// The file vanished between walk and read (a session being rotated),
@@ -203,15 +203,7 @@ func (f backupFilter) writePackage(w io.Writer, meta backupArchiveMeta, include 
 		return 0, nil, err
 	}
 	archived = make(map[string]bool)
-	_, _, err = f.walk(func(path string, info os.FileInfo) error {
-		rel, err := filepath.Rel(f.home, path)
-		if err != nil {
-			return nil
-		}
-		rel = filepath.ToSlash(rel)
-		if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
-			return nil
-		}
+	_, _, err = f.walk(func(rel, path string, info os.FileInfo) error {
 		if include != nil && !include[rel] {
 			return nil
 		}

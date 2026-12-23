@@ -823,8 +823,17 @@ func TestMainServesAndStops(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if frame := readJSONFrame(t, reader); frame["type"] != "relay_hello" {
-		t.Fatalf("hello: %#v", frame)
+	var helloFrame map[string]any
+	for {
+		frame := readJSONFrame(t, reader)
+		if frame["type"] == "relay_log" {
+			continue
+		}
+		helloFrame = frame
+		break
+	}
+	if helloFrame["type"] != "relay_hello" {
+		t.Fatalf("hello: %#v", helloFrame)
 	}
 	if _, err := conn.Write([]byte(`{"type":"relay_ping","id":"p"}` + "\n")); err != nil {
 		t.Fatal(err)

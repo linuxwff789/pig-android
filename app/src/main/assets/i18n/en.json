@@ -228,7 +228,16 @@
     "safeHint": "Switching restarts pig; leave it from the banner at the top of the chat.",
     "safeBannerAll": "Safe mode: all extensions are off",
     "safeBannerUser": "Safe mode: bundled extensions only",
-    "safeExit": "Leave"
+    "safeExit": "Leave",
+    "marketTitle": "Plugin market",
+    "marketRefresh": "Refresh",
+    "marketLoading": "Loading plugin market…",
+    "marketEmpty": "No plugins in the market yet",
+    "marketInstall": "Install",
+    "marketUpdate": "Update",
+    "marketInstalled": "Installed",
+    "marketUninstall": "Uninstall",
+    "marketUpdateHint": "v{v} installed — update available"
   },
   "header": {
     "cache": "Cache {rate}%",
@@ -810,7 +819,10 @@
     "unknownCommand": "Unknown command /{command}",
     "usageName": "Usage: /name new name",
     "wakeOff": "Wake lock disabled",
-    "wakeOn": "Wake lock enabled (CPU stays awake when locked)"
+    "wakeOn": "Wake lock enabled (CPU stays awake when locked)",
+    "marketInstalling": "Installing {name}…",
+    "marketInstalled": "Installed {name}",
+    "marketUninstalled": "Uninstalled {name}"
   },
   "tool": {
     "collapse": "Collapse",
@@ -932,5 +944,8 @@
   "window": {
     "noImage": "No image",
     "unsupported": "Unsupported element: {type}"
+  },
+  "market": {
+    "failed": "Plugin market request failed"
   }
 }
