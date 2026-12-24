@@ -63,7 +63,7 @@ func (s *session) fetchMarketIndex(force bool) (*marketIndex, string, error) {
 	}
 	s.marketMu.Unlock()
 
-	client := &http.Client{Timeout: marketFetchTimeout}
+	client := dnsHTTPClient(marketFetchTimeout)
 	resp, err := client.Get(source)
 	if err != nil {
 		return nil, source, fmt.Errorf("获取插件市场索引失败: %w", err)

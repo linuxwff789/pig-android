@@ -128,6 +128,13 @@ func lookupHost(ctx context.Context, host string) ([]string, error) {
 // providerHTTPClient is the client every provider request uses. Its dialer
 // resolves names itself so it does not depend on /etc/resolv.conf existing.
 func providerHTTPClient() *http.Client {
+	return dnsHTTPClient(providerFetchTimeout)
+}
+
+// dnsHTTPClient builds an HTTP client whose dialer resolves names through
+// lookupHost, so callers outside provider management (the plugin market) get
+// the same public-DNS fallback when /etc/resolv.conf is missing.
+func dnsHTTPClient(timeout time.Duration) *http.Client {
 	dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
 	transport := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
@@ -156,5 +163,5 @@ func providerHTTPClient() *http.Client {
 		TLSHandshakeTimeout: 15 * time.Second,
 		IdleConnTimeout:     90 * time.Second,
 	}
-	return &http.Client{Timeout: providerFetchTimeout, Transport: transport}
+	return &http.Client{Timeout: timeout, Transport: transport}
 }
