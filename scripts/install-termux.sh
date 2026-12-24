@@ -533,10 +533,19 @@ fi
 
 # `success:true` alone is not enough: a fresh pig replies with the built-ins
 # even when /plan and the pigkit commands are missing. Check the paths that
-# matter, then probe again after a repair attempt.
+# matter, then probe again after a repair attempt. A user who disabled the
+# bundled plan extension in the app keeps it out of get_extensions on purpose;
+# that is not a build failure.
+plan_disabled=0
+disabled_packages="$HOME/.pig/agent/android-disabled-packages.json"
+if [ -f "$disabled_packages" ] && grep -q 'auto:extensions:plan' "$disabled_packages" 2>/dev/null; then
+    plan_disabled=1
+fi
 probe_ok() {
     case "$probe" in *'"success":true'*) ;; *) return 1 ;; esac
-    case "$probe" in *'/plan"'*) ;; *) return 1 ;; esac
+    if [ "$plan_disabled" = 0 ]; then
+        case "$probe" in *'/plan"'*) ;; *) return 1 ;; esac
+    fi
     case "$probe" in *'provider-ui"'*) ;; *) return 1 ;; esac
     case "$probe" in *'custom-endpoints"'*) ;; *) return 1 ;; esac
     return 0
@@ -548,7 +557,7 @@ if probe_ok; then
     say "extensions load"
 else
     printf '!! pig is missing the bundled extensions. Until this is\n'
-    printf '!! fixed the app has no /provider-ui, /endpoints or /plan.\n'
+    printf '!! fixed the app has no /provider-ui or /endpoints (or /plan).\n'
     printf '%s\n' "$probe" | tail -6
     say "rebuilding them: pig reload + pig update --extensions"
     pig reload >/dev/null 2>&1 || true
