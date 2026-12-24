@@ -136,6 +136,17 @@ class AppViewModel @JvmOverloads constructor(
     }
     private data class PendingImageRef(val messageIds: MutableSet<String>, val mimeType: String)
     private val pendingImageRefs = HashMap<String, PendingImageRef>()
+    private var imageRepairJob: Job? = null
+    private var lastImageRepairAt = 0L
+
+    /** Drop in-flight ref bookkeeping when the connection/session changes: a
+     *  response that died with the old socket must not leave its refs marked
+     *  pending forever. Rows rebuilt by the next get_messages request again. */
+    private fun resetImageRequests() {
+        pendingImageRefs.clear()
+        imageRepairJob?.cancel()
+        imageRepairJob = null
+    }
 
     /** History search results; the drawer renders them under the session list. */
     var searchHits by mutableStateOf<List<SearchHit>>(emptyList())
@@ -415,6 +426,7 @@ class AppViewModel @JvmOverloads constructor(
                     // stale extension UI around while the socket is down.
                     resetExtensionViews()
                 }
+                if (!connected) resetImageRequests()
             }
         }
         viewModelScope.launch {
@@ -4691,6 +4703,26 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    /**
+     * A ref the relay could not serve usually means the cache was evicted and
+     * the relay failed to rehydrate it. Re-read the history once so
+     * rewriteHistoryImages re-extracts the inline base64 and rows get fresh
+     * refs; throttled so a genuinely broken image cannot loop.
+     */
+    private fun scheduleImageRepair() {
+        if (!client.connected.value || ui.historyLoading || awaitingNewSession) return
+        val now = System.currentTimeMillis()
+        if (now - lastImageRepairAt < IMAGE_REPAIR_COOLDOWN_MS) return
+        lastImageRepairAt = now
+        imageRepairJob?.cancel()
+        imageRepairJob = viewModelScope.launch {
+            delay(250)
+            if (!client.connected.value || ui.historyLoading || awaitingNewSession) return@launch
+            AppLog.event("images", "repairing missing refs via get_messages")
+            requestMessages(historyWindow)
+        }
+    }
+
     private fun handleImageData(event: JSONObject) {
         val images = event.optJSONArray("images")
         val failed = event.optJSONArray("missing")
@@ -4709,6 +4741,7 @@ class AppViewModel @JvmOverloads constructor(
                 update(id) { it.copy(failedRefs = it.failedRefs + dead) }
             }
             AppLog.event("images", "relay reported ${dead.size} unavailable ref(s)")
+            scheduleImageRepair()
         }
         if (images == null || images.length() == 0) return
         val entries = ArrayList<Pair<String, String>>(images.length())
@@ -4809,6 +4842,8 @@ class AppViewModel @JvmOverloads constructor(
     private fun doSwitch(path: String) {
         if (path == ui.sessionFile) return
         sessionEpoch++
+        resetImageRequests()
+        lastImageRepairAt = 0L
         markVisited(path)
         desiredSessionPath = path
         restorePending = false
@@ -4863,6 +4898,8 @@ class AppViewModel @JvmOverloads constructor(
         saveDrafts(force = true)
         currentAssistant = null
         toolPartialRaw.clear()
+        resetImageRequests()
+        lastImageRepairAt = 0L
         clearLive()
         resetTurnStats()
         pendingToolPartials.clear()
@@ -6181,6 +6218,8 @@ class AppViewModel @JvmOverloads constructor(
                     }
                 }
                 historyCursorRemote = historyBeforeRemote
+                resetImageRequests()
+                lastImageRepairAt = 0L
                 // A new relay sends `relay_install` before this hello. While
                 // the installer is running the setup dialog has to stay open;
                 // an old relay cannot report stages, so its hello closes it.
@@ -8233,6 +8272,7 @@ class AppViewModel @JvmOverloads constructor(
             }
         }
         messages = items
+        pendingImageRefs.clear()
         rememberHistory(path, window, hasOlder)
         bindResumedAssistant()
     }
@@ -9165,6 +9205,9 @@ private const val IMAGE_REF_PIXEL_BUDGET = 12_000_000L
 /** Keepalive cadence: fast while the user is watching, slow in the background. */
 private const val PING_FOREGROUND_MS = 4_000L
 private const val PING_BACKGROUND_MS = 30_000L
+
+/** Minimum gap between automatic history reloads for missing image refs. */
+private const val IMAGE_REPAIR_COOLDOWN_MS = 20_000L
 
 /** How many messages the manual tail verify asks for. */
 private const val TAIL_VERIFY_LIMIT = 3

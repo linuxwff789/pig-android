@@ -16,13 +16,17 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
 const (
-	imageCacheDirName = "images"
+	imageCacheDirName    = "images"
+	imageRefCacheDirName = "image-refs"
+	rewriteDiskMaxBytes  = 16 << 20
 	// One image block above this is left inline: a client that cannot fetch
 	// refs must still be able to display it. The app refuses to decode a
 	// base64 payload above 8,000,000 characters (MAX_IMAGE_B64_CHARS), and a
@@ -49,6 +53,7 @@ const (
 )
 
 var imageCacheWrites atomic.Int64
+var imagePruneInFlight atomic.Bool
 
 // imageSendMu serializes relay_image_get answers: assembling a batch holds
 // the raw bytes, the base64 string and the marshalled frame at the same
@@ -95,8 +100,11 @@ func (s *session) storeImage(data, mimeType string) (map[string]any, bool) {
 			return nil, false
 		}
 		if imageCacheWrites.Add(1)%imageCachePruneEvery == 0 {
-			s.pruneImageCache()
+			s.scheduleImageCachePrune()
 		}
+	} else {
+		// Touch on reuse so the mtime prune is an approximate LRU.
+		touchImageBlob(path)
 	}
 	if mimeType == "" {
 		mimeType = "image/png"
@@ -124,19 +132,31 @@ func (s *session) rewriteHistoryImages(messages []json.RawMessage) []json.RawMes
 	return out
 }
 
-func (s *session) rewriteMessageImages(message json.RawMessage) json.RawMessage {
-	// A page overlaps the previous one (the window only grows), so the same
-	// inline base64 blocks were decoded and hashed again on every page. The
-	// rewrite is a pure function of the message bytes, so memoizing by content
-	// digest turns the O(n²) re-hash into one pass per message.
-	sum := sha256.Sum256(message)
-	rewriteCacheMu.Lock()
-	cached, ok := rewriteCache[sum]
-	rewriteCacheMu.Unlock()
-	if ok {
-		return cached
+func (s *session) imageRefCacheDir() string {
+	return filepath.Join(s.cwd, ".pig", "cache", imageRefCacheDirName)
+}
+
+func (s *session) cachedRewrittenMessage(sum [32]byte) (json.RawMessage, bool) {
+	path := filepath.Join(s.imageRefCacheDir(), hex.EncodeToString(sum[:]))
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 || len(raw) > rewriteDiskMaxBytes || !json.Valid(raw) {
+		return nil, false
 	}
-	out := s.rewriteMessageImagesFresh(message)
+	touchImageBlob(path)
+	return raw, true
+}
+
+func (s *session) saveRewrittenMessage(sum [32]byte, out json.RawMessage) {
+	if len(out) > rewriteDiskMaxBytes {
+		return
+	}
+	path := filepath.Join(s.imageRefCacheDir(), hex.EncodeToString(sum[:]))
+	// Called only after a memory+disk cache miss, so an existing file here is
+	// corrupt/stale and must be replaced rather than touched.
+	_ = writeFileAtomic(path, out)
+}
+
+func rememberRewrittenMessage(sum [32]byte, out json.RawMessage) {
 	rewriteCacheMu.Lock()
 	if len(rewriteCache) >= rewriteCacheEntries {
 		// Reset instead of an LRU: the next page refills it and a transcript
@@ -145,6 +165,33 @@ func (s *session) rewriteMessageImages(message json.RawMessage) json.RawMessage 
 	}
 	rewriteCache[sum] = out
 	rewriteCacheMu.Unlock()
+}
+
+func (s *session) rewriteMessageImages(message json.RawMessage) json.RawMessage {
+	// A page overlaps the previous one (the window only grows), so the same
+	// inline base64 blocks were decoded and hashed again on every page. The
+	// rewrite is a pure function of the message bytes, so memoizing by content
+	// digest turns the O(n²) re-hash into one pass per message. The disk copy
+	// survives relay restarts; if the blob cache was pruned meanwhile, the ref
+	// is still valid because relay_image_get rehydrates it from the session.
+	sum := sha256.Sum256(message)
+	rewriteCacheMu.Lock()
+	cached, ok := rewriteCache[sum]
+	rewriteCacheMu.Unlock()
+	if ok {
+		return cached
+	}
+	if disk, ok := s.cachedRewrittenMessage(sum); ok {
+		rememberRewrittenMessage(sum, disk)
+		return disk
+	}
+	out := s.rewriteMessageImagesFresh(message)
+	rememberRewrittenMessage(sum, out)
+	// Do not duplicate unchanged messages (e.g. an image too large to turn
+	// into a ref); those would waste cache space for no benefit.
+	if !bytes.Equal(out, message) {
+		s.saveRewrittenMessage(sum, out)
+	}
 	return out
 }
 
@@ -207,6 +254,107 @@ func (s *session) rewriteMessageImagesFresh(message json.RawMessage) json.RawMes
 	return out
 }
 
+// rememberImageRefs maps refs served for one session back to that file so a
+// pruned cache blob can be re-extracted from the inline base64 on demand.
+func (s *session) rememberImageRefs(path string, messages []json.RawMessage) {
+	if path == "" || len(messages) == 0 {
+		return
+	}
+	refs := make([]string, 0, 4)
+	for _, message := range messages {
+		if !bytes.Contains(message, []byte(`"type":"image"`)) &&
+			!bytes.Contains(message, []byte(`"type": "image"`)) {
+			continue
+		}
+		if !bytes.Contains(message, []byte(`"ref"`)) {
+			continue
+		}
+		var doc struct {
+			Content []struct {
+				Type string `json:"type"`
+				Ref  string `json:"ref"`
+			} `json:"content"`
+		}
+		if json.Unmarshal(message, &doc) != nil {
+			continue
+		}
+		for _, block := range doc.Content {
+			if block.Type == "image" && validImageRef(block.Ref) {
+				refs = append(refs, block.Ref)
+			}
+		}
+	}
+	if len(refs) == 0 {
+		return
+	}
+	s.imageRefMu.Lock()
+	if s.imageRefPaths == nil {
+		s.imageRefPaths = map[string]string{}
+	}
+	for _, ref := range refs {
+		s.imageRefPaths[ref] = path
+	}
+	s.imageRefMu.Unlock()
+}
+
+func (s *session) imageSourcePath(ref string) string {
+	s.imageRefMu.Lock()
+	defer s.imageRefMu.Unlock()
+	return s.imageRefPaths[ref]
+}
+
+// rehydrateImageBlob rebuilds a missing cache file from the inline base64 in
+// the session that produced the ref. It returns true once the blob is on disk.
+func (s *session) rehydrateImageBlob(ref string) bool {
+	if !validImageRef(ref) {
+		return false
+	}
+	path := s.imageSourcePath(ref)
+	if path == "" {
+		path = s.activePathValue()
+	}
+	if path == "" {
+		return false
+	}
+	for _, message := range s.cachedMessages(path) {
+		if !bytes.Contains(message, []byte(`"type":"image"`)) &&
+			!bytes.Contains(message, []byte(`"type": "image"`)) {
+			continue
+		}
+		var doc struct {
+			Content []struct {
+				Type     string `json:"type"`
+				Data     string `json:"data"`
+				MimeType string `json:"mimeType"`
+			} `json:"content"`
+		}
+		if json.Unmarshal(message, &doc) != nil {
+			continue
+		}
+		for _, block := range doc.Content {
+			if block.Type != "image" || block.Data == "" {
+				continue
+			}
+			raw, err := base64.StdEncoding.DecodeString(block.Data)
+			if err != nil || len(raw) == 0 || len(raw) > maxImageRefBytes {
+				continue
+			}
+			sum := sha256.Sum256(raw)
+			if hex.EncodeToString(sum[:]) != ref {
+				continue
+			}
+			if err := os.MkdirAll(s.imageCacheDir(), 0o700); err != nil {
+				return false
+			}
+			if err := writeFileAtomic(filepath.Join(s.imageCacheDir(), ref), raw); err != nil {
+				return false
+			}
+			return true
+		}
+	}
+	return false
+}
+
 // sendImages answers relay_image_get. Each ref is a file the relay wrote
 // itself; refs are re-validated so a client cannot read arbitrary paths. The
 // answer is split into several frames when the base64 payload passes
@@ -234,18 +382,28 @@ func (s *session) sendImages(id any, refs []string) {
 			continue
 		}
 		path := filepath.Join(s.imageCacheDir(), ref)
-		info, err := os.Stat(path)
-		if err != nil || info.Size() <= 0 || info.Size() > maxImageRefBytes {
+		readBlob := func() []byte {
+			info, err := os.Stat(path)
+			if err != nil || info.Size() <= 0 || info.Size() > maxImageRefBytes {
+				return nil
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil || len(raw) == 0 {
+				return nil
+			}
+			return raw
+		}
+		raw := readBlob()
+		if raw == nil && s.rehydrateImageBlob(ref) {
+			raw = readBlob()
+		}
+		if raw == nil {
 			// Without an explicit miss the app cannot tell a lost ref from
 			// one still in flight, and the row would spin forever.
 			missing = append(missing, ref)
 			continue
 		}
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			missing = append(missing, ref)
-			continue
-		}
+		touchImageBlob(path)
 		encoded := base64.StdEncoding.EncodeToString(raw)
 		if batchBytes+len(encoded) > maxImageFrameBytes {
 			flush()
@@ -271,11 +429,39 @@ func (s *session) imageCacheBytes() int64 {
 	return total
 }
 
-// pruneImageCache evicts the oldest files once the cache is over budget. Pig
-// still has every picture inline in its session file, so an evicted ref is
-// rebuilt on the next get_messages rather than lost.
+func touchImageBlob(path string) {
+	now := time.Now()
+	_ = os.Chtimes(path, now, now)
+}
+
+// imageCacheLimitBytes reads PIG_IMAGE_CACHE_MB (fractions allowed) so the
+// cache cap can be tuned without rebuilding; 128 MiB otherwise.
+func imageCacheLimitBytes() int64 {
+	if raw := strings.TrimSpace(os.Getenv("PIG_IMAGE_CACHE_MB")); raw != "" {
+		if mb, err := strconv.ParseFloat(raw, 64); err == nil && mb > 0 && mb <= 65536 {
+			return int64(mb * 1024 * 1024)
+		}
+	}
+	return maxImageCacheBytes
+}
+
+// scheduleImageCachePrune moves the directory scan/deletes off the request
+// path. Concurrent callers coalesce into one run.
+func (s *session) scheduleImageCachePrune() {
+	if !imagePruneInFlight.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer imagePruneInFlight.Store(false)
+		s.pruneImageCache()
+	}()
+}
+
+// pruneImageCache evicts the least recently used files once the cache is over
+// budget. Pig still has every picture inline in its session file, so an
+// evicted ref is rebuilt (or rehydrated on demand) rather than lost.
 func (s *session) pruneImageCache() {
-	s.pruneImageCacheTo(maxImageCacheBytes)
+	s.pruneImageCacheTo(imageCacheLimitBytes())
 }
 
 // pruneImageCacheTo is the testable form: everything under limit stays.

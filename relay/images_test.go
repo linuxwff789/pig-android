@@ -359,3 +359,124 @@ func TestFitHistoryRefModePagesPastInlineImageBudget(t *testing.T) {
 			got.Data.HistoryStart, len(got.Data.Messages))
 	}
 }
+
+func resetRewriteCacheForTest() {
+	rewriteCacheMu.Lock()
+	rewriteCache = map[[32]byte]json.RawMessage{}
+	rewriteCacheMu.Unlock()
+}
+
+func TestImageSendRehydratesPrunedBlob(t *testing.T) {
+	s, reader := testSessionWithConn(t)
+	path := filepath.Join(s.sessionsDir, "p", "r.jsonl")
+	raw := []byte("rehydrate-me")
+	data := base64.StdEncoding.EncodeToString(raw)
+	writeFile(t, path, `{"type":"message","message":`+string(imageMessage(data))+`}`+"\n")
+	s.activePath = path
+	sum := sha256.Sum256(raw)
+	ref := hex.EncodeToString(sum[:])
+
+	s.wantHistory("h-rehydrate", 10, "ref")
+	payload := []byte(`{"type":"response","id":"h-rehydrate","command":"get_messages","success":true,"data":{"messages":[]}}`)
+	out := s.fitHistory(payload, path)
+	if !strings.Contains(string(out), `"ref":"`+ref+`"`) {
+		t.Fatalf("fitHistory did not return ref %s: %s", ref, out)
+	}
+	// Simulate the LRU prune deleting the blob.
+	if err := os.Remove(filepath.Join(s.imageCacheDir(), ref)); err != nil {
+		t.Fatal(err)
+	}
+	go s.sendImages("img-rehydrate", []string{ref})
+	frame := readJSONFrame(t, reader)
+	if missing, _ := frame["missing"].([]any); len(missing) != 0 {
+		t.Fatalf("blob was reported missing: %v", frame["missing"])
+	}
+	images, _ := frame["images"].([]any)
+	if len(images) != 1 {
+		t.Fatalf("images = %v, want the rehydrated blob", frame["images"])
+	}
+	if _, err := os.Stat(filepath.Join(s.imageCacheDir(), ref)); err != nil {
+		t.Fatalf("blob was not recreated on disk: %v", err)
+	}
+}
+
+func TestRewriteCachePersistsAcrossRestart(t *testing.T) {
+	s := newTestSession(t)
+	resetRewriteCacheForTest()
+	t.Cleanup(resetRewriteCacheForTest)
+	data := base64.StdEncoding.EncodeToString([]byte("persisted-image"))
+	rawMsg := imageMessage(data)
+	first := s.rewriteHistoryImages([]json.RawMessage{rawMsg})
+	if len(first) != 1 || !strings.Contains(string(first[0]), `"ref"`) {
+		t.Fatalf("rewrite produced no ref: %s", first)
+	}
+	if _, err := os.Stat(s.imageRefCacheDir()); err != nil {
+		t.Fatalf("rewrite cache dir missing: %v", err)
+	}
+	// Drop the blob and the in-memory cache: the next rewrite must come from
+	// the persisted image-refs cache, not re-decode and re-create the blob.
+	entries, err := os.ReadDir(s.imageCacheDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if err := os.Remove(filepath.Join(s.imageCacheDir(), entry.Name())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resetRewriteCacheForTest()
+	second := s.rewriteHistoryImages([]json.RawMessage{rawMsg})
+	if !bytes.Equal(first[0], second[0]) {
+		t.Fatalf("rewritten message changed after restart:\nfirst:  %s\nsecond: %s", first[0], second[0])
+	}
+	entries, _ = os.ReadDir(s.imageCacheDir())
+	if len(entries) != 0 {
+		t.Fatalf("disk rewrite cache missed and re-created %d blob(s)", len(entries))
+	}
+}
+
+func TestImageCacheLimitIsConfigurable(t *testing.T) {
+	t.Setenv("PIG_IMAGE_CACHE_MB", "2.5")
+	if got, want := imageCacheLimitBytes(), int64(2.5*1024*1024); got != want {
+		t.Fatalf("limit = %d, want %d", got, want)
+	}
+	t.Setenv("PIG_IMAGE_CACHE_MB", "")
+	if got := imageCacheLimitBytes(); got != maxImageCacheBytes {
+		t.Fatalf("default limit = %d, want %d", got, maxImageCacheBytes)
+	}
+}
+
+func TestServingTouchesBlobForLruPrune(t *testing.T) {
+	s, reader := testSessionWithConn(t)
+	dir := s.imageCacheDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"old", "mid", "new"}
+	refs := make([]string, len(names))
+	for i := range names {
+		raw := bytes.Repeat([]byte{byte(i + 1)}, 100)
+		sum := sha256.Sum256(raw)
+		ref := hex.EncodeToString(sum[:])
+		refs[i] = ref
+		path := filepath.Join(dir, ref)
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stamp := time.Now().Add(time.Duration(i-3) * time.Hour)
+		if err := os.Chtimes(path, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	go s.sendImages("img-touch", []string{refs[0]})
+	_ = readJSONFrame(t, reader)
+	// Budget 250 bytes: prune to 200 removes one file. The served "old" file
+	// was touched and must survive; "mid" is now the least recently used.
+	s.pruneImageCacheTo(250)
+	if _, err := os.Stat(filepath.Join(dir, refs[0])); err != nil {
+		t.Fatal("served blob was pruned despite being touched")
+	}
+	if _, err := os.Stat(filepath.Join(dir, refs[1])); !os.IsNotExist(err) {
+		t.Fatal("least recently used blob survived pruning")
+	}
+}

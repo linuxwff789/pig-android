@@ -130,6 +130,11 @@ type session struct {
 	// imageModes keeps the imageMode of a pending get_messages request
 	// ("ref" asks for hashes instead of inline base64).
 	imageModes map[string]string
+	// imageRefPaths maps a content hash served to the app back to a session
+	// file that still carries the inline bytes, so an evicted cache blob can
+	// be rehydrated instead of reported missing.
+	imageRefMu    sync.Mutex
+	imageRefPaths map[string]string
 
 	// Recent relay/pig log lines. The app cannot read Termux's stderr, and the
 	// interesting ones (a failed extension build, a pig crash) happen before
@@ -1443,6 +1448,7 @@ func (s *session) syntheticMessages(id any) frame {
 	all := s.cachedMessages(activePath)
 	if imageMode == "ref" {
 		all = s.rewriteHistoryImages(all)
+		s.rememberImageRefs(activePath, all)
 	}
 	start := 0
 	end := len(all)
@@ -1743,6 +1749,7 @@ func (s *session) fitHistory(payload []byte, paths ...string) []byte {
 	// for every larger limit, and older pages can never be reached.
 	if imageMode == "ref" {
 		messages = s.rewriteHistoryImages(messages)
+		s.rememberImageRefs(path, messages)
 	}
 	window, start := clipHistoryRange(messages, limit, before)
 	end := historyRangeEnd(len(messages), before)

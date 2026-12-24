@@ -224,6 +224,14 @@ relay 原样转发它们。app 在收发两个方向上都会渲染：
 或超出预算 —— 会被跳过并显示为 `N 张图片未显示`。
 切换会话时会随对话记录一起丢弃已解码的 bitmap。
 
+在 relay 侧，带 `imageMode: "ref"` 的 `get_messages` 会把内联图片字节写入
+`~/.pig/cache/images/<sha256>` 并返回内容哈希；App 通过 `relay_image_get`
+按需获取可见图片。缓存上限默认 128 MiB（可用 `PIG_IMAGE_CACHE_MB` 覆盖），
+按近似 LRU 的 mtime 在后台异步清理；缺失的 blob 会从会话内联 base64
+按需重建，而不是报告 missing。改写后的消息 JSON 缓存在
+`~/.pig/cache/image-refs` 下，因此 relay 重启不必重新哈希所有截图。
+这两个目录都是派生缓存，不进入备份，可按需重建。
+
 ## 上下文与缓存
 
 头部显示当前上下文百分比/token 数以及累计

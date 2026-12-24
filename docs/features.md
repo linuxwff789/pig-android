@@ -268,6 +268,16 @@ navigable. Oversized blocks — over ~6 MiB of image bytes, more than eight per
 message, or beyond the budget — are skipped and shown as `N 张图片未显示`.
 Switching sessions discards decoded bitmaps with the transcript.
 
+On the relay side, `get_messages` with `imageMode: "ref"` moves inline picture
+bytes into `~/.pig/cache/images/<sha256>` and returns content hashes; the app
+fetches visible pictures with `relay_image_get`. The cache budget defaults to
+128 MiB (override with `PIG_IMAGE_CACHE_MB`), is pruned lazily in the
+background by approximate LRU mtime, and a missing blob is re-extracted from
+the session's inline base64 instead of reported missing. Rewritten message JSON
+is cached under `~/.pig/cache/image-refs`, so a relay restart does not re-hash
+every screenshot. Both directories are derived cache, stay out of backups, and
+are rebuilt on demand.
+
 ## Context and cache
 
 The header shows the current context percentage/tokens and the cumulative
