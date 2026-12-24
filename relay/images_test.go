@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -296,3 +297,65 @@ func TestPruneImageCacheLeavesSmallCacheAlone(t *testing.T) {
 }
 
 var _ = bufio.NewReader
+
+func TestFitHistoryRefModePagesPastInlineImageBudget(t *testing.T) {
+	s, _ := testSessionWithConn(t)
+	path := filepath.Join(s.sessionsDir, "p", "big.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Ten 1 MB screenshots inline exceed the 8 MB raw-frame budget; with refs
+	// rewritten before clipping, the whole transcript must stay reachable.
+	raw := bytes.Repeat([]byte{0x5a}, 1<<20)
+	data := base64.StdEncoding.EncodeToString(raw)
+	entries := make([]string, 0, 70)
+	for i := 0; i < 30; i++ {
+		entries = append(entries, `{"type":"message","message":{"role":"user","content":"early`+fmt.Sprint(i)+`"}}`)
+	}
+	for i := 0; i < 10; i++ {
+		msg := string(imageMessage(data))
+		entries = append(entries, `{"type":"message","message":`+msg+`}`)
+	}
+	for i := 0; i < 30; i++ {
+		entries = append(entries, `{"type":"message","message":{"role":"user","content":"late`+fmt.Sprint(i)+`"}}`)
+	}
+	writeSessionFile(t, path, entries)
+	s.activePath = path
+
+	var got struct {
+		Data struct {
+			Messages     []json.RawMessage `json:"messages"`
+			HistoryStart int               `json:"historyStart"`
+			HistoryTotal int               `json:"historyTotal"`
+		} `json:"data"`
+	}
+	page := func(id string, limit int) []byte {
+		s.wantHistory(id, limit, "ref")
+		payload := []byte(`{"type":"response","id":"` + id + `","command":"get_messages","success":true,"data":{"messages":[]}}`)
+		out := s.fitHistory(payload, path)
+		got = struct {
+			Data struct {
+				Messages     []json.RawMessage `json:"messages"`
+				HistoryStart int               `json:"historyStart"`
+				HistoryTotal int               `json:"historyTotal"`
+			} `json:"data"`
+		}{}
+		if err := json.Unmarshal(out, &got); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(out), data) {
+			t.Fatal("inline base64 survived ref mode")
+		}
+		return out
+	}
+	page("h-first", 40)
+	if got.Data.HistoryTotal != 70 || got.Data.HistoryStart != 30 || len(got.Data.Messages) != 40 {
+		t.Fatalf("first page: start=%d total=%d len=%d, want 30/70/40",
+			got.Data.HistoryStart, got.Data.HistoryTotal, len(got.Data.Messages))
+	}
+	page("h-all", 70)
+	if got.Data.HistoryStart != 0 || len(got.Data.Messages) != 70 {
+		t.Fatalf("later page: start=%d len=%d, want 0/70",
+			got.Data.HistoryStart, len(got.Data.Messages))
+	}
+}

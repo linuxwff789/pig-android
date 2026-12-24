@@ -5484,6 +5484,16 @@ private fun MessageList(
                             listState.layoutInfo.totalItemsCount,
                         )
                         onLoadOlder()
+                        // If loadOlderHistory declines (already at the oldest
+                        // page, or a request was rejected by relay limits)
+                        // loadingHistory never flips, so the effect below
+                        // would leave pullArmed=false forever and later pulls
+                        // would look dead. Re-arm after the gesture settles.
+                        scope.launch {
+                            delay(800)
+                            pulled = 0f
+                            pullArmed = true
+                        }
                     }
                 }
                 return Offset(0f, available.y)

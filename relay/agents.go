@@ -1437,13 +1437,13 @@ func (s *session) syntheticMessages(id any) frame {
 	limit, imageMode, limited := s.takeHistoryLimit(id)
 	activePath := s.activePathValue()
 	all := s.cachedMessages(activePath)
+	if imageMode == "ref" {
+		all = s.rewriteHistoryImages(all)
+	}
 	start := 0
 	window := all
 	if limited {
 		window, start = clipHistory(all, limit)
-	}
-	if imageMode == "ref" {
-		window = s.rewriteHistoryImages(window)
 	}
 	return frame{
 		"type":        "response",
@@ -1692,10 +1692,13 @@ func (s *session) fitHistory(payload []byte, paths ...string) []byte {
 	if len(messages) == 0 {
 		return payload
 	}
-	window, start := clipHistory(messages, limit)
+	// Rewrite screenshots before clipping: otherwise the byte budget counts
+	// multi-megabyte inline base64, pins the window to the same newest suffix
+	// for every larger limit, and older pages can never be reached.
 	if imageMode == "ref" {
-		window = s.rewriteHistoryImages(window)
+		messages = s.rewriteHistoryImages(messages)
 	}
+	window, start := clipHistory(messages, limit)
 	out, err := json.Marshal(struct {
 		Type        string          `json:"type"`
 		ID          json.RawMessage `json:"id"`

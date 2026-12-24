@@ -206,6 +206,11 @@ class AppViewModel @JvmOverloads constructor(
      * the session: the first page is small, pulling at the top doubles it.
      */
     private var historyWindow = HISTORY_PAGE
+    /** Limit sent with the latest get_messages request; committed to
+     *  [historyWindow] only after that reply is applied, so a failed or
+     *  superseded older-page request cannot leave the window advanced past the
+     *  page actually on screen (which made every later pull a no-op). */
+    private var lastMessagesLimit = HISTORY_PAGE
     /** Backoff retries for a failed get_messages; reset by a successful one. */
     private var historyRetries = 0
     private var historyRetryJob: Job? = null
@@ -4352,10 +4357,11 @@ class AppViewModel @JvmOverloads constructor(
         ui = ui.copy(toast = str("toast.repaired", "已补全 {n} 字").replace("{n}", added.toString()))
     }
 
-    private fun requestMessages() {
+    private fun requestMessages(limit: Int = historyWindow) {
         val id = "msgs-${nextId++}"
         lastMessagesRequestId = id
         lastMessagesRequestAt = System.currentTimeMillis()
+        lastMessagesLimit = limit
         lastMessagesEpoch = sessionEpoch
         ui = ui.copy(historyLoading = true)
         client.send(
@@ -4365,7 +4371,7 @@ class AppViewModel @JvmOverloads constructor(
                 // The relay answers with the newest `limit` messages plus
                 // historyStart/historyTotal; the reader pulls another page
                 // each time it reaches the top.
-                .put("limit", historyWindow)
+                .put("limit", limit)
                 // Ask for image hashes instead of inline base64. An older
                 // relay ignores the field and sends base64 as before.
                 .put("imageMode", "ref"),
@@ -4386,7 +4392,7 @@ class AppViewModel @JvmOverloads constructor(
             delay(500L * historyRetries)
             if (!client.connected.value) return@launch
             if (failedId != lastMessagesRequestId) return@launch
-            requestMessages()
+            requestMessages(lastMessagesLimit)
         }
     }
 
@@ -4753,9 +4759,8 @@ class AppViewModel @JvmOverloads constructor(
         // grows in place.
         val target = olderHistoryTarget(historyWindow, historyTotal)
         if (target <= historyWindow) return
-        historyWindow = target
         ui = ui.copy(historyLoadingOlder = true)
-        requestMessages()
+        requestMessages(target)
     }
 
     /** Retry button on the "reading history" screen. */
@@ -7532,7 +7537,7 @@ class AppViewModel @JvmOverloads constructor(
                     historyRetryJob?.cancel()
                     val requestId = responseId
                     val epochAtRequest = lastMessagesEpoch
-                    val windowAtRequest = historyWindow
+                    val windowAtRequest = lastMessagesLimit
                     val pending = pendingToolPartials.toMap()
                     val liveAtRequest = liveActive
                     val live = if (liveAtRequest) liveBuffer.toString() else null
@@ -7574,6 +7579,7 @@ class AppViewModel @JvmOverloads constructor(
                         // messages are not in `build`, so replacing the list
                         // would drop them.
                         if (!liveAtRequest && liveActive) return@launch
+                        historyWindow = windowAtRequest
                         ui = ui.copy(
                             historyHasOlder = historyStart > 0,
                             historyLoading = false,
