@@ -506,3 +506,57 @@ func TestSafeModeArgs(t *testing.T) {
 		}
 	}
 }
+
+func TestFitHistoryCursorPagesPastByteBudget(t *testing.T) {
+	s, _ := testSessionWithConn(t)
+	path := filepath.Join(s.sessionsDir, "p", "huge.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := strings.Repeat("x", 5<<20)
+	entries := []string{
+		`{"type":"message","message":{"role":"user","content":"` + body + `"}}`,
+		`{"type":"message","message":{"role":"user","content":"` + body + `"}}`,
+		`{"type":"message","message":{"role":"user","content":"` + body + `"}}`,
+	}
+	writeSessionFile(t, path, entries)
+	s.activePath = path
+
+	page := func(id string, limit int, before int) (start, end, n int) {
+		if before >= 0 {
+			s.wantHistoryRange(id, limit, "", before)
+		} else {
+			s.wantHistory(id, limit, "")
+		}
+		payload := []byte(`{"type":"response","id":"` + id + `","command":"get_messages","success":true,"data":{"messages":[]}}`)
+		out := s.fitHistory(payload, path)
+		var env struct {
+			Data struct {
+				Messages     []json.RawMessage `json:"messages"`
+				HistoryStart int               `json:"historyStart"`
+				HistoryEnd   int               `json:"historyEnd"`
+				HistoryTotal int               `json:"historyTotal"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(out, &env); err != nil {
+			t.Fatal(err)
+		}
+		if env.Data.HistoryTotal != 3 {
+			t.Fatalf("total = %d, want 3", env.Data.HistoryTotal)
+		}
+		return env.Data.HistoryStart, env.Data.HistoryEnd, len(env.Data.Messages)
+	}
+
+	start, end, n := page("p1", 4, -1)
+	if start != 2 || end != 3 || n != 1 {
+		t.Fatalf("newest page: start=%d end=%d n=%d, want 2/3/1", start, end, n)
+	}
+	start, end, n = page("p2", 4, start)
+	if start != 1 || end != 2 || n != 1 {
+		t.Fatalf("second page: start=%d end=%d n=%d, want 1/2/1", start, end, n)
+	}
+	start, end, n = page("p3", 4, start)
+	if start != 0 || end != 1 || n != 1 {
+		t.Fatalf("third page: start=%d end=%d n=%d, want 0/1/1", start, end, n)
+	}
+}

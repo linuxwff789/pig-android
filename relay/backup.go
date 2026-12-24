@@ -53,7 +53,7 @@ var (
 
 // relayFeatures lets the app hide a button instead of discovering a missing
 // frame with "unknown relay frame".
-var relayFeatures = []string{"backup", "restore", "providers", "install", "archive", "ext_import", "market"}
+var relayFeatures = []string{"backup", "restore", "providers", "install", "archive", "ext_import", "market", "history_before"}
 
 var errTransferCancelled = errors.New("transfer cancelled")
 

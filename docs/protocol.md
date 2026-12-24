@@ -102,23 +102,30 @@ progress".
 
 ## History paging
 
-`get_messages` may carry `limit: N`. pig has no paging of its own, so the relay
-returns the newest N messages itself — from the disk cache when no pig is
-attached for that session, or by trimming pig's reply — and adds two fields to
-`data`:
+`get_messages` may carry `limit: N` and, on relays advertising the
+`history_before` feature, `before: index` (exclusive end of the requested page).
+pig has no paging of its own, so the relay returns a window itself — from the
+disk cache when no pig is attached for that session, or by trimming pig's reply
+— and adds three fields to `data`:
 
 | Field | Meaning |
 | --- | --- |
 | `historyStart` | index of the first returned message in the whole transcript; `0` means nothing older is left |
+| `historyEnd` | index just past the last returned message (the page's exclusive end) |
 | `historyTotal` | how many messages the relay had for that session |
 
-The app opens with 200 messages and asks for 200 more each time the reader reaches the top, clamped to `historyTotal`; it never requests the whole transcript in one page.
+Without `before`, the page is the newest one. With `before`, the page ends at
+that index, so a page cut short by the byte budget can still walk backward one
+page at a time (`before=historyStart` from the previous reply); older App
+versions keep using the growing-`limit` suffix path. Relays advertise
+`history_before` in `relay_hello.features`.
 
 The window is moved back to the `user` message that opened its first turn (at
 most 24 messages) so a page never begins with a `toolResult` whose `toolCall`
 lives on the previous page. A `get_messages` without `limit` is answered whole,
 so older clients are unaffected; the disk fallback also returns the whole
-session, so the app can load every turn.
+session, so the app can load every turn. Images are rewritten to refs before
+the byte budget is applied, so inline base64 screenshots never pin the window.
 
 ## Relay → client
 

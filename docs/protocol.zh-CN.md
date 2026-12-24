@@ -85,16 +85,17 @@ Termux 安装脚本运行时会把进度写到 `~/.pig/install-status.json`：
 
 ## 历史记录分页
 
-`get_messages` 可以携带 `limit: N`。pig 自身没有分页，因此 relay 自己返回最新的 N 条消息——该会话没有 pig 附着时从磁盘缓存取，否则裁剪 pig 的回复——并在 `data` 中增加两个字段：
+`get_messages` 可以携带 `limit: N`；relay 在 `relay_hello.features` 中声明 `history_before` 后，还可以携带 `before: index`（请求页的排他结束位置）。pig 自身没有分页，因此 relay 自己返回一个窗口——该会话没有 pig 附着时从磁盘缓存取，否则裁剪 pig 的回复——并在 `data` 中增加三个字段：
 
 | 字段 | 含义 |
 | --- | --- |
 | `historyStart` | 整个对话记录中第一条返回消息的索引；`0` 表示没有更早的消息了 |
+| `historyEnd` | 最后一条返回消息的后一位索引（该页的排他结束位置） |
 | `historyTotal` | relay 为该会话保存的消息总数 |
 
-App 首次只取 200 条，之后每上滑到顶部再取 200 条，并由 `historyTotal` 收尾；不会一次请求整个会话。
+不带 `before` 时返回最新一页；带 `before` 时该页结束于该索引，因此被字节预算截短的页仍可逐页向更早处前进（下一页用上一回复的 `before=historyStart`）。旧版 App 继续使用不断增大的 `limit` 后缀路径。relay 在 `relay_hello.features` 中通告 `history_before`。
 
-窗口会向前回退到开启其第一轮的 `user` 消息（最多 24 条消息），这样一页绝不会以 `toolResult` 开头而其 `toolCall` 落在上一页。不带 `limit` 的 `get_messages` 会整份应答，因此旧客户端不受影响；磁盘回退同样返回整个会话，App 可以加载全部轮次。
+窗口会向前回退到开启其第一轮的 `user` 消息（最多 24 条消息），这样一页绝不会以 `toolResult` 开头而其 `toolCall` 落在上一页。不带 `limit` 的 `get_messages` 会整份应答，因此旧客户端不受影响；磁盘回退同样返回整个会话，App 可以加载全部轮次。图片在应用字节预算前先改写为 ref，因此内联 base64 截图不会把窗口钉死。
 
 ## relay → 客户端
 

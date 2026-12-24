@@ -123,6 +123,10 @@ type session struct {
 	// client asked for; the reply (pig's or the disk cache's) is cut to it.
 	historyMu     sync.Mutex
 	historyLimits map[string]int
+	// historyBefore keeps the exclusive end index of a cursor page request;
+	// absent means the newest page. It lets byte-budgeted pages walk backward
+	// one page at a time instead of re-reading the same suffix.
+	historyBefore map[string]int
 	// imageModes keeps the imageMode of a pending get_messages request
 	// ("ref" asks for hashes instead of inline base64).
 	imageModes map[string]string
@@ -1434,16 +1438,18 @@ func (s *session) syntheticState(id any) frame {
 }
 
 func (s *session) syntheticMessages(id any) frame {
-	limit, imageMode, limited := s.takeHistoryLimit(id)
+	limit, imageMode, before, limited := s.takeHistoryLimit(id)
 	activePath := s.activePathValue()
 	all := s.cachedMessages(activePath)
 	if imageMode == "ref" {
 		all = s.rewriteHistoryImages(all)
 	}
 	start := 0
+	end := len(all)
 	window := all
 	if limited {
-		window, start = clipHistory(all, limit)
+		window, start = clipHistoryRange(all, limit, before)
+		end = historyRangeEnd(len(all), before)
 	}
 	return frame{
 		"type":        "response",
@@ -1454,6 +1460,7 @@ func (s *session) syntheticMessages(id any) frame {
 		"data": frame{
 			"messages":     window,
 			"historyStart": start,
+			"historyEnd":   end,
 			"historyTotal": len(all),
 		},
 	}
@@ -1473,26 +1480,45 @@ const maxStreamText = 1 << 20
 // parsed on the phone.
 const historyByteBudget = 8 << 20
 
-// clipHistory keeps the newest `limit` messages of a transcript. The window is
-// moved back to the start of the turn that opened it, so a page does not begin
-// with a tool result whose call sits on the previous page.
+// historyRangeEnd clamps a cursor request to the stored transcript. A negative
+// before means the newest page (the legacy growing-window path).
+func historyRangeEnd(total, before int) int {
+	if before < 0 || before > total {
+		return total
+	}
+	return before
+}
+
+// clipHistory keeps the newest `limit` messages of a transcript.
 func clipHistory(messages []json.RawMessage, limit int) ([]json.RawMessage, int) {
-	if len(messages) == 0 {
-		return messages, 0
+	return clipHistoryRange(messages, limit, -1)
+}
+
+// clipHistoryRange returns the page of at most `limit` messages ending before
+// `before` (exclusive; negative means the transcript end). The window is moved
+// back to the start of the turn that opened it, so a page does not begin with a
+// tool result whose call sits on the previous page. Keeping the end fixed is
+// what lets a byte-budgeted page still advance: the caller requests the next
+// page with before=historyStart.
+func clipHistoryRange(messages []json.RawMessage, limit, before int) ([]json.RawMessage, int) {
+	total := len(messages)
+	end := historyRangeEnd(total, before)
+	if end == 0 {
+		return []json.RawMessage{}, 0
 	}
 	start := 0
-	if limit > 0 && len(messages) > limit {
-		start = len(messages) - limit
+	if limit > 0 && end > limit {
+		start = end - limit
 	}
-	// Byte budget: walk back from the newest message while the page still fits.
+	// Byte budget: walk back from the end of this page while it still fits.
 	// One message is always kept, even when it alone exceeds the budget.
-	total := 0
-	byteStart := len(messages)
-	for i := len(messages) - 1; i >= 0; i-- {
-		if total+len(messages[i]) > historyByteBudget && i < len(messages)-1 {
+	bytes := 0
+	byteStart := end
+	for i := end - 1; i >= start; i-- {
+		if bytes+len(messages[i]) > historyByteBudget && i < end-1 {
 			break
 		}
-		total += len(messages[i])
+		bytes += len(messages[i])
 		byteStart = i
 	}
 	if byteStart > start {
@@ -1502,7 +1528,7 @@ func clipHistory(messages []json.RawMessage, limit int) ([]json.RawMessage, int)
 	// let the alignment blow past the byte budget (24 tool results can be
 	// tens of megabytes).
 	windowBytes := 0
-	for i := start; i < len(messages); i++ {
+	for i := start; i < end; i++ {
 		windowBytes += len(messages[i])
 	}
 	for i := 0; i < historyAlignSlack && start > 0; i++ {
@@ -1515,7 +1541,7 @@ func clipHistory(messages []json.RawMessage, limit int) ([]json.RawMessage, int)
 		start--
 		windowBytes += len(messages[start])
 	}
-	return messages[start:], start
+	return messages[start:end], start
 }
 
 // mergeHistory keeps the whole disk transcript and appends the messages pig
@@ -1609,14 +1635,29 @@ func messageRole(raw json.RawMessage) string {
 // wantHistory records the page size (and optional image mode) requested for a
 // get_messages id. The reply is cut when it arrives, whoever produces it.
 func (s *session) wantHistory(id any, limit int, imageMode string) {
+	s.wantHistoryRange(id, limit, imageMode, -1)
+}
+
+// wantHistoryRange records a cursor page request too. before is an exclusive
+// transcript index; negative asks for the newest page.
+func (s *session) wantHistoryRange(id any, limit int, imageMode string, before int) {
 	key := fmt.Sprint(id)
 	s.historyMu.Lock()
 	defer s.historyMu.Unlock()
 	if s.historyLimits == nil || len(s.historyLimits) > 32 {
 		s.historyLimits = map[string]int{}
 		s.imageModes = map[string]string{}
+		s.historyBefore = map[string]int{}
 	}
 	s.historyLimits[key] = limit
+	if before >= 0 {
+		if s.historyBefore == nil {
+			s.historyBefore = map[string]int{}
+		}
+		s.historyBefore[key] = before
+	} else {
+		delete(s.historyBefore, key)
+	}
 	if imageMode == "ref" {
 		if s.imageModes == nil {
 			s.imageModes = map[string]string{}
@@ -1627,15 +1668,20 @@ func (s *session) wantHistory(id any, limit int, imageMode string) {
 	}
 }
 
-func (s *session) takeHistoryLimit(id any) (int, string, bool) {
+func (s *session) takeHistoryLimit(id any) (int, string, int, bool) {
 	key := fmt.Sprint(id)
 	s.historyMu.Lock()
 	defer s.historyMu.Unlock()
 	limit, ok := s.historyLimits[key]
 	mode := s.imageModes[key]
+	before, hasBefore := s.historyBefore[key]
 	delete(s.historyLimits, key)
 	delete(s.imageModes, key)
-	return limit, mode, ok
+	delete(s.historyBefore, key)
+	if !hasBefore {
+		before = -1
+	}
+	return limit, mode, before, ok
 }
 
 // fitHistory trims a forwarded get_messages reply to the window the app asked
@@ -1668,7 +1714,7 @@ func (s *session) fitHistory(payload []byte, paths ...string) []byte {
 	}
 	var id any
 	_ = json.Unmarshal(env.ID, &id)
-	limit, imageMode, ok := s.takeHistoryLimit(id)
+	limit, imageMode, before, ok := s.takeHistoryLimit(id)
 	if !ok || limit <= 0 {
 		return payload
 	}
@@ -1698,7 +1744,8 @@ func (s *session) fitHistory(payload []byte, paths ...string) []byte {
 	if imageMode == "ref" {
 		messages = s.rewriteHistoryImages(messages)
 	}
-	window, start := clipHistory(messages, limit)
+	window, start := clipHistoryRange(messages, limit, before)
+	end := historyRangeEnd(len(messages), before)
 	out, err := json.Marshal(struct {
 		Type        string          `json:"type"`
 		ID          json.RawMessage `json:"id"`
@@ -1709,6 +1756,7 @@ func (s *session) fitHistory(payload []byte, paths ...string) []byte {
 		Data        struct {
 			Messages     []json.RawMessage `json:"messages"`
 			HistoryStart int               `json:"historyStart"`
+			HistoryEnd   int               `json:"historyEnd"`
 			HistoryTotal int               `json:"historyTotal"`
 		} `json:"data"`
 	}{
@@ -1721,8 +1769,9 @@ func (s *session) fitHistory(payload []byte, paths ...string) []byte {
 		Data: struct {
 			Messages     []json.RawMessage `json:"messages"`
 			HistoryStart int               `json:"historyStart"`
+			HistoryEnd   int               `json:"historyEnd"`
 			HistoryTotal int               `json:"historyTotal"`
-		}{window, start, len(messages)},
+		}{window, start, end, len(messages)},
 	})
 	if err != nil {
 		return payload
@@ -2025,6 +2074,7 @@ func (s *session) handleClientLine(line []byte) {
 		Sha256           string   `json:"sha256"`
 		Data             string   `json:"data"`
 		ImageMode        string   `json:"imageMode"`
+		Before           *int     `json:"before"`
 		Refs             []string `json:"refs"`
 		Mode             string   `json:"mode"`
 		Query            string   `json:"query"`
@@ -2036,7 +2086,11 @@ func (s *session) handleClientLine(line []byte) {
 	}
 
 	if head.Type == "get_messages" && head.Limit != nil && *head.Limit > 0 {
-		s.wantHistory(head.ID, *head.Limit, head.ImageMode)
+		before := -1
+		if head.Before != nil && *head.Before >= 0 {
+			before = *head.Before
+		}
+		s.wantHistoryRange(head.ID, *head.Limit, head.ImageMode, before)
 	}
 
 	if !strings.HasPrefix(head.Type, "relay_") {

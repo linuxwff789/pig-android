@@ -206,11 +206,21 @@ class AppViewModel @JvmOverloads constructor(
      * the session: the first page is small, pulling at the top doubles it.
      */
     private var historyWindow = HISTORY_PAGE
+    /** First/last raw message indices currently held by the transcript. With
+     *  cursor paging an older page is requested with before=historyLoadedStart
+     *  so a byte-budgeted relay can walk backward page by page instead of
+     *  always re-sending the same newest suffix. */
+    private var historyLoadedStart = 0
+    private var historyLoadedEnd = 0
+    /** Relay advertises the `history_before` cursor extension in relay_hello. */
+    private var historyCursorRemote = false
     /** Limit sent with the latest get_messages request; committed to
      *  [historyWindow] only after that reply is applied, so a failed or
      *  superseded older-page request cannot leave the window advanced past the
      *  page actually on screen (which made every later pull a no-op). */
     private var lastMessagesLimit = HISTORY_PAGE
+    /** Exclusive end index sent with the latest get_messages, if any. */
+    private var lastMessagesBefore: Int? = null
     /** Backoff retries for a failed get_messages; reset by a successful one. */
     private var historyRetries = 0
     private var historyRetryJob: Job? = null
@@ -4357,25 +4367,27 @@ class AppViewModel @JvmOverloads constructor(
         ui = ui.copy(toast = str("toast.repaired", "已补全 {n} 字").replace("{n}", added.toString()))
     }
 
-    private fun requestMessages(limit: Int = historyWindow) {
+    private fun requestMessages(limit: Int = historyWindow, before: Int? = null) {
         val id = "msgs-${nextId++}"
         lastMessagesRequestId = id
         lastMessagesRequestAt = System.currentTimeMillis()
         lastMessagesLimit = limit
+        lastMessagesBefore = before
         lastMessagesEpoch = sessionEpoch
         ui = ui.copy(historyLoading = true)
-        client.send(
-            JSONObject()
-                .put("id", id)
-                .put("type", "get_messages")
-                // The relay answers with the newest `limit` messages plus
-                // historyStart/historyTotal; the reader pulls another page
-                // each time it reaches the top.
-                .put("limit", limit)
-                // Ask for image hashes instead of inline base64. An older
-                // relay ignores the field and sends base64 as before.
-                .put("imageMode", "ref"),
-        )
+        val request = JSONObject()
+            .put("id", id)
+            .put("type", "get_messages")
+            // The relay answers with a window of messages plus
+            // historyStart/historyEnd/historyTotal. Newer relays also accept
+            // before=<index> to page backward past the byte budget; older
+            // relays ignore it and use the legacy growing limit below.
+            .put("limit", limit)
+            // Ask for image hashes instead of inline base64. An older
+            // relay ignores the field and sends base64 as before.
+            .put("imageMode", "ref")
+        if (before != null) request.put("before", before)
+        client.send(request)
     }
 
     /**
@@ -4392,7 +4404,7 @@ class AppViewModel @JvmOverloads constructor(
             delay(500L * historyRetries)
             if (!client.connected.value) return@launch
             if (failedId != lastMessagesRequestId) return@launch
-            requestMessages(lastMessagesLimit)
+            requestMessages(lastMessagesLimit, lastMessagesBefore)
         }
     }
 
@@ -4757,6 +4769,13 @@ class AppViewModel @JvmOverloads constructor(
         // One page per pull: 200 older messages, not the whole session at
         // once. The relay returns a suffix of that size and the existing list
         // grows in place.
+        if (historyCursorRemote) {
+            val before = historyLoadedStart
+            if (before <= 0) return
+            ui = ui.copy(historyLoadingOlder = true)
+            requestMessages(HISTORY_PAGE, before)
+            return
+        }
         val target = olderHistoryTarget(historyWindow, historyTotal)
         if (target <= historyWindow) return
         ui = ui.copy(historyLoadingOlder = true)
@@ -4853,6 +4872,9 @@ class AppViewModel @JvmOverloads constructor(
         needsHistory = false
         historyHealTried = false
         historyWindow = HISTORY_PAGE
+        historyLoadedStart = 0
+        historyLoadedEnd = 0
+        lastMessagesBefore = null
         historyTotal = 0
         // Open the new conversation right away so the user can start typing;
         // pig creates the session in the background and the queued prompt runs
@@ -6144,6 +6166,7 @@ class AppViewModel @JvmOverloads constructor(
                 var archiveRemote = false
                 var extImportRemote = false
                 var marketRemote = false
+                var historyBeforeRemote = false
                 event.optJSONArray("features")?.let { features ->
                     for (i in 0 until features.length()) {
                         when (features.optString(i)) {
@@ -6153,9 +6176,11 @@ class AppViewModel @JvmOverloads constructor(
                             "archive" -> archiveRemote = true
                             "ext_import" -> extImportRemote = true
                             "market" -> marketRemote = true
+                            "history_before" -> historyBeforeRemote = true
                         }
                     }
                 }
+                historyCursorRemote = historyBeforeRemote
                 // A new relay sends `relay_install` before this hello. While
                 // the installer is running the setup dialog has to stay open;
                 // an old relay cannot report stages, so its hello closes it.
@@ -6256,6 +6281,9 @@ class AppViewModel @JvmOverloads constructor(
                 // reader had pulled open before the socket dropped; a cached
                 // transcript restores its own page size below.
                 historyWindow = HISTORY_PAGE
+                historyLoadedStart = 0
+                historyLoadedEnd = 0
+                lastMessagesBefore = null
                 historyTotal = 0
                 restartInFlight = false
                 // A reconnect may have swallowed the `new_session` frame: the
@@ -7179,6 +7207,9 @@ class AppViewModel @JvmOverloads constructor(
             sessionEpoch++
             val switchingToFile = command == "switch_session"
             historyWindow = HISTORY_PAGE
+            historyLoadedStart = 0
+            historyLoadedEnd = 0
+            lastMessagesBefore = null
             historyTotal = 0
             // Paint the transcript built last time immediately; the fresh copy
             // is requested right below and replaces it in place (stable ids, so
@@ -7271,6 +7302,9 @@ class AppViewModel @JvmOverloads constructor(
                         // old request even if one is still marked loading.
                         sessionEpoch++
                         historyWindow = HISTORY_PAGE
+                        historyLoadedStart = 0
+                        historyLoadedEnd = 0
+                        lastMessagesBefore = null
                         historyTotal = 0
                         requestMessages()
                     }
@@ -7523,6 +7557,7 @@ class AppViewModel @JvmOverloads constructor(
                     return@let
                 }
                 val historyStart = data.optInt("historyStart", 0)
+                val historyEnd = data.optInt("historyEnd", historyStart + history.length())
                 historyTotal = maxOf(data.optInt("historyTotal", 0), history.length())
                 val foreignEmpty = history.length() == 0 && messages.isNotEmpty() &&
                     (taggedPath.isBlank() || taggedPath == ui.sessionFile)
@@ -7538,6 +7573,9 @@ class AppViewModel @JvmOverloads constructor(
                     val requestId = responseId
                     val epochAtRequest = lastMessagesEpoch
                     val windowAtRequest = lastMessagesLimit
+                    val beforeAtRequest = lastMessagesBefore
+                    val olderPage = beforeAtRequest != null
+                    val existingFirstAt = messages.firstOrNull()?.at?.takeIf { it > 0 }
                     val pending = pendingToolPartials.toMap()
                     val liveAtRequest = liveActive
                     val live = if (liveAtRequest) liveBuffer.toString() else null
@@ -7546,11 +7584,16 @@ class AppViewModel @JvmOverloads constructor(
                     viewModelScope.launch {
                         val notices = withContext(Dispatchers.IO) { readNotices() }
                         val build = withContext(Dispatchers.Default) {
+                            val pageNotices = if (olderPage && existingFirstAt != null) {
+                                notices.filter { it.at in 1L until existingFirstAt }
+                            } else {
+                                notices
+                            }
                             buildHistory(
                                 history,
-                                pending,
-                                live,
-                                notices,
+                                if (olderPage) emptyMap() else pending,
+                                if (olderPage) null else live,
+                                pageNotices,
                                 redacted,
                                 historyStart,
                             )
@@ -7575,11 +7618,39 @@ class AppViewModel @JvmOverloads constructor(
                             )
                             return@launch
                         }
+                        if (olderPage) {
+                            // An older page is a self-contained set of turns
+                            // (the relay aligns its start to a user message),
+                            // so prepend its items without rebuilding or
+                            // disturbing the live suffix / current assistant.
+                            toolMsgIds.putAll(build.toolMsgIds)
+                            messages = build.items + messages
+                            historyLoadedStart = historyStart
+                            if (historyLoadedEnd == 0) historyLoadedEnd = beforeAtRequest ?: historyEnd
+                            historyWindow = maxOf(
+                                HISTORY_PAGE,
+                                historyLoadedEnd - historyLoadedStart,
+                            )
+                            val path = taggedPath.ifBlank { ui.sessionFile }
+                            rememberHistory(path, historyWindow, historyStart > 0)
+                            ui = ui.copy(
+                                historyHasOlder = historyStart > 0,
+                                historyLoading = false,
+                                historyLoadingOlder = false,
+                            )
+                            return@launch
+                        }
                         // A turn started while the history was building: its
                         // messages are not in `build`, so replacing the list
                         // would drop them.
                         if (!liveAtRequest && liveActive) return@launch
-                        historyWindow = windowAtRequest
+                        historyLoadedStart = historyStart
+                        historyLoadedEnd = historyEnd
+                        historyWindow = if (historyCursorRemote) {
+                            maxOf(HISTORY_PAGE, historyEnd - historyStart)
+                        } else {
+                            windowAtRequest
+                        }
                         ui = ui.copy(
                             historyHasOlder = historyStart > 0,
                             historyLoading = false,
@@ -7588,7 +7659,7 @@ class AppViewModel @JvmOverloads constructor(
                         applyHistory(
                             build,
                             taggedPath.ifBlank { ui.sessionFile },
-                            windowAtRequest,
+                            historyWindow,
                             historyStart > 0,
                         )
                     }
@@ -7901,11 +7972,13 @@ class AppViewModel @JvmOverloads constructor(
             // Ids come from the message timestamp, not from a counter: paging
             // prepends items, and stable keys keep tool cards expanded and
             // screenshots cached when a window grows.
-            val stamp = message.optString("timestamp").ifBlank { "i$index" }
+            val stamp = message.optString("timestamp").ifBlank { "i${historyStart + index}" }
             val at = parseMessageTime(stamp)
             var slot = 0
-            // index in the id: two messages can share a millisecond stamp
-            fun itemId(): String = "h$stamp-$index-${slot++}"
+            // Global transcript index in the id: two messages can share a
+            // millisecond stamp, and paging prepends pages without changing the
+            // indices of rows already on screen.
+            fun itemId(): String = "h$stamp-${historyStart + index}-${slot++}"
             when (message.optString("role")) {
                 "user" -> {
                     closeTurn(true)
