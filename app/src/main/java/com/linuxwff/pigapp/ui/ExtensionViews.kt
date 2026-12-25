@@ -80,7 +80,7 @@ private data class ViewBindingInfo(
     val label: String,
 )
 
-private data class ViewImageAsset(
+internal data class ViewImageAsset(
     val ref: String,
     val mimeType: String,
     val data: String,

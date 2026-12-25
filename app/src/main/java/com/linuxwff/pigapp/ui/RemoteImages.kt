@@ -194,9 +194,10 @@ object RemoteImages {
             // Resolve and validate once, then let OkHttp connect to exactly the
             // addresses returned here: no DNS-rebinding window between check
             // and connect.
-            .dns { hostname ->
-                validatePublicAddresses(hostname, InetAddress.getAllByName(hostname))
-            }
+            .dns(object : okhttp3.Dns {
+                override fun lookup(hostname: String): List<InetAddress> =
+                    validatePublicAddresses(hostname, InetAddress.getAllByName(hostname))
+            })
             .build()
     }
 
