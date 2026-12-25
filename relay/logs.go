@@ -26,6 +26,9 @@ func (s *session) emitLog(source, level, message string) {
 	if message == "" {
 		return
 	}
+	// Never keep a secret in the in-memory ring either: logHistory is sent to
+	// fresh clients and can be surfaced in diagnostics.
+	message = s.redactor().redact(message)
 	line := logLine{
 		Type:    "relay_log",
 		Source:  source,

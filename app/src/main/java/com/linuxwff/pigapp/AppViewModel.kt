@@ -2292,7 +2292,7 @@ class AppViewModel @JvmOverloads constructor(
     fun renamePack(id: String, newName: String) {
         val clean = newName.trim().take(64)
         if (clean.isBlank()) return
-        if (id.isBlank() || id.startsWith(BUNDLED_PREFIX)) {
+        if (id.isBlank() || id.startsWith(BUNDLED_PREFIX) || !PACK_ID_PATTERN.matches(id)) {
             ui = ui.copy(toast = str("pack.renameProtected", "内置 pack 不能重命名"))
             return
         }
@@ -2761,10 +2761,11 @@ class AppViewModel @JvmOverloads constructor(
     /** Downscale + recompress a picked image so the prompt and session stay small. */
     private fun encodeAttachment(uri: Uri): PendingImage? {
         val bytes = try {
-            getApplication<Application>().contentResolver.openInputStream(uri)
-                ?.use { it.readBytes() }
+            getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
+                readBoundedAttachment(input, MAX_ATTACHMENT_BYTES)
+            }
         } catch (e: Exception) {
-            Log.w("PigImages", "read $uri: ${e.message}")
+            Log.w("PigImages", "read ${uri.authority}: ${e.message}")
             null
         } ?: return null
         if (bytes.isEmpty()) return null
@@ -5574,7 +5575,7 @@ class AppViewModel @JvmOverloads constructor(
         val key = "$path@$hash"
         if (imageCache.containsKey(key) || !imageLoading.add(key)) return
         val encoded = packAssets[path]
-        if (encoded == null) {
+        if (encoded == null || encoded.length > PACK_ASSET_MAX_B64_CHARS) {
             imageLoading.remove(key)
             return
         }
@@ -8322,13 +8323,13 @@ class AppViewModel @JvmOverloads constructor(
             }
         }
         val assetsObject = event.optJSONObject("assets") ?: JSONObject()
-        val assets = buildMap {
+        val assets = filterPackAssets(buildMap {
             val keys = assetsObject.keys()
             while (keys.hasNext()) {
                 val key = keys.next()
                 put(key, assetsObject.optString(key, ""))
             }
-        }
+        })
         val hashesObject = event.optJSONObject("assetHashes") ?: JSONObject()
         val hashes = buildMap {
             val keys = hashesObject.keys()
@@ -8390,6 +8391,7 @@ class AppViewModel @JvmOverloads constructor(
             if (!lower.endsWith(".ttf") && !lower.endsWith(".otf") && !lower.endsWith(".ttc")) {
                 return@forEach
             }
+            if (encoded.length > PACK_ASSET_MAX_B64_CHARS) return@forEach
             val bytes = runCatching {
                 Base64.decode(encoded, Base64.NO_WRAP)
             }.getOrNull() ?: return@forEach
@@ -8418,11 +8420,18 @@ class AppViewModel @JvmOverloads constructor(
     ) {
         val generation = ++packApplyGeneration
         viewModelScope.launch {
-            // base64 + SHA-256 + font writes are milliseconds per font but a
-            // pack can carry many; never do that on the frame thread.
-            val fonts = withContext(Dispatchers.Default) { materializeFonts(assets) }
+            // base64 + SHA-256 + font writes and JSON pack parsing are
+            // milliseconds per file but a pack can carry many; never do that
+            // on the main thread.
+            val (fonts, navIds, parsedResult) = withContext(Dispatchers.Default) {
+                Triple(
+                    materializeFonts(assets),
+                    UiPackParser.navWindowIds(files),
+                    UiPackParser.parse(files),
+                )
+            }
             if (generation != packApplyGeneration) return@launch
-            applyPack(files, assets, hashes, hash, announce, fonts)
+            applyPack(files, assets, hashes, hash, announce, fonts, navIds, parsedResult)
         }
     }
 
@@ -8433,6 +8442,8 @@ class AppViewModel @JvmOverloads constructor(
         hash: String,
         announce: Boolean,
         preparedFonts: Map<String, String>? = null,
+        preparedNavIds: Set<String>? = null,
+        preparedResult: UiPackParser.Result? = null,
     ) {
         packAssets = assets
         packAssetHashes = hashes
@@ -8440,9 +8451,9 @@ class AppViewModel @JvmOverloads constructor(
         imageCache.keys.toList().forEach { if (it !in validImages) imageCache.remove(it) }
         imageLoading.retainAll(validImages)
 
-        reconcileWindows(files, UiPackParser.navWindowIds(files))
+        reconcileWindows(files, preparedNavIds ?: UiPackParser.navWindowIds(files))
 
-        val result = UiPackParser.parse(files)
+        val result = preparedResult ?: UiPackParser.parse(files)
         val parsed = result.pack
         if (parsed == null) {
             val message = result.warnings.firstOrNull() ?: "unknown error"
@@ -9434,11 +9445,35 @@ private const val PACK_IMAGE_CACHE_BYTES = 40 * 1024 * 1024
 private const val EXT_IMPORT_MAX_BYTES = 128L * 1024 * 1024
 private const val PACK_IMPORT_MAX_BYTES = 24L * 1024 * 1024
 private const val PACK_IMPORT_MAX_FILE = 4L * 1024 * 1024
+private const val PACK_ID_PATTERN_TEXT = "^[a-zA-Z0-9\\u4e00-\\u9fa5._-]{1,64}$"
+private val PACK_ID_PATTERN = Regex(PACK_ID_PATTERN_TEXT)
 private const val PACK_IMPORT_MAX_ENTRIES = 4000
 private const val PACK_IMPORT_MAX_DEPTH = 24
 
 /** Long edge of images sent to a model (Claude's documented limit). */
+private const val PACK_ASSET_MAX_B64_CHARS = 8_000_000
+
+/** Drops oversized relay-pushed pack assets instead of decoding them into the heap. */
+internal fun filterPackAssets(assets: Map<String, String>): Map<String, String> =
+    assets.filterValues { it.length <= PACK_ASSET_MAX_B64_CHARS }
+
 private const val UPLOAD_IMAGE_MAX_DIM = 1568
+private const val MAX_ATTACHMENT_BYTES = 32 * 1024 * 1024
+
+/** Streams at most [max] bytes; null as soon as the input exceeds the budget. */
+internal fun readBoundedAttachment(input: java.io.InputStream, max: Int): ByteArray? {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(64 * 1024)
+    var total = 0
+    while (true) {
+        val n = input.read(buf)
+        if (n < 0) break
+        total += n
+        if (total > max) return null
+        out.write(buf, 0, n)
+    }
+    return out.toByteArray()
+}
 
 /** Target size of an encoded upload before the JPEG quality is lowered. */
 private const val UPLOAD_IMAGE_MAX_BYTES = 1_400_000

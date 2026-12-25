@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -151,17 +153,27 @@ func loadPlaceholderKey(stateDir string) []byte {
 	}
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
-		return []byte("pig-relay-fallback-secret-key")
+		log.Fatalf("generate secret placeholder key: %v", err)
 	}
-	_ = os.MkdirAll(filepath.Dir(path), 0o755)
-	_ = os.WriteFile(path, []byte(base64.RawURLEncoding.EncodeToString(key)), 0o600)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		log.Printf("secret placeholder key dir: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(base64.RawURLEncoding.EncodeToString(key)), 0o600); err != nil {
+		log.Printf("persist secret placeholder key: %v", err)
+	}
 	return key
 }
 
 // loadSecretRules reads the oh-my-pi `secrets.yml` array shape (or plain JSON).
 func loadSecretRules(path string) []secretRule {
-	raw, err := os.ReadFile(path)
+	const maxRulesBytes = 1 << 20
+	file, err := os.Open(path)
 	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, maxRulesBytes+1))
+	if err != nil || len(raw) > maxRulesBytes {
 		return nil
 	}
 	if strings.HasSuffix(path, ".json") {
@@ -411,18 +423,20 @@ func (r *redactor) redactFrame(v any) any {
 
 // redactJSON rewrites a serialized frame, keeping numbers byte-identical.
 func (r *redactor) redactJSON(payload []byte) []byte {
-	if !r.likely(payload) {
+	if r == nil || len(r.rules) == 0 || !r.likely(payload) {
 		return payload
 	}
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.UseNumber()
 	var value any
 	if decoder.Decode(&value) != nil {
-		return payload
+		// Fail closed: an unparseable payload still gets string-level
+		// redaction instead of being forwarded verbatim.
+		return []byte(r.redact(string(payload)))
 	}
 	encoded, err := json.Marshal(r.redactValue(value))
 	if err != nil {
-		return payload
+		return []byte(r.redact(string(payload)))
 	}
 	return encoded
 }

@@ -18,8 +18,10 @@ import kotlinx.coroutines.flow.asSharedFlow
  */
 class RunCommandReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != ACTION_RESULT) return
         AppLog.attach(context.applicationContext)
         val kind = intent.getStringExtra(EXTRA_KIND).orEmpty()
+        if (kind !in VALID_KINDS) return
         // Termux puts everything in one nested bundle: stdout/stderr/exitCode/
         // err/errmsg of the execution command.
         val result = intent.getBundleExtra(EXTRA_RESULT_BUNDLE) ?: Bundle()
@@ -52,6 +54,7 @@ class RunCommandReceiver : BroadcastReceiver() {
         const val KIND_RELAY = "relay"
         const val KIND_RESTART = "restart"
         const val KIND_UNINSTALL = "uninstall"
+        private val VALID_KINDS = setOf(KIND_BOOTSTRAP, KIND_RELAY, KIND_RESTART, KIND_UNINSTALL)
 
         // TermuxConstants.TERMUX_APP.RUN_COMMAND_SERVICE / TERMUX_SERVICE extras.
         private const val EXTRA_RESULT_BUNDLE = "result"

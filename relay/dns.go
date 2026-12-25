@@ -65,6 +65,15 @@ func dnsServers() []string {
 }
 
 // parseDNSServers accepts "1.1.1.1 8.8.8.8:53" (spaces or commas).
+// normalizeDNSNetwork keeps Go's TCP fallback intact while defaulting unknown
+// network names to UDP.
+func normalizeDNSNetwork(network string) string {
+	if network == "tcp" {
+		return "tcp"
+	}
+	return "udp"
+}
+
 func parseDNSServers(raw string) []string {
 	out := make([]string, 0, 4)
 	for _, field := range strings.FieldsFunc(raw, func(r rune) bool {
@@ -106,9 +115,9 @@ func lookupHost(ctx context.Context, host string) ([]string, error) {
 		}
 		resolver := &net.Resolver{
 			PreferGo: true,
-			Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 				dialer := net.Dialer{Timeout: 4 * time.Second}
-				return dialer.DialContext(ctx, "udp", server)
+				return dialer.DialContext(ctx, normalizeDNSNetwork(network), server)
 			},
 		}
 		addrs, err := resolver.LookupHost(ctx, host)

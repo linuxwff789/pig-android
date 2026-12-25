@@ -51,7 +51,7 @@ type sessionSearchHit struct {
 // whether "load more" is worth showing.
 func (s *session) searchSessions(id any, query, onlyPath string, offset, limit int) {
 	query = strings.TrimSpace(query)
-	if len([]rune(query)) < searchMinQueryRunes {
+	if len([]rune(query)) < searchMinQueryRunes || len([]rune(query)) > 256 {
 		_ = s.send(frame{
 			"type": "response", "id": id, "command": "relay_search",
 			"success": true, "data": frame{"results": []any{}, "hasMore": false},
@@ -65,6 +65,16 @@ func (s *session) searchSessions(id any, query, onlyPath string, offset, limit i
 		offset = 0
 	}
 	go func() {
+		select {
+		case searchSem <- struct{}{}:
+			defer func() { <-searchSem }()
+		default:
+			_ = s.send(frame{
+				"type": "response", "id": id, "command": "relay_search",
+				"success": false, "error": "search busy, try again",
+			})
+			return
+		}
 		results, hasMore := searchSessionFiles(s.sessionsDir, &s.metaCache, query, onlyPath, offset, limit)
 		_ = s.send(frame{
 			"type": "response", "id": id, "command": "relay_search",
@@ -72,6 +82,8 @@ func (s *session) searchSessions(id any, query, onlyPath string, offset, limit i
 		})
 	}()
 }
+
+var searchSem = make(chan struct{}, 2)
 
 func searchSessionFiles(dir string, cache *sessionMetaCache, query, onlyPath string, offset, limit int) ([]sessionSearchHit, bool) {
 	if limit <= 0 {

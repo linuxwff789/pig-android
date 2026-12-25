@@ -121,20 +121,15 @@ object AppLog {
                 )
             }
             else -> {
-                // Truncate first: redacting a multi-megabyte string only to cut
-                // it afterwards copied it three more times through the regexes.
-                val raw = if (frame.has("data") || frame.has("images")) {
-                    frame.toString().take(FRAME_CHARS * 4)
-                } else {
-                    frame.toString()
-                }
-                write(direction, redact(raw).take(FRAME_CHARS))
+                write(direction, redact(frameSummary(frame, FRAME_CHARS)).take(FRAME_CHARS))
             }
         }
     }
 
     fun frame(direction: String, line: String) =
         write(direction, redact(line).take(FRAME_CHARS))
+
+    internal fun frameSummaryForTest(frame: JSONObject, limit: Int): String = frameSummary(frame, limit)
 
     /** A stable property shown in the export header (relay address, pack, model...). */
     fun fact(key: String, value: String) {
@@ -232,3 +227,24 @@ object AppLog {
         "${info.versionName} (${info.versionCode})"
     }.getOrNull().orEmpty()
 }
+
+/** Bounded field-by-field diagnostic summary; never serializes nested values. */
+internal fun frameSummary(frame: JSONObject, limit: Int): String {
+    val sb = StringBuilder()
+    val keys = frame.keys()
+    while (keys.hasNext() && sb.length < limit * 2) {
+        val key = keys.next()
+        val value = frame.opt(key)
+        val snippet = when (value) {
+            is String -> value.take(400)
+            is Number, is Boolean -> value.toString()
+            null -> "null"
+            else -> "<${value.javaClass.simpleName}>"
+        }
+        sb.append(key).append('=').append(snippet).append(' ')
+    }
+    return sb.toString()
+}
+
+/** Clipboard payloads are truncated to avoid Binder transaction limits and over-sharing. */
+internal fun truncateForClipboard(text: String): String = text.take(16_384)

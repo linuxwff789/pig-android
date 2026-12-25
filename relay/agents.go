@@ -234,8 +234,13 @@ func (s *session) send(v any) error {
 		return nil
 	}
 	// The app never needs the real value: secrets are replaced with a stable
-	// placeholder on the way out (see secrets.go).
-	return out.send(s.redactor().redactFrame(v))
+	// placeholder on the way out (see secrets.go). Always go through JSON so
+	// concrete structs/slices are redacted too, not only map[string]any.
+	payload, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return out.sendRaw(s.redactor().redactJSON(payload))
 }
 
 func (s *session) sendRaw(payload []byte) error {
@@ -258,6 +263,20 @@ func (s *session) dropOutput(reason error) {
 	}
 	log.Printf("dropping client after write failure: %v", reason)
 	_ = conn.Close()
+}
+
+// projectsRootAllowed restricts directory listing to the workspace root.
+func projectsRootAllowed(cwd, root string) bool {
+	cwdAbs, err := filepath.Abs(cwd)
+	if err != nil {
+		return false
+	}
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return false
+	}
+	cwdAbs, rootAbs = filepath.Clean(cwdAbs), filepath.Clean(rootAbs)
+	return rootAbs == cwdAbs || strings.HasPrefix(rootAbs, cwdAbs+string(filepath.Separator))
 }
 
 func (s *session) activeAgent() *agentProc {
@@ -2201,6 +2220,10 @@ func (s *session) handleClientLine(line []byte) {
 		root := head.Root
 		if root == "" {
 			root = s.cwd
+		}
+		if !projectsRootAllowed(s.cwd, root) {
+			_ = s.send(frame{"type": "relay_error", "id": head.ID, "message": "projects root is outside the workspace"})
+			break
 		}
 		_ = s.send(frame{"type": "relay_projects", "id": head.ID, "root": root, "projects": listProjects(root)})
 	case "relay_sessions":

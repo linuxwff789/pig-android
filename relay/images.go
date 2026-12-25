@@ -292,6 +292,15 @@ func (s *session) rememberImageRefs(path string, messages []json.RawMessage) {
 		s.imageRefPaths = map[string]string{}
 	}
 	for _, ref := range refs {
+		if len(s.imageRefPaths) >= 4096 {
+			// Bounded cache: drop the oldest-ish half instead of growing forever.
+			for k := range s.imageRefPaths {
+				delete(s.imageRefPaths, k)
+				if len(s.imageRefPaths) <= 2048 {
+					break
+				}
+			}
+		}
 		s.imageRefPaths[ref] = path
 	}
 	s.imageRefMu.Unlock()

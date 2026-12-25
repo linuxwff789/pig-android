@@ -8,17 +8,20 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.URI
 import java.net.URL
+import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 /**
  * Images referenced from Markdown (`![alt](url)`).
@@ -44,54 +47,75 @@ object RemoteImages {
     private const val FAIL_TTL_MS = 5 * 60_000L
     private const val FAIL_ENTRIES = 200
     private const val MAX_PARALLEL = 4
+    private const val MAX_QUEUED = 64
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val images = mutableStateMapOf<String, RemoteImage>()
     private val failed = ConcurrentHashMap<String, Long>()
     private val loading = ConcurrentHashMap.newKeySet<String>()
     private val fetchGate = Semaphore(MAX_PARALLEL)
+    private val pending = Semaphore(MAX_QUEUED)
+
+    /** Key by digest so a huge data: URL is not retained as a map key forever. */
+    private fun key(url: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(url.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
 
     /** Snapshot-state read: calling this from a composable redraws on arrival. */
-    fun get(url: String): RemoteImage? = images[url]
+    fun get(url: String): RemoteImage? = images[key(url)]
 
     /** Start (or skip) a background fetch; call from a `LaunchedEffect`. */
     fun request(url: String) {
         if (url.isBlank()) return
-        if (images.containsKey(url)) return
-        val failedAt = failed[url]
+        val k = key(url)
+        if (images.containsKey(k)) return
+        val failedAt = failed[k]
         if (failedAt != null && System.currentTimeMillis() - failedAt < FAIL_TTL_MS) return
-        if (failedAt != null) failed.remove(url)
-        if (loading.add(url)) {
-            scope.launch { load(url) }
+        if (failedAt != null) failed.remove(k)
+        if (!pending.tryAcquire()) return
+        if (loading.add(k)) {
+            scope.launch {
+                try {
+                    load(url, k)
+                } finally {
+                    pending.release()
+                }
+            }
+        } else {
+            pending.release()
         }
     }
 
-    private suspend fun load(url: String) {
+    private suspend fun load(url: String, k: String) {
         fetchGate.withPermit {
             try {
                 val (bytes, mimeType) = fetch(url) ?: run {
-                    markFailed(url)
+                    markFailed(k)
                     return@withPermit
                 }
                 val bitmap = decode(bytes)
                 if (bitmap == null) {
-                    markFailed(url)
+                    markFailed(k)
                 } else {
-                    trim()
-                    images[url] = RemoteImage(bitmap, mimeType)
+                    kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+                        trim()
+                        images[k] = RemoteImage(bitmap, mimeType)
+                    }
                 }
             } catch (e: Exception) {
-                markFailed(url)
-                Log.w("PigImages", "markdown image $url: ${e.message}")
+                markFailed(k)
+                Log.w("PigImages", "markdown image: ${e.message}")
             } finally {
-                loading.remove(url)
+                loading.remove(k)
             }
         }
     }
 
-    private fun markFailed(url: String) {
+    private fun markFailed(k: String) {
         if (failed.size >= FAIL_ENTRIES) failed.clear()
-        failed[url] = System.currentTimeMillis()
+        failed[k] = System.currentTimeMillis()
     }
 
     private fun trim() {
@@ -161,64 +185,75 @@ object RemoteImages {
         return runCatching { Base64.decode(payload, Base64.DEFAULT) }.getOrNull()
     }
 
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            // Resolve and validate once, then let OkHttp connect to exactly the
+            // addresses returned here: no DNS-rebinding window between check
+            // and connect.
+            .dns { hostname ->
+                validatePublicAddresses(hostname, InetAddress.getAllByName(hostname))
+            }
+            .build()
+    }
+
     private fun fetchHttp(start: String): Pair<ByteArray, String>? {
         var current = runCatching { URL(start) }.getOrNull() ?: return null
         repeat(REDIRECTS) {
             // Model output can contain any URL. Requesting loopback/LAN turns a
             // rendered markdown image into a blind SSRF against local services.
-            if (!isPublicHost(current.host)) return null
-            val connection = (current.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8_000
-                readTimeout = 12_000
-                // Redirects are followed by hand: the platform would happily
-                // send the app to a private host or downgrade https to http.
-                instanceFollowRedirects = false
-                setRequestProperty("User-Agent", "pig-android")
-            }
+            if (!current.protocol.equals("http", true) && !current.protocol.equals("https", true)) return null
+            if (current.port != -1 && current.port != 80 && current.port != 443) return null
+            val request = Request.Builder()
+                .url(current)
+                .header("User-Agent", "pig-android")
+                .build()
             try {
-                val code = connection.responseCode
-                if (code in 300..399) {
-                    val location = connection.getHeaderField("Location") ?: return null
-                    val next = runCatching { URL(current, location) }.getOrNull() ?: return null
-                    if (current.protocol.equals("https", true) &&
-                        !next.protocol.equals("https", true)
-                    ) {
-                        return null
+                httpClient.newCall(request).execute().use { response ->
+                    val code = response.code
+                    if (code in 300..399) {
+                        val location = response.header("Location") ?: return null
+                        val next = runCatching { URL(current, location) }.getOrNull() ?: return null
+                        if (current.protocol.equals("https", true) &&
+                            !next.protocol.equals("https", true)
+                        ) {
+                            return null
+                        }
+                        if (!next.host.equals(current.host, ignoreCase = true) || next.port != current.port) return null
+                        current = next
+                        return@repeat
                     }
-                    if (!next.host.equals(current.host, ignoreCase = true)) return null
-                    current = next
-                    return@repeat
-                }
-                if (code !in 200..299) return null
-                val contentType = connection.contentType.orEmpty()
-                if (!contentType.startsWith("image/")) return null
-                val mimeType = contentType.substringBefore(';').ifBlank { guessMime(current.toString()) }
-                connection.inputStream.use { stream ->
-                    val out = ByteArrayOutputStream()
-                    val buffer = ByteArray(16 * 1024)
-                    var total = 0
-                    while (true) {
-                        val read = stream.read(buffer)
-                        if (read <= 0) break
-                        total += read
-                        if (total > MAX_BYTES) return null
-                        out.write(buffer, 0, read)
+                    if (code !in 200..299) return null
+                    val contentType = response.header("Content-Type").orEmpty()
+                    if (!contentType.startsWith("image/")) return null
+                    val mimeType = contentType.substringBefore(';').ifBlank { guessMime(current.toString()) }
+                    val body = response.body ?: return null
+                    if (body.contentLength() > MAX_BYTES) return null
+                    body.byteStream().use { stream ->
+                        val out = ByteArrayOutputStream()
+                        val buffer = ByteArray(16 * 1024)
+                        var total = 0
+                        while (true) {
+                            val read = stream.read(buffer)
+                            if (read <= 0) break
+                            total += read
+                            if (total > MAX_BYTES) return null
+                            out.write(buffer, 0, read)
+                        }
+                        return out.toByteArray() to mimeType
                     }
-                    return out.toByteArray() to mimeType
                 }
-            } finally {
-                connection.disconnect()
+            } catch (e: Exception) {
+                return null
             }
         }
         return null
     }
 
-    private fun isPublicHost(host: String): Boolean = runCatching {
-        val addresses = InetAddress.getAllByName(host)
-        addresses.isNotEmpty() && addresses.none { isPrivateAddress(it) }
-    }.getOrDefault(false)
-
-    private fun isPrivateAddress(address: InetAddress): Boolean {
+    internal fun isPrivateAddress(address: InetAddress): Boolean {
         if (address.isAnyLocalAddress || address.isLoopbackAddress ||
             address.isLinkLocalAddress || address.isSiteLocalAddress ||
             address.isMulticastAddress
@@ -236,5 +271,13 @@ object RemoteImages {
             return true
         }
         return false
+    }
+
+    /** Validates a DNS answer before OkHttp is allowed to connect to it. */
+    internal fun validatePublicAddresses(hostname: String, addresses: Array<InetAddress>): List<InetAddress> {
+        if (addresses.isEmpty() || addresses.any { isPrivateAddress(it) }) {
+            throw UnknownHostException(hostname)
+        }
+        return addresses.toList()
     }
 }

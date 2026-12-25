@@ -134,7 +134,9 @@ private fun parseViewBindings(snapshot: JSONObject): List<ViewBindingInfo> {
     return result
 }
 
-private fun parseViewImages(snapshot: JSONObject): Map<String, ViewImageAsset> {
+private const val MAX_VIEW_IMAGE_B64_CHARS = 8_000_000
+
+internal fun parseViewImages(snapshot: JSONObject): Map<String, ViewImageAsset> {
     val array = snapshot.optJSONObject("view")?.optJSONArray("images")
         ?: snapshot.optJSONArray("images")
         ?: return emptyMap()
@@ -144,6 +146,7 @@ private fun parseViewImages(snapshot: JSONObject): Map<String, ViewImageAsset> {
         val ref = item.optString("ref").trim()
         val data = item.optString("data").trim()
         if (ref.isEmpty() || data.isEmpty()) continue
+        if (data.length > MAX_VIEW_IMAGE_B64_CHARS) continue
         result[ref] = ViewImageAsset(
             ref = ref,
             mimeType = item.optString("mimeType").ifBlank { "image/png" },

@@ -39,6 +39,7 @@ func acquireFileLock(path string, wait time.Duration) (func(), error) {
 	// before file locking existed); callers create directories through their
 	// own write path.
 	deadline := time.Now().Add(wait)
+	lockToken := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
 	for {
 		err := os.Mkdir(lock, 0o755)
 		if err == nil {
@@ -59,6 +60,8 @@ func acquireFileLock(path string, wait time.Duration) (func(), error) {
 					}
 				}
 			}()
+			owner := filepath.Join(lock, "owner")
+			_ = os.WriteFile(owner, []byte(lockToken), 0o600)
 			released := false
 			release := func() {
 				if released {
@@ -67,7 +70,9 @@ func acquireFileLock(path string, wait time.Duration) (func(), error) {
 				released = true
 				close(stop)
 				<-done
-				_ = os.Remove(lock)
+				if raw, err := os.ReadFile(owner); err == nil && string(raw) == lockToken {
+					_ = os.RemoveAll(lock)
+				}
 			}
 			return release, nil
 		}
@@ -79,9 +84,11 @@ func acquireFileLock(path string, wait time.Duration) (func(), error) {
 			// Abandoned lock (a killed pig/relay, or an old relay). Only
 			// remove a directory: a regular file or symlink may belong to an
 			// even older PiG or to something else and is never guessed at.
-			if rmErr := os.Remove(lock); rmErr == nil {
+			if rmErr := os.RemoveAll(lock); rmErr != nil {
+				// Lost the race with another reaper; retry the loop.
 				continue
 			}
+			continue
 		}
 		if time.Now().After(deadline) {
 			return nil, fmt.Errorf("%s is locked by another process", target)

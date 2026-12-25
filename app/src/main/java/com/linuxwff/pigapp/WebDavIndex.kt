@@ -62,7 +62,20 @@ data class BackupEntry(
  * root. Losing it does not corrupt anything, but an increment is then
  * unrestorable: the app refuses rather than applying a partial chain.
  */
-data class BackupIndex(val entries: List<BackupEntry> = emptyList()) {
+data class BackupIndex(val entries: List<BackupEntry> = emptyList(), val sig: String = "") {
+    private fun canonical(): String = canonicalEntries(entries)
+
+    /** HMAC-SHA256 over the chain entries; protects hashes and chain order. */
+    fun sign(key: String): BackupIndex = copy(sig = hmacHex(key, canonical()))
+
+    fun verify(key: String): Boolean {
+        if (sig.isBlank() || key.isBlank()) return false
+        val expected = hmacHex(key, canonical())
+        return java.security.MessageDigest.isEqual(
+            sig.toByteArray(Charsets.UTF_8),
+            expected.toByteArray(Charsets.UTF_8),
+        )
+    }
     /** The chain that restores [name], oldest first; empty when unknown. */
     fun chainFor(name: String): List<BackupEntry> {
         val byName = entries.associateBy { it.name }
@@ -84,17 +97,35 @@ data class BackupIndex(val entries: List<BackupEntry> = emptyList()) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("version", 1)
         put("entries", org.json.JSONArray().apply { entries.forEach { put(it.toJson()) } })
+        if (sig.isNotBlank()) put("sig", sig)
     }
 
     companion object {
         fun from(body: String): BackupIndex {
             val root = JSONObject(body)
-            val array = root.optJSONArray("entries") ?: return BackupIndex()
+            val sig = root.optString("sig")
+            val array = root.optJSONArray("entries") ?: return BackupIndex(sig = sig)
             val out = ArrayList<BackupEntry>(array.length())
             for (i in 0 until array.length()) {
                 array.optJSONObject(i)?.let { BackupEntry.from(it)?.let(out::add) }
             }
-            return BackupIndex(out.sortedBy { it.ts })
+            return BackupIndex(out.sortedBy { it.ts }, sig)
         }
     }
+}
+
+private fun canonicalEntries(entries: List<BackupEntry>): String =
+    entries.sortedWith(compareBy<BackupEntry> { it.name }.thenBy { it.ts })
+        .joinToString("\n") {
+            listOf(
+                it.name, it.kind, it.base.orEmpty(), it.ts.toString(), it.bytes.toString(),
+                it.sha256, it.entries.toString(), it.deleted.toString(),
+            ).joinToString("|")
+        }
+
+private fun hmacHex(key: String, text: String): String {
+    val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+    mac.init(javax.crypto.spec.SecretKeySpec(key.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+    return mac.doFinal(text.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
 }

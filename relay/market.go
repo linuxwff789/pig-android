@@ -1,11 +1,15 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -42,6 +46,65 @@ type marketPlugin struct {
 	License       string   `json:"license,omitempty"`
 	Tags          []string `json:"tags,omitempty"`
 	MinPigVersion string   `json:"minPigVersion,omitempty"`
+}
+
+// installMarketPlugin's SHA-256 mode downloads the archive once, verifies it
+// and hands pig a local file, so the verified bytes are exactly what installs.
+func downloadVerifiedMarketArchive(source, wantSha string) (string, error) {
+	const maxArchive = 128 << 20
+	client := dnsHTTPClient(marketFetchTimeout)
+	resp, err := client.Get(source)
+	if err != nil {
+		return "", fmt.Errorf("下载插件失败: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("下载插件失败: HTTP %d", resp.StatusCode)
+	}
+	tmpDir, err := os.MkdirTemp("", "pig-market-")
+	if err != nil {
+		return "", err
+	}
+	name := "package"
+	if u, parseErr := url.Parse(source); parseErr == nil {
+		if base := filepath.Base(u.Path); base != "." && base != "/" && base != "" {
+			name = base
+		}
+	}
+	path := filepath.Join(tmpDir, name)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		_ = os.RemoveAll(tmpDir)
+		return "", err
+	}
+	h := sha256.New()
+	written, copyErr := io.Copy(io.MultiWriter(file, h), io.LimitReader(resp.Body, maxArchive+1))
+	closeErr := file.Close()
+	if copyErr != nil || closeErr != nil || written > maxArchive {
+		_ = os.RemoveAll(tmpDir)
+		if written > maxArchive {
+			return "", fmt.Errorf("插件归档超过 %d 字节", maxArchive)
+		}
+		if copyErr != nil {
+			return "", copyErr
+		}
+		return "", closeErr
+	}
+	got := hex.EncodeToString(h.Sum(nil))
+	if got != strings.ToLower(wantSha) {
+		_ = os.RemoveAll(tmpDir)
+		return "", fmt.Errorf("插件 sha256 不匹配（期望 %s，得到 %s）", wantSha, got)
+	}
+	return path, nil
+}
+
+func isHexString(text string) bool {
+	for _, r := range text {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func marketURL() string {
@@ -172,8 +235,27 @@ func (s *session) installMarketPlugin(id any, pluginID string) {
 			_ = s.send(frame{"type": "relay_market_error", "id": id, "message": "插件来源不受支持"})
 			return
 		}
+		installArg := plugin.Source
+		if want := strings.ToLower(strings.TrimSpace(plugin.Sha256)); want != "" {
+			if len(want) != 64 || !isHexString(want) {
+				_ = s.send(frame{"type": "relay_market_error", "id": id, "message": "市场条目的 sha256 格式无效"})
+				return
+			}
+			lower := strings.ToLower(plugin.Source)
+			if !strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "git:") {
+				_ = s.send(frame{"type": "relay_market_error", "id": id, "message": "sha256 校验只支持 https:// 归档来源"})
+				return
+			}
+			path, verifyErr := downloadVerifiedMarketArchive(plugin.Source, want)
+			if verifyErr != nil {
+				_ = s.send(frame{"type": "relay_market_error", "id": id, "message": verifyErr.Error()})
+				return
+			}
+			defer os.RemoveAll(filepath.Dir(path))
+			installArg = path
+		}
 		logf("market: installing %s (%s) from %s", plugin.Name, plugin.Version, plugin.Source)
-		out, err := runPigImportCommand(s.pigBin, s.cwd, extImportURLTimeout, "install", plugin.Source)
+		out, err := runPigImportCommand(s.pigBin, s.cwd, extImportURLTimeout, "install", installArg)
 		if err != nil {
 			_ = s.send(frame{"type": "relay_market_error", "id": id, "plugin": plugin.ID, "message": err.Error()})
 			return

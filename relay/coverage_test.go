@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -553,9 +554,7 @@ func TestServeHandshake(t *testing.T) {
 	server, client := net.Pipe()
 	go serve(server, s)
 	reader := bufio.NewReader(client)
-	if _, err := client.Write([]byte(`{"type":"relay_auth","token":"tok"}` + "\n")); err != nil {
-		t.Fatal(err)
-	}
+	relayAuth(t, client, reader, "tok")
 	if frame := readJSONFrame(t, reader); frame["type"] != "relay_hello" {
 		t.Fatalf("hello: %#v", frame)
 	}
@@ -659,8 +658,8 @@ func TestHandleClientBranches(t *testing.T) {
 		t.Fatalf("restart: %#v", frame)
 	}
 
-	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, "proj"), 0o700); err != nil {
+	root := filepath.Join(s.cwd, "work")
+	if err := os.MkdirAll(filepath.Join(root, "proj"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	s.handleClientLine([]byte(`{"type":"relay_projects","id":"pr","root":` + strconvQuote(root) + `}`))
@@ -819,10 +818,8 @@ func TestMainServesAndStops(t *testing.T) {
 	}
 	defer conn.Close()
 	reader := bufio.NewReader(conn)
-	if _, err := conn.Write([]byte(`{"type":"relay_auth","token":"tok"}` + "\n")); err != nil {
-		t.Fatal(err)
-	}
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	relayAuth(t, conn, reader, "tok")
 	var helloFrame map[string]any
 	for {
 		frame := readJSONFrame(t, reader)
@@ -860,5 +857,24 @@ func TestMainServesAndStops(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("relay did not stop after SIGTERM")
+	}
+}
+
+// relayAuth answers the server's relay_challenge with HMAC(token, nonce).
+func relayAuth(t *testing.T, conn net.Conn, reader *bufio.Reader, token string) {
+	t.Helper()
+	frame := readJSONFrame(t, reader)
+	if frame["type"] != "relay_challenge" {
+		t.Fatalf("expected relay_challenge, got %#v", frame)
+	}
+	nonce, _ := frame["nonce"].(string)
+	if nonce == "" {
+		t.Fatal("empty challenge nonce")
+	}
+	mac := hmac.New(sha256.New, []byte(token))
+	mac.Write([]byte(nonce))
+	tokenHex := hex.EncodeToString(mac.Sum(nil))
+	if _, err := conn.Write([]byte(`{"type":"relay_auth","token":"` + tokenHex + `"}` + "\n")); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -19,17 +19,17 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
-import java.io.BufferedReader
 import java.io.BufferedWriter
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
-import java.io.InputStreamReader
-import java.io.OutputStream
 import java.io.OutputStreamWriter
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.MessageDigest
 import java.util.Base64
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * Line-delimited JSON over loopback TCP.
@@ -70,7 +70,7 @@ class RelayClient(
     // A channel buffers events until the ViewModel collector is scheduled.
     // SharedFlow without replay dropped the relay hello/pack when the
     // collector started a few milliseconds late.
-    private val eventChannel = Channel<JSONObject>(Channel.UNLIMITED)
+    private val eventChannel = Channel<JSONObject>(capacity = 512)
     override val events: Flow<JSONObject> = eventChannel.receiveAsFlow()
 
     private val _connected = MutableStateFlow(false)
@@ -116,8 +116,19 @@ class RelayClient(
                     s.soTimeout = 0
                     socket = s
                     writer = BufferedWriter(OutputStreamWriter(s.getOutputStream(), Charsets.UTF_8))
-                    sendNow(JSONObject().put("type", "relay_auth").put("token", token))
-                    val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
+                    val reader = LineReader(s.getInputStream(), MAX_FRAME_BYTES)
+                    // Authenticate without sending the token itself: the relay
+                    // proves it speaks the protocol with a nonce first, and we
+                    // answer HMAC(token, nonce).
+                    val challengeLine = reader.readLine() ?: throw IOException("relay closed before challenge")
+                    val challenge = runCatching { JSONObject(challengeLine) }.getOrNull()
+                    if (challenge == null || challenge.optString("type") != "relay_challenge") {
+                        throw IOException("unexpected relay challenge")
+                    }
+                    val nonce = challenge.optString("nonce")
+                    if (nonce.isEmpty()) throw IOException("empty relay challenge")
+                    val answer = relayAuthAnswer(token, nonce)
+                    sendNow(JSONObject().put("type", "relay_auth").put("token", answer))
                     while (isActive && gen == generation) {
                         val line = reader.readLine() ?: break
                         if (line.isBlank()) continue
@@ -135,7 +146,10 @@ class RelayClient(
                         }
                         if (handleTransferFrame(obj)) continue
                         AppLog.frame("<-", obj)
-                        eventChannel.trySend(obj)
+                        if (!eventChannel.trySend(obj).isSuccess) {
+                            AppLog.event("relay", "event queue full; reconnecting")
+                            break
+                        }
                     }
                 } catch (e: Exception) {
                     lastError = e
@@ -393,12 +407,12 @@ class RelayClient(
         }
     }
 
-    override suspend fun importExtensionSource(source: String): JSONObject {
+    override suspend fun importExtensionSource(source: String): JSONObject = transferMutex.withLock {
         val id = "extsource-${System.nanoTime()}"
         val done = CompletableDeferred<JSONObject>()
         activeImportId = id
         importDone = done
-        return try {
+        try {
             if (!sendNow(
                 JSONObject()
                     .put("type", "relay_ext_import_url")
@@ -412,6 +426,9 @@ class RelayClient(
                 error(result.optString("message", "import failed"))
             }
             result
+        } catch (e: Exception) {
+            runCatching { close() }
+            throw e
         } finally {
             if (activeImportId == id) {
                 activeImportId = null
@@ -427,7 +444,7 @@ class RelayClient(
         if (type.startsWith("relay_ext_import")) {
             val id = obj.optString("id")
             val mine = activeImportId
-            if (mine == null || (id.isNotBlank() && id != mine)) return true
+            if (mine == null || id.isBlank() || id != mine) return true
         }
         if (type.startsWith("relay_backup") || type.startsWith("relay_restore")) {
             // A transfer that timed out or was cancelled can still have frames
@@ -435,7 +452,7 @@ class RelayClient(
             // truncated file reported as success.
             val id = obj.optString("id")
             val mine = activeTransferId
-            if (mine == null || (id.isNotBlank() && id != mine)) return true
+            if (mine == null || id.isBlank() || id != mine) return true
         }
         when (type) {
             "relay_backup_start" -> return true
@@ -495,6 +512,7 @@ class RelayClient(
     }
 
     private companion object {
+        const val MAX_FRAME_BYTES = 32 * 1024 * 1024
         const val CHUNK_BYTES = 48 * 1024
         const val READY_TIMEOUT_MS = 60_000L
         const val TRANSFER_TIMEOUT_MS = 10 * 60_000L
@@ -541,5 +559,55 @@ class RelayClient(
         socket = null
         writer = null
         _connected.value = false
+    }
+}
+
+/**
+ * Newline-delimited UTF-8 line reader with a hard byte limit. Unlike
+ * BufferedReader.readLine() this refuses to allocate an unbounded line if a
+ * malformed relay frame never contains a newline.
+ */
+/** HMAC-SHA256(token, nonce) as lowercase hex, matching the relay handshake. */
+internal fun relayAuthAnswer(token: String, nonce: String): String {
+    val mac = Mac.getInstance("HmacSHA256")
+    mac.init(SecretKeySpec(token.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+    return mac.doFinal(nonce.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
+}
+
+internal class LineReader(private val input: InputStream, private val maxBytes: Int) {
+    private val buf = ByteArray(8192)
+    private var pos = 0
+    private var len = 0
+    private val line = ByteArrayOutputStream()
+
+    fun readLine(): String? {
+        line.reset()
+        while (true) {
+            if (pos >= len) {
+                len = input.read(buf)
+                pos = 0
+                if (len <= 0) {
+                    if (line.size() == 0) return null
+                    return finish()
+                }
+            }
+            var i = pos
+            while (i < len && buf[i] != '\n'.code.toByte()) i++
+            val chunk = i - pos
+            if (line.size() + chunk > maxBytes) {
+                throw IOException("relay frame exceeds $maxBytes bytes")
+            }
+            line.write(buf, pos, chunk)
+            pos = i + 1
+            if (i < len) return finish()
+        }
+    }
+
+    private fun finish(): String {
+        var bytes = line.toByteArray()
+        var end = bytes.size
+        if (end > 0 && bytes[end - 1] == '\r'.code.toByte()) end--
+        return String(bytes, 0, end, Charsets.UTF_8)
     }
 }

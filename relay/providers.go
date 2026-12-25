@@ -240,6 +240,10 @@ func (s *session) saveProvider(id any, entry map[string]any) {
 		def["apiKey"] = literalProviderValue(key)
 	}
 	modelsURL := strings.TrimRight(providerString(entry, "modelsUrl"), "/")
+	if modelsURL != "" && !validProviderEndpoint(modelsURL) {
+		fail("Models URL 必须是 http(s) 地址")
+		return
+	}
 	if auto {
 		def["models"] = "auto"
 		// Keep the endpoint-derived auto marker; clear the two flags that would
@@ -392,13 +396,17 @@ func (s *session) sendProviderModels(id any, entry map[string]any) {
 	}
 	pid := strings.ToLower(providerString(entry, "id"))
 	baseURL := strings.TrimRight(providerString(entry, "baseUrl"), "/")
-	if baseURL == "" {
-		fail("Base URL 必填")
+	if !validProviderEndpoint(baseURL) {
+		fail("Base URL 必须是 http(s) 地址，例如 https://api.example.com/v1")
 		return
 	}
 	configPath, _, _ := s.providerPaths()
 	store, _ := readJSONObjectFile(configPath)
 	stored, _ := providerMapOf(store)[pid].(map[string]any)
+	storedBase := strings.TrimRight(providerString(stored, "baseUrl"), "/")
+	storedModels := strings.TrimRight(providerString(stored, "modelsUrl"), "/")
+	savedKey := providerString(stored, "apiKey")
+	draftKey := providerString(entry, "apiKey")
 	def := map[string]any{}
 	for key, value := range stored {
 		def[key] = value
@@ -407,14 +415,37 @@ func (s *session) sendProviderModels(id any, entry map[string]any) {
 	if api := providerString(entry, "api"); api != "" {
 		def["api"] = api
 	}
-	if key := providerString(entry, "apiKey"); key != "" {
+	if draftKey != "" {
 		// A draft arrives over the socket, so it must never spawn a process:
 		// `!command` is only honoured for values already written to the user's
 		// own custom-endpoints.json (see literalProviderValue).
-		def["apiKey"] = literalProviderValue(key)
+		def["apiKey"] = literalProviderValue(draftKey)
 	}
-	if modelsURL := providerString(entry, "modelsUrl"); modelsURL != "" {
+	modelsURL := strings.TrimRight(providerString(entry, "modelsUrl"), "/")
+	if modelsURL != "" && !validProviderEndpoint(modelsURL) {
+		fail("Models URL 必须是 http(s) 地址")
+		return
+	}
+	if modelsURL != "" {
 		def["modelsUrl"] = modelsURL
+	}
+	// If the draft keeps the stored key (blank apiKey field) it must not point
+	// the fetch at a different origin: otherwise a client-supplied modelsUrl
+	// would exfiltrate the saved API key.
+	if draftKey == "" && savedKey != "" {
+		target := modelsURL
+		if target == "" {
+			target = baseURL + "/models"
+		}
+		inScope := sameProviderOrigin(baseURL, storedBase) &&
+			sameProviderOrigin(target, storedBase)
+		if storedModels != "" && (!sameProviderOrigin(storedModels, storedBase) || (modelsURL != "" && modelsURL != storedModels)) {
+			inScope = false
+		}
+		if !inScope {
+			fail("修改 Base/Models URL 后请重新填写 API Key，不能把已保存的密钥发送到新地址")
+			return
+		}
 	}
 	models, err := fetchProviderModels(def)
 	if err != nil {
@@ -890,4 +921,36 @@ func writeJSONAtomic(path string, value map[string]any) error {
 		return err
 	}
 	return os.Rename(name, path)
+}
+
+// validProviderEndpoint accepts only absolute http(s) URLs with a host and no
+// embedded credentials.
+func validProviderEndpoint(raw string) bool {
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil {
+		return false
+	}
+	return true
+}
+
+// sameProviderOrigin compares scheme, host and effective port.
+func sameProviderOrigin(a, b string) bool {
+	pa, errA := url.Parse(a)
+	pb, errB := url.Parse(b)
+	if errA != nil || errB != nil || pa.Host == "" || pb.Host == "" {
+		return false
+	}
+	if !strings.EqualFold(pa.Scheme, pb.Scheme) || !strings.EqualFold(pa.Hostname(), pb.Hostname()) {
+		return false
+	}
+	port := func(u *url.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		if strings.EqualFold(u.Scheme, "https") {
+			return "443"
+		}
+		return "80"
+	}
+	return port(pa) == port(pb)
 }

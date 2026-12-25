@@ -7,6 +7,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -639,8 +640,19 @@ func readFrame(reader *bufio.Reader, limit int) ([]byte, error) {
 }
 
 func authenticate(conn net.Conn, token string) (*bufio.Reader, error) {
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	reader := bufio.NewReaderSize(conn, 256*1024)
+	// The relay proves it speaks the protocol before the client sends any
+	// credential: the client only reveals HMAC(token, nonce), never the token
+	// itself, so a rogue listener on the loopback port cannot capture it.
+	nonceRaw := make([]byte, 32)
+	if _, err := rand.Read(nonceRaw); err != nil {
+		return reader, err
+	}
+	nonce := hex.EncodeToString(nonceRaw)
+	if err := (&connWriter{conn: conn}).send(frame{"type": "relay_challenge", "nonce": nonce}); err != nil {
+		return reader, err
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	line, err := readFrame(reader, maxClientFrame)
 	if err != nil {
 		return reader, err
@@ -659,7 +671,9 @@ func authenticate(conn net.Conn, token string) (*bufio.Reader, error) {
 	}
 	// Hash both sides first: ConstantTimeCompare returns immediately on a
 	// length mismatch, leaking the token length through timing.
-	want := sha256.Sum256([]byte(token))
+	mac := hmac.New(sha256.New, []byte(token))
+	mac.Write([]byte(nonce))
+	want := sha256.Sum256([]byte(hex.EncodeToString(mac.Sum(nil))))
 	got := sha256.Sum256([]byte(auth.Token))
 	if subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
 		return reader, errBadToken

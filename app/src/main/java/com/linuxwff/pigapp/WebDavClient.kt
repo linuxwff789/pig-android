@@ -51,6 +51,8 @@ data class WebDavConfig(
      * would travel in clear text. A local NAS user can opt in explicitly.
      */
     val allowHttp: Boolean = false,
+    /** Device-local HMAC key for `pig-index.json`; never uploaded. */
+    val signKey: String = "",
 ) {
     val ready: Boolean get() = url.isNotBlank()
 
@@ -73,6 +75,7 @@ data class WebDavConfig(
         private const val DAILY_KEY = "webdav.dailyMinutes"
         private const val INSECURE_KEY = "webdav.insecureTls"
         private const val ALLOW_HTTP_KEY = "webdav.allowHttp"
+        private const val SIGN_KEY = "webdav.signKey"
 
         fun from(prefs: SharedPreferences): WebDavConfig {
             val url = prefs.getString(URL_KEY, "").orEmpty()
@@ -90,8 +93,18 @@ data class WebDavConfig(
             // Existing http:// setups predate this toggle; grandfather them so
             // an upgrade does not silently stop their nightly backup. A config
             // created from now on stores the explicit choice on save.
-            allowHttp = prefs.getBoolean(ALLOW_HTTP_KEY, url.startsWith("http://", true)),
+            allowHttp = prefs.getBoolean(ALLOW_HTTP_KEY, false),
+            signKey = loadSignKey(prefs),
             )
+        }
+
+        private fun loadSignKey(prefs: SharedPreferences): String {
+            val existing = prefs.getString(SIGN_KEY, "").orEmpty()
+            if (existing.isNotBlank()) return existing
+            val key = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+            val encoded = java.util.Base64.getEncoder().encodeToString(key)
+            prefs.edit().putString(SIGN_KEY, encoded).apply()
+            return encoded
         }
 
         fun save(prefs: SharedPreferences, config: WebDavConfig) {
@@ -105,6 +118,7 @@ data class WebDavConfig(
                 .putInt(DAILY_KEY, config.dailyMinutes.coerceIn(0, 24 * 60 - 1))
                 .putBoolean(INSECURE_KEY, config.insecureTls)
                 .putBoolean(ALLOW_HTTP_KEY, config.allowHttp)
+                .putString(SIGN_KEY, config.signKey.ifBlank { loadSignKey(prefs) })
                 .apply()
         }
     }
@@ -147,6 +161,8 @@ object WebDavClient {
     internal const val MAX_LISTING_BYTES = 8L * 1024 * 1024
     /** Slack over the index's `bytes` for gzip framing and clock skew; the hash is the real check. */
     private const val DOWNLOAD_SLACK = 1024L * 1024
+    /** Hard ceiling for one archive, regardless of what the index claims. */
+    internal const val MAX_ARCHIVE_BYTES = 512L * 1024 * 1024
     private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
     private const val PROPFIND_BODY =
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
@@ -246,7 +262,9 @@ object WebDavClient {
         }
         val stream = response.stream ?: error(I18n.t("webdav.downloadEmpty", "下载失败：没有响应内容"))
         stream.use { input ->
-            dest.outputStream().use { out -> input.copyTo(out) }
+            dest.outputStream().use { out ->
+                BackupDigest.copy(input, out, MAX_ARCHIVE_BYTES)
+            }
         }
     }
 
@@ -285,16 +303,38 @@ object WebDavClient {
             error(I18n.t("webdav.indexTooLarge", "备份索引超过 {limit} 字节，不像是一个有效索引")
                 .replace("{limit}", MAX_INDEX_BYTES.toString()))
         }
-        return if (body.isBlank()) null else BackupIndex.from(body)
+        return if (body.isBlank()) null else {
+            val index = BackupIndex.from(body)
+            if (config.signKey.isNotBlank()) {
+                if (index.entries.isNotEmpty() && index.sig.isBlank()) {
+                    error(
+                        I18n.t(
+                            "webdav.indexUnsigned",
+                            "备份索引没有签名（可能来自旧版本或被篡改），已拒绝恢复；请重新上传一次备份",
+                        ),
+                    )
+                }
+                if (index.sig.isNotBlank() && !index.verify(config.signKey)) {
+                    error(
+                        I18n.t(
+                            "webdav.indexBadSignature",
+                            "备份索引签名无效（备份存储可能被篡改），已拒绝恢复",
+                        ),
+                    )
+                }
+            }
+            index
+        }
     }
 
     fun writeIndex(config: WebDavConfig, index: BackupIndex, folder: String = "") {
         ensureDir(config, folder)
+        val signed = if (config.signKey.isNotBlank()) index.sign(config.signKey) else index
         val response = request(
             config,
             "PUT",
             "${folderUrl(config, folder)}/$INDEX_NAME",
-            body = index.toJson().toString().toByteArray(Charsets.UTF_8),
+            body = signed.toJson().toString().toByteArray(Charsets.UTF_8),
             contentType = "application/json",
         )
         if (response.code !in 200..299) {
@@ -336,12 +376,13 @@ object WebDavClient {
                     semaphore.withPermit {
                         val dest = File(dir, name)
                         val expected = sizes[name] ?: 0L
+                        val limit = archiveDownloadLimit(expected)
                         val (sha, bytes) = downloadTo(
                             config,
                             name,
                             dest,
                             folder = folder,
-                            limit = expected + DOWNLOAD_SLACK,
+                            limit = limit,
                         ) { chunk ->
                             onProgress(done.addAndGet(chunk), total)
                         }
@@ -605,7 +646,7 @@ object WebDavClient {
                 if (location.isNullOrBlank()) error(I18n.t("webdav.redirectNoLocation", "重定向缺少 Location"))
                 val current = URL(target)
                 val next = if (location.startsWith("http")) URL(location) else URL(current, location)
-                if (!next.host.equals(current.host, ignoreCase = true)) {
+                if (differentOrigin(current, next)) {
                     // Never replay an upload or a DELETE on another host: only a
                     // file GET has a signed-URL meaning. The credentials are
                     // dropped for every later request of this loop.
@@ -645,7 +686,16 @@ object WebDavClient {
                             .replace("{limit}", MAX_LISTING_BYTES.toString()))
                     }
                 } else {
-                    done.body?.string().orEmpty()
+                    done.body?.charStream()?.use { reader ->
+                        val sb = StringBuilder()
+                        val buf = CharArray(1024)
+                        while (sb.length < 4096) {
+                            val n = reader.read(buf)
+                            if (n < 0) break
+                            sb.append(buf, 0, minOf(n, 4096 - sb.length))
+                        }
+                        sb.toString()
+                    }.orEmpty()
                 }
                 return Response(
                     done.code,
@@ -654,6 +704,17 @@ object WebDavClient {
                 )
             }
         }
+    }
+
+    internal fun differentOrigin(a: URL, b: URL): Boolean {
+        fun port(u: URL): Int = if (u.port > 0) u.port else if (u.protocol.equals("https", true)) 443 else 80
+        return !b.protocol.equals(a.protocol, true) || !b.host.equals(a.host, ignoreCase = true) || port(a) != port(b)
+    }
+
+    /** Saturating download budget: never overflows regardless of index bytes. */
+    internal fun archiveDownloadLimit(expected: Long): Long {
+        if (expected <= 0 || expected > MAX_ARCHIVE_BYTES) return MAX_ARCHIVE_BYTES
+        return if (expected > MAX_ARCHIVE_BYTES - DOWNLOAD_SLACK) MAX_ARCHIVE_BYTES else expected + DOWNLOAD_SLACK
     }
 
     /** Clients are cheap but the pool is not: one per TLS mode is enough. */

@@ -379,6 +379,9 @@ func TestServeAuthFailures(t *testing.T) {
 		server, client := net.Pipe()
 		go serve(server, s)
 		reader := bufioNewReader(client)
+		if frame := readJSONFrame(t, reader); frame["type"] != "relay_challenge" {
+			t.Fatalf("challenge: %#v", frame)
+		}
 		if _, err := client.Write([]byte(auth + "\n")); err != nil {
 			t.Fatal(err)
 		}

@@ -9,10 +9,19 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Base64
 import android.util.Log
 import androidx.core.content.ContextCompat
+import java.util.concurrent.atomic.AtomicInteger
 
 object RelayLauncher {
+    internal fun pendingIntentFlags(sdk: Int): Int =
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_ONE_SHOT or
+            (if (sdk >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0)
+
+    internal fun pendingRequestCode(base: Int, seq: Int): Int =
+        (base shl 12) or (seq and 0xfff)
+
     private const val TERMUX_PKG = "com.termux"
     private const val RUN_COMMAND = "com.termux.permission.RUN_COMMAND"
     private const val RELAY_BIN = "/data/data/com.termux/files/usr/bin/pig-relay"
@@ -51,26 +60,22 @@ object RelayLauncher {
      *  bootstrap ships curl, and the script itself points the repo at a mirror
      *  before its first install. The download goes to a file first, so a failed
      *  fetch cannot look like a successful install with nothing to do. */
+    private val pendingSeq = AtomicInteger(0)
+
     fun installCommand(context: Context): String {
         val tag = releaseTag(context)
-        val script = if (tag != null) {
-            "$REPO/releases/download/$tag/install-termux.sh"
-        } else {
-            INSTALL_SCRIPT
-        }
-        // jsDelivr serves the same script straight from the repository and is
-        // a different host/CDN, which matters when GitHub's TLS breaks behind a
-        // proxy (`curl: (35) TLS connect error ... lib(0)::reason(0)`).
-        val cdn = "https://cdn.jsdelivr.net/gh/linuxwff789/pig-android@" +
-            (tag ?: "main") + "/scripts/install-termux.sh"
         val pin = if (tag != null) " $tag" else ""
-        // `--retry` alone does not retry a failed TLS handshake; that needs
-        // `--retry-all-errors` (curl 7.71+). Both hosts are tried before
-        // giving up, and the file is only executed once it has content.
-        return "mkdir -p \"\$PREFIX/tmp\"; p=\$PREFIX/tmp/pig-install.sh; rm -f \"\$p\"; " +
-            "for u in $script $cdn; do " +
-            "curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 \"\$u\" -o \"\$p\" && break; " +
-            "done; if [ -s \"\$p\" ]; then sh \"\$p\"$pin; else echo '下载失败，请稍后重试'; fi"
+        val payload = runCatching {
+            context.assets.open("install-termux.sh").use { it.readBytes() }
+        }.getOrNull()
+        if (payload == null || payload.isEmpty()) {
+            return "echo '内置安装脚本缺失，请重新安装 Pig 应用'"
+        }
+        val encoded = Base64.encodeToString(payload, Base64.NO_WRAP)
+        // The installer is shipped inside the signed APK and never fetched or
+        // piped from the network. Base64 keeps it one shell argument.
+        return "mkdir -p \"\$PREFIX/tmp\"; p=\$PREFIX/tmp/pig-install.sh; " +
+            "printf '%s' '$encoded' | base64 -d > \"\$p\" && sh \"\$p\"$pin"
     }
 
     fun hasPermission(context: Context): Boolean =
@@ -223,11 +228,9 @@ object RelayLauncher {
         val intent = Intent(context, RunCommandReceiver::class.java)
             .setAction(RunCommandReceiver.ACTION_RESULT)
             .putExtra(RunCommandReceiver.EXTRA_KIND, kind)
-        var flags = PendingIntent.FLAG_UPDATE_CURRENT
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            flags = flags or PendingIntent.FLAG_MUTABLE
-        }
-        return PendingIntent.getBroadcast(context, requestCode, intent, flags)
+        val flags = pendingIntentFlags(Build.VERSION.SDK_INT)
+        val code = pendingRequestCode(requestCode, pendingSeq.incrementAndGet())
+        return PendingIntent.getBroadcast(context, code, intent, flags)
     }
 
     private fun runCommand(

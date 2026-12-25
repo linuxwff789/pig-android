@@ -192,6 +192,7 @@ import com.linuxwff.pigapp.ExtensionRow
 import com.linuxwff.pigapp.I18n
 import com.linuxwff.pigapp.LocalPackInfo
 import com.linuxwff.pigapp.LogExporter
+import com.linuxwff.pigapp.truncateForClipboard
 import com.linuxwff.pigapp.NavItem
 import com.linuxwff.pigapp.PIG_COMPAT_VERSION
 import com.linuxwff.pigapp.PendingImage
@@ -411,7 +412,7 @@ fun PigApp(vm: AppViewModel) {
                                             clipboard.setPrimaryClip(
                                                 ClipData.newPlainText(
                                                     "Pig",
-                                                    data.visuals.message,
+                                                    truncateForClipboard(data.visuals.message),
                                                 ),
                                             )
                                             Toast.makeText(
@@ -3099,7 +3100,7 @@ private fun LogDialog(onDismiss: () -> Unit) {
                 onClick = {
                     val clipboard = context
                         .getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("Pig log", AppLog.snapshot()))
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Pig log", truncateForClipboard(AppLog.snapshot())))
                 },
             ) {
                 ButtonText(packText("settings.logsCopy", "复制全部"))
@@ -7732,6 +7733,7 @@ private fun WebDavDialog(vm: AppViewModel, onDismiss: () -> Unit) {
         dailyMinutes = dailyMinutes,
         insecureTls = insecureTls,
         allowHttp = allowHttp,
+        signKey = initial.signKey,
     )
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = scheme.primary.copy(alpha = 0.7f),

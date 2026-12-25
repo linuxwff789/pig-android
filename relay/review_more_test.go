@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -106,7 +107,15 @@ func TestReadFrameAndAuthenticate(t *testing.T) {
 		_, err := authenticate(server, "secret")
 		done <- err
 	}()
-	if _, err := client.Write([]byte(`{"type":"relay_auth","token":"secret"}` + "\n")); err != nil {
+	clientReader := bufio.NewReader(client)
+	challenge := readJSONFrame(t, clientReader)
+	if challenge["type"] != "relay_challenge" {
+		t.Fatalf("challenge: %#v", challenge)
+	}
+	nonce, _ := challenge["nonce"].(string)
+	mac := hmac.New(sha256.New, []byte("secret"))
+	mac.Write([]byte(nonce))
+	if _, err := client.Write([]byte(`{"type":"relay_auth","token":"` + hex.EncodeToString(mac.Sum(nil)) + `"}` + "\n")); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -123,6 +132,8 @@ func TestReadFrameAndAuthenticate(t *testing.T) {
 	go func() {
 		_, _ = authenticate(server2, "secret")
 	}()
+	reader2 := bufio.NewReader(client2)
+	_ = readJSONFrame(t, reader2)
 	_, _ = client2.Write([]byte(`{"type":"relay_auth","token":"wrong"}` + "\n"))
 
 	reader := bufio.NewReaderSize(server, 64)

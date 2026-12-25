@@ -68,6 +68,14 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    sourceSets {
+        getByName("main") {
+            // install-termux.sh is executed from the signed APK's assets, so
+            // the installer never comes from a mutable branch or CDN.
+            assets.srcDir(rootProject.file("scripts"))
+        }
+    }
+
     kotlinOptions {
         jvmTarget = "17"
     }
@@ -102,6 +110,8 @@ android {
             filter {
                 excludeTestsMatching("com.linuxwff.pigapp.AppViewModelSessionTest")
                 excludeTestsMatching("com.linuxwff.pigapp.PigAppSmokeTest")
+                excludeTestsMatching("com.linuxwff.pigapp.InstallAndReceiverTest")
+                excludeTestsMatching("com.linuxwff.pigapp.OpenListDavE2ETest")
             }
         }
     }

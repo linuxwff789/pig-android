@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -243,8 +244,14 @@ func readDescriptionFile(dir, lang string) string {
 	if lang != "" {
 		name = "description." + lang + ".txt"
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, name))
+	file, err := os.Open(filepath.Join(dir, name))
 	if err != nil {
+		return ""
+	}
+	defer file.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(file, 1<<20+1))
+	if err != nil || len(raw) > 1<<20 {
 		return ""
 	}
 	line, _, _ := strings.Cut(string(raw), "\n")
@@ -676,11 +683,13 @@ func (s *session) removeExtension(source string, deleteFiles bool) (string, erro
 	deleted := ""
 	if deleteFiles {
 		path := resolveSourcePath(s.agentDir(), source)
-		root := filepath.Clean(filepath.Join(s.agentDir(), "extensions")) + string(filepath.Separator)
-		clean := filepath.Clean(path) + string(filepath.Separator)
-		if path != "" && strings.HasPrefix(clean, root) {
-			if err := os.RemoveAll(path); err == nil {
-				deleted = path
+		base := filepath.Clean(filepath.Join(s.agentDir(), "extensions"))
+		if path != "" {
+			rel, relErr := filepath.Rel(base, filepath.Clean(path))
+			if relErr == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+				if err := os.RemoveAll(path); err == nil {
+					deleted = path
+				}
 			}
 		}
 	}
