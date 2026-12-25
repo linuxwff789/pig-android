@@ -9074,7 +9074,16 @@ private fun ExtensionManagerDialog(
     val scheme = MaterialTheme.colorScheme
     var confirmRemove by remember { mutableStateOf<ExtensionRow?>(null) }
     var deleteFiles by remember { mutableStateOf(false) }
-    val groups = remember(ui.extensions) { ui.extensions.groupBy { it.kind } }
+    val extGroups = remember(ui.extensions) { pluginGroups(ui.extensions) }
+    val extSections = remember(extGroups) {
+        buildList {
+            val packages = extGroups.filter { it.isPackage }
+            if (packages.isNotEmpty()) add("packages" to packages)
+            extGroups.filter { !it.isPackage }
+                .groupBy { it.primary.kind }
+                .forEach { (kind, list) -> add(kind to list) }
+        }
+    }
     val extLang = LocalLang.current
     val enabled = ui.extensions.count { it.enabled }
     val broken = ui.extensions.filter { it.health.isNotBlank() }
@@ -9376,23 +9385,47 @@ private fun ExtensionManagerDialog(
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.onSurfaceVariant,
                 )
-                groups.forEach { (kind, rows) ->
+                extSections.forEach { (section, sectionGroups) ->
                     HorizontalDivider(color = scheme.outline.copy(alpha = 0.2f))
                     Text(
-                        kind,
+                        if (section == "packages") packText("ext.sectionPackages", "插件") else section,
                         style = MaterialTheme.typography.labelSmall,
                         color = scheme.onSurfaceVariant,
                     )
-                    rows.forEach { row ->
+                    sectionGroups.forEach { group ->
+                        val row = group.primary
                         Column(Modifier.fillMaxWidth()) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        row.name,
+                                        group.title,
                                         style = MaterialTheme.typography.bodyMedium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    if (group.rows.size > 1) {
+                                        val counts = buildList {
+                                            if (group.extensionCount > 0) {
+                                                add(
+                                                    packText("ext.groupExtCount", "{n} 个扩展")
+                                                        .replace("{n}", group.extensionCount.toString()),
+                                                )
+                                            }
+                                            if (group.skillCount > 0) {
+                                                add(
+                                                    packText("ext.groupSkillCount", "{n} 个技能")
+                                                        .replace("{n}", group.skillCount.toString()),
+                                                )
+                                            }
+                                        }.joinToString(" · ")
+                                        Text(
+                                            counts,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = scheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                     val meta = buildList {
                                         if (row.version.isNotBlank()) add("v" + row.version.trimStart('v'))
                                         if (row.author.isNotBlank()) add(row.author)
@@ -9421,17 +9454,64 @@ private fun ExtensionManagerDialog(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    Text(
-                                        row.source,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = scheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    if (group.rows.size <= 1) {
+                                        Text(
+                                            row.source,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = scheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                                 Switch(
-                                    checked = row.enabled,
+                                    checked = group.enabled,
                                     onCheckedChange = { vm.setExtensionEnabled(row, it) },
+                                )
+                            }
+                            if (group.rows.size > 1) {
+                                group.rows.forEach { child ->
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            "· ${child.name}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = scheme.onSurface,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            if (child.kind == "extensions") {
+                                                packText("ext.kindExtension", "扩展")
+                                            } else {
+                                                packText("ext.kindSkill", "技能")
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = scheme.onSurfaceVariant,
+                                        )
+                                        if (!child.enabled) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                packText("ext.disabledTag", "停用"),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = scheme.error,
+                                            )
+                                        }
+                                    }
+                                    if (child.health.isNotBlank()) {
+                                        Text(
+                                            child.health,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = scheme.error,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    row.source,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = scheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             if (row.health.isNotBlank()) {
@@ -9451,7 +9531,7 @@ private fun ExtensionManagerDialog(
                                 if (!row.builtin) {
                                     TextButton(onClick = {
                                         deleteFiles = false
-                                        confirmRemove = row
+                                        confirmRemove = if (group.rows.size > 1) row.copy(name = group.title) else row
                                     }) {
                                         ButtonText(
                                             packText("ext.uninstall", "卸载"),
