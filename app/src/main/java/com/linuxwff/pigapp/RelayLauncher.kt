@@ -1,17 +1,22 @@
 package com.linuxwff.pigapp
 
 import android.app.PendingIntent
+import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.PowerManager
+import android.provider.MediaStore
 import android.provider.Settings
-import android.util.Base64
 import android.util.Log
 import androidx.core.content.ContextCompat
+import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicInteger
 
 object RelayLauncher {
@@ -61,21 +66,88 @@ object RelayLauncher {
      *  before its first install. The download goes to a file first, so a failed
      *  fetch cannot look like a successful install with nothing to do. */
     private val pendingSeq = AtomicInteger(0)
+    private const val SHARED_SCRIPT_NAME = "pig-install-termux.sh"
+    private const val SHARED_SCRIPT_PATH = "/sdcard/Download/Pig/$SHARED_SCRIPT_NAME"
 
     fun installCommand(context: Context): String {
         val tag = releaseTag(context)
-        val pin = if (tag != null) " $tag" else ""
         val payload = runCatching {
             context.assets.open("install-termux.sh").use { it.readBytes() }
         }.getOrNull()
         if (payload == null || payload.isEmpty()) {
             return "echo '内置安装脚本缺失，请重新安装 Pig 应用'"
         }
-        val encoded = Base64.encodeToString(payload, Base64.NO_WRAP)
-        // The installer is shipped inside the signed APK and never fetched or
-        // piped from the network. Base64 keeps it one shell argument.
-        return "mkdir -p \"\$PREFIX/tmp\"; p=\$PREFIX/tmp/pig-install.sh; " +
-            "printf '%s' '$encoded' | base64 -d > \"\$p\" && sh \"\$p\"$pin"
+        val path = writeSharedScript(context, payload)
+        if (path == null) {
+            // Old Android without public Downloads access: keep the inline path.
+            val encoded = android.util.Base64.encodeToString(payload, android.util.Base64.NO_WRAP)
+            val pin = if (tag != null) " $tag" else ""
+            return "mkdir -p \"\$PREFIX/tmp\"; p=\$PREFIX/tmp/pig-install.sh; " +
+                "printf '%s' '$encoded' | base64 -d > \"\$p\" && sh \"\$p\"$pin"
+        }
+        val sha = MessageDigest.getInstance("SHA-256").digest(payload)
+            .joinToString("") { "%02x".format(it) }
+        return installCommandForCheck(path, sha, tag)
+    }
+
+    /** Short command: verify the bundled script's SHA-256 before running it. */
+    internal fun installCommandForCheck(path: String, sha: String, tag: String?): String {
+        val pin = if (tag != null) " $tag" else ""
+        return "f=$path; test \"\$(sha256sum \"\$f\" | cut -d' ' -f1)\" = '$sha' || " +
+            "{ echo '安装脚本校验失败，请重新复制'; exit 1; }; sh \"\$f\"$pin"
+    }
+
+    private fun writeSharedScript(context: Context, payload: ByteArray): String? = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            writeSharedScriptQ(context, payload)
+        } else {
+            val dir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                "Pig",
+            )
+            if (!dir.isDirectory && !dir.mkdirs()) {
+                null
+            } else {
+                File(dir, SHARED_SCRIPT_NAME).writeBytes(payload)
+                SHARED_SCRIPT_PATH
+            }
+        }
+    }.getOrNull()
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.Q)
+    private fun writeSharedScriptQ(context: Context, payload: ByteArray): String? {
+        val resolver = context.contentResolver
+        val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val relative = Environment.DIRECTORY_DOWNLOADS + "/Pig/"
+        var uri: Uri? = null
+        resolver.query(
+            collection,
+            arrayOf(MediaStore.Downloads._ID),
+            "${MediaStore.Downloads.DISPLAY_NAME} = ? AND ${MediaStore.Downloads.RELATIVE_PATH} = ?",
+            arrayOf(SHARED_SCRIPT_NAME, relative),
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                uri = ContentUris.withAppendedId(collection, cursor.getLong(0))
+            }
+        }
+        val target = uri ?: resolver.insert(
+            collection,
+            ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, SHARED_SCRIPT_NAME)
+                put(MediaStore.Downloads.MIME_TYPE, "text/x-shellscript")
+                put(MediaStore.Downloads.RELATIVE_PATH, relative)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            },
+        ) ?: return null
+        resolver.openOutputStream(target, "wt")?.use { it.write(payload) } ?: return null
+        resolver.update(
+            target,
+            ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) },
+            null,
+            null,
+        )
+        return SHARED_SCRIPT_PATH
     }
 
     fun hasPermission(context: Context): Boolean =

@@ -25,15 +25,23 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class InstallAndReceiverTest {
     @Test
-    fun installCommandUsesSignedApkAssetNotNetwork() {
+    fun installCommandIsShortAndVerifiesEmbeddedScriptHash() {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val command = RelayLauncher.installCommand(app)
-        assertFalse("installer must not curl from the network", command.contains("curl"))
-        assertTrue(command.contains("base64 -d"))
         val asset = app.assets.open("install-termux.sh").use { it.readBytes() }
         assertTrue(asset.isNotEmpty())
-        val encoded = Base64.encodeToString(asset, Base64.NO_WRAP)
-        assertTrue("command must embed the bundled script", command.contains(encoded))
+        val sha = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(asset)
+            .joinToString("") { "%02x".format(it) }
+        val command = RelayLauncher.installCommandForCheck(
+            "/sdcard/Download/Pig/pig-install-termux.sh",
+            sha,
+            "v1.1.74.16",
+        )
+        assertFalse("installer must not curl from the network", command.contains("curl"))
+        assertTrue("command must stay short", command.length < 400)
+        assertTrue(command.contains("/sdcard/Download/Pig/pig-install-termux.sh"))
+        assertTrue(command.contains(sha))
+        assertTrue(command.contains("sha256sum"))
     }
 
     @Test
