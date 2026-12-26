@@ -9378,7 +9378,7 @@ internal fun isSwitchConfirmation(desiredSessionPath: String?, reportedFile: Str
 /** Numeric comparison of dot-separated version names; null when either is not numeric. */
 /** PiG release this pig-android build is adapted to; fallback when an older
  *  relay does not report `pigCompatVersion` yet. */
-internal const val PIG_COMPAT_VERSION = "0.9.5"
+internal const val PIG_COMPAT_VERSION = "0.9.6"
 
 internal fun compareVersionNames(left: String, right: String): Int? {
     fun parts(value: String): List<Int>? {

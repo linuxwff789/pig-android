@@ -10,14 +10,14 @@ import (
 
 // pigCompatVersion is the PiG release this pig-relay is built against. Since
 // 0.9.5 the embedded Go extensions import github.com/Pi-in-Go/PiG/extensions/sdk,
-// so the installer requires this version and the app's About page shows both
-// the detected pig and this adapted version.
-const pigCompatVersion = "0.9.5"
+// so the installer requires at least that version and the app's About page shows
+// both the detected pig and this adapted version.
+const pigCompatVersion = "0.9.6"
 
 // parsePigVersionBanner reads the `pig version` banner (0.7+):
 //
-//	pig: 0.9.5
-//	upstream pi: 1.9.0
+//	pig: 0.9.6
+//	upstream pi: 1.10.0
 //
 // 0.8 changed `pig --version` to print only the Pi version; `pig version`
 // keeps the PiG release in its own field.

@@ -735,7 +735,7 @@ data class AppUiState(
     val relayVersion: String = "",
     /** PiG release installed in Termux, detected by the relay from `pig version`. */
     val pigVersion: String = "",
-    /** Pinned upstream Pi version reported by `pig version` (e.g. 1.9.0). */
+    /** Pinned upstream Pi version reported by `pig version` (e.g. 1.10.0). */
     val pigPiVersion: String = "",
     /** PiG release this relay/app build is adapted to (relay_hello). */
     val pigCompatVersion: String = "",

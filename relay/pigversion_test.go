@@ -7,9 +7,9 @@ import (
 )
 
 func TestParsePigVersionBanner(t *testing.T) {
-	out := "pig: 0.9.5\nupstream pi: 1.9.0\ngo: go1.27.5\nplatform: android/arm64\n"
+	out := "pig: 0.9.6\nupstream pi: 1.10.0\ngo: go1.27.5\nplatform: android/arm64\n"
 	pig, pi := parsePigVersionBanner(out)
-	if pig != "0.9.5" || pi != "1.9.0" {
+	if pig != "0.9.6" || pi != "1.10.0" {
 		t.Fatalf("got pig=%q pi=%q", pig, pi)
 	}
 	if pig, pi := parsePigVersionBanner("pig: 0.7.0\nupstream pi: 1.5.0\n"); pig != "0.7.0" || pi != "1.5.0" {

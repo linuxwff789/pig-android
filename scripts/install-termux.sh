@@ -18,7 +18,7 @@ MIRROR="${PIG_TERMUX_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/termux/apt/ter
 PIG_REPO_SLUG="${PIG_REPO_SLUG:-Pi-in-Go/PiG}"
 PIG_REPO="https://github.com/$PIG_REPO_SLUG"
 PIG_MIN_VERSION="${PIG_MIN_VERSION:-0.9.5}"
-PIG_FALLBACK_VERSION="${PIG_FALLBACK_VERSION:-0.9.5}"
+PIG_FALLBACK_VERSION="${PIG_FALLBACK_VERSION:-0.9.6}"
 
 # The version the app passed in: no tag means "whatever is newest".
 requested="${1:-${PIG_VERSION:-}}"
