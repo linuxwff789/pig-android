@@ -62,7 +62,14 @@ object WebDavBackupFlow {
         forceFull: Boolean = false,
     ): Uploaded = transferMutex.withLock {
         withContext(Dispatchers.IO) {
-            val index = WebDavClient.readIndex(config) ?: BackupIndex()
+            // An index written before signing existed (or one that fails its
+            // signature check) cannot be trusted to describe a chain, so it is
+            // never used as an incremental base. But it must not stop backups
+            // either: start a fresh full chain and let writeIndex replace it
+            // with a signed index. Restore keeps rejecting it via readIndex.
+            val index = readIndexForUpload("active index") {
+                WebDavClient.readIndex(config)
+            } ?: BackupIndex()
             val newest = index.entries.lastOrNull()
             val chain = if (newest == null) emptyList() else index.chainFor(newest.name)
             val chainComplete = newest != null && chain.isNotEmpty() &&
@@ -122,7 +129,9 @@ object WebDavBackupFlow {
                     val mainIndex = BackupIndex(activeEntries.distinctBy { it.name }.sortedBy { it.ts })
                     val toArchive = index.entries.filter { it.name !in activeNames }
 
-                    val archiveBefore = WebDavClient.readIndex(config, WebDavClient.ARCHIVE_DIR)
+                    val archiveBefore = readIndexForUpload("archive index") {
+                        WebDavClient.readIndex(config, WebDavClient.ARCHIVE_DIR)
+                    }
                     val moved = mutableListOf<BackupEntry>()
                     if (toArchive.isNotEmpty()) {
                         // A move failure must not leave the chain split between
@@ -227,6 +236,20 @@ object WebDavBackupFlow {
             }
         }
     }
+
+    /**
+     * Reads an index for an upload. A signature failure is not fatal on this
+     * path: the caller starts a fresh full chain and writeIndex overwrites the
+     * rejected index with a signed one. Restore still calls readIndex directly
+     * and keeps refusing unsigned or tampered indexes.
+     */
+    internal fun readIndexForUpload(label: String, read: () -> BackupIndex?): BackupIndex? =
+        try {
+            read()
+        } catch (error: BackupIndexRejectedException) {
+            AppLog.event("webdav", "$label rejected for upload: ${error.message}")
+            null
+        }
 
     private fun rollbackMoves(config: WebDavConfig, moved: List<BackupEntry>, cacheDir: File) {
         for (old in moved) {

@@ -46,6 +46,21 @@ class BackupIndexSigningTest {
     }
 
     @Test
+    fun uploadTreatsRejectedIndexAsEmptyWhileStrictReadStillThrows() {
+        // An unsigned index written by an older app version must not block
+        // uploads forever: the upload path falls back to a fresh chain.
+        val fallback = WebDavBackupFlow.readIndexForUpload("active index") {
+            throw BackupIndexRejectedException("unsigned")
+        }
+        assertEquals(null, fallback)
+        // A valid index is passed through untouched.
+        val signed = BackupIndex(listOf(entry)).sign(key)
+        assertEquals(signed, WebDavBackupFlow.readIndexForUpload("active index") { signed })
+        // A missing index stays null (first backup).
+        assertEquals(null, WebDavBackupFlow.readIndexForUpload("active index") { null })
+    }
+
+    @Test
     fun jsonOmitsEmptySignatureAndPreservesExistingOne() {
         val unsigned = BackupIndex(listOf(entry))
         assertFalse(unsigned.toJson().has("sig"))

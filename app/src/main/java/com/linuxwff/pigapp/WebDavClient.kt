@@ -27,6 +27,13 @@ import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
 /**
+ * The stored index failed its signature check: it predates index signing or
+ * was tampered with. Restore must refuse it; an upload treats it as "no
+ * index" and starts a fresh signed chain instead of being blocked forever.
+ */
+class BackupIndexRejectedException(message: String) : IllegalStateException(message)
+
+/**
  * WebDAV settings. The password lives in the app's private SharedPreferences
  * (like the relay token): the backup itself already contains plain-text keys,
  * so this is not a second secret, but the settings dialog says so.
@@ -307,7 +314,7 @@ object WebDavClient {
             val index = BackupIndex.from(body)
             if (config.signKey.isNotBlank()) {
                 if (index.entries.isNotEmpty() && index.sig.isBlank()) {
-                    error(
+                    throw BackupIndexRejectedException(
                         I18n.t(
                             "webdav.indexUnsigned",
                             "备份索引没有签名（可能来自旧版本或被篡改），已拒绝恢复；请重新上传一次备份",
@@ -315,7 +322,7 @@ object WebDavClient {
                     )
                 }
                 if (index.sig.isNotBlank() && !index.verify(config.signKey)) {
-                    error(
+                    throw BackupIndexRejectedException(
                         I18n.t(
                             "webdav.indexBadSignature",
                             "备份索引签名无效（备份存储可能被篡改），已拒绝恢复",
