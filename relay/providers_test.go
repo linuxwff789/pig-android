@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -126,6 +128,70 @@ func TestDraftProviderKeyNeverRunsShell(t *testing.T) {
 	}
 	if want := "Bearer !touch " + marker; gotAuth != want {
 		t.Fatalf("Authorization = %q, want %q", gotAuth, want)
+	}
+}
+
+// Clicking refresh must leave the new list in the shared cache, so the next
+// pig start (or the next open of the provider screen) sees it without a save
+// or waiting out the 5-minute TTL.
+func TestProviderRefreshPersistsCache(t *testing.T) {
+	home := t.TempDir()
+	s := testSession(t, home)
+	agentDir := filepath.Join(home, ".pig", "agent")
+	if err := os.MkdirAll(agentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[{"id":"a","context_length":1000},{"id":"b"}]}`))
+	}))
+	defer server.Close()
+	base := server.URL + "/v1"
+	writeFile(t, filepath.Join(agentDir, "custom-endpoints.json"),
+		`{"providers":{"x":{"name":"X","baseUrl":"`+base+`","api":"openai-completions","models":"auto"}}}`)
+	writeFile(t, filepath.Join(agentDir, "custom-endpoints.cache.json"),
+		`{"x":{"fetchedAt":1,"models":[{"id":"old"}]}}`)
+
+	serverConn, client := net.Pipe()
+	defer serverConn.Close()
+	defer client.Close()
+	s.conn = serverConn
+	s.out = &connWriter{conn: serverConn}
+	s.connGen = 1
+	reader := bufio.NewReader(client)
+
+	go s.sendProviderModels("refresh-1", map[string]any{
+		"id":      "x",
+		"baseUrl": base,
+		"api":     "openai-completions",
+		"models":  "auto",
+	})
+	frame := readJSONFrame(t, reader)
+	if frame["type"] != "relay_provider_models" {
+		t.Fatalf("frame = %v", frame)
+	}
+	if frame["cacheUpdated"] != true {
+		t.Fatalf("cacheUpdated = %v, want true", frame["cacheUpdated"])
+	}
+	cache, err := readJSONObjectFile(filepath.Join(agentDir, "custom-endpoints.cache.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, _ := cache["x"].(map[string]any)
+	models, _ := entry["models"].([]any)
+	if len(models) != 2 {
+		t.Fatalf("cached models = %v, want 2", models)
+	}
+
+	// A second refresh of the same list must not ask the app to restart pig.
+	go s.sendProviderModels("refresh-2", map[string]any{
+		"id":      "x",
+		"baseUrl": base,
+		"api":     "openai-completions",
+		"models":  "auto",
+	})
+	frame = readJSONFrame(t, reader)
+	if frame["cacheUpdated"] != false {
+		t.Fatalf("second cacheUpdated = %v, want false", frame["cacheUpdated"])
 	}
 }
 

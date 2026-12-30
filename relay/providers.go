@@ -452,14 +452,88 @@ func (s *session) sendProviderModels(id any, entry map[string]any) {
 		fail(err.Error())
 		return
 	}
+	// A refresh that only lives in the editor is lost the moment the dialog
+	// closes: the shared cache and the running pig keep the old list until a
+	// save or the 5-minute TTL. Persist it here so the next pig start (and the
+	// next open of this screen) already sees the new models.
+	cacheUpdated := s.persistProviderCache(pid, baseURL, modelsURL, models)
 	_ = s.send(frame{
-		"type":      "relay_provider_models",
-		"id":        id,
-		"op":        "refresh",
-		"provider":  pid,
-		"models":    models,
-		"fetchedAt": time.Now().UnixMilli(),
+		"type":         "relay_provider_models",
+		"id":           id,
+		"op":           "refresh",
+		"provider":     pid,
+		"models":       models,
+		"fetchedAt":    time.Now().UnixMilli(),
+		"cacheUpdated": cacheUpdated,
 	})
+}
+
+// persistProviderCache stores a freshly fetched model list in
+// custom-endpoints.cache.json and reports whether the set of model ids
+// changed. It only touches a saved auto provider whose endpoint still matches
+// the draft: an unsaved edit that points somewhere else must not overwrite the
+// saved provider's cache. Callers hold no lock; providerWriteMu guards the
+// read-modify-write against a concurrent save or delete.
+func (s *session) persistProviderCache(pid, baseURL, modelsURL string, models []any) bool {
+	providerWriteMu.Lock()
+	defer providerWriteMu.Unlock()
+	configPath, cachePath, _ := s.providerPaths()
+	store, err := readJSONObjectFile(configPath)
+	if err != nil {
+		return false
+	}
+	def, _ := providerMapOf(store)[pid].(map[string]any)
+	if def == nil || !providerAuto(def) {
+		return false
+	}
+	if strings.TrimRight(providerString(def, "baseUrl"), "/") != baseURL {
+		return false
+	}
+	if strings.TrimRight(providerString(def, "modelsUrl"), "/") != modelsURL {
+		return false
+	}
+	cache, err := readJSONObjectFile(cachePath)
+	if err != nil {
+		return false
+	}
+	var previous []any
+	if entry, ok := cache[pid].(map[string]any); ok {
+		previous, _ = entry["models"].([]any)
+	}
+	normalized := sanitizeModels(models)
+	cache[pid] = map[string]any{
+		"fetchedAt": time.Now().UnixMilli(),
+		"models":    normalized,
+	}
+	if err := writeJSONAtomic(cachePath, cache); err != nil {
+		return false
+	}
+	return modelIDSetChanged(previous, normalized)
+}
+
+// modelIDSetChanged reports whether two model lists name different ids.
+func modelIDSetChanged(before, after []any) bool {
+	ids := func(list []any) map[string]bool {
+		set := map[string]bool{}
+		for _, raw := range list {
+			if model, ok := raw.(map[string]any); ok {
+				if id := providerString(model, "id"); id != "" {
+					set[id] = true
+				}
+			}
+		}
+		return set
+	}
+	oldIDs, newIDs := ids(before), ids(after)
+	if len(oldIDs) != len(newIDs) {
+		return true
+	}
+	for id := range newIDs {
+		if !oldIDs[id] {
+			return true
+		}
+	}
+	return false
 }
 
 // providerSecretQuery matches API keys carried in a query string. Errors and

@@ -6673,6 +6673,13 @@ class AppViewModel @JvmOverloads constructor(
                         .replace("{n}", models.size.toString()),
                     providerMessageError = false,
                 )
+                // The relay already wrote the refreshed list into the shared
+                // cache. The running pig still answers from the registry it
+                // loaded at start, so restart it when the ids actually changed.
+                if (event.optBoolean("cacheUpdated")) {
+                    requestProviders()
+                    restartAgentNow()
+                }
             }
             "relay_provider_saved" -> {
                 val provider = event.optJSONObject("provider")?.let { parseProvider(it) }
