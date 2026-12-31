@@ -271,7 +271,7 @@
     "copyCommand": "复制命令",
     "retry": "重试",
     "later": "稍后",
-    "dismiss": "Not now"
+    "dismiss": "暂不"
   },
   "dialog": {
     "cancel": "取消",
@@ -284,7 +284,7 @@
     "eyebrowSelect": "请选择一项",
     "eyebrowInput": "填写内容",
     "continue": "继续",
-    "behind": "{count} more requests waiting"
+    "behind": "后面还有 {count} 个请求"
   },
   "relay": {
     "noPermission": "没有 Termux RUN_COMMAND 权限",
@@ -399,34 +399,34 @@
   "plan": {
     "eyebrow": "计划 · {done}/{total} 步",
     "complete": "已完成",
-    "running": "Running",
+    "running": "进行中",
     "pending": "待办"
   },
   "task": {
-    "header": "Tasks · {count}",
-    "doneCount": "{count} done",
-    "failedCount": "{count} failed",
-    "done": "Done",
-    "running": "Running",
-    "failed": "Failed"
+    "header": "任务 · {count} 项",
+    "doneCount": "{count} 完成",
+    "failedCount": "{count} 失败",
+    "done": "完成",
+    "running": "进行中",
+    "failed": "失败"
   },
   "rec": {
-    "confidence": "Confidence",
-    "skip": "Not now",
-    "accept": "Accept"
+    "confidence": "置信度",
+    "skip": "暂不",
+    "accept": "采纳"
   },
   "ctx": {
-    "title": "Context cards",
+    "title": "上下文卡片",
     "window": "{used} / {window}",
-    "all": "All",
-    "messages": "Messages",
-    "messagesValue": "user {user} · assistant {assistant} · {total} total",
-    "kindChat": "Chat",
-    "tools": "Tool calls",
-    "toolsValue": "{calls} calls · {results} results",
-    "kindTool": "Tools",
-    "tokens": "Token usage",
-    "tokensValue": "input {input} · output {output} · context {used}/{window}",
-    "kindTokens": "Context"
+    "all": "全部",
+    "messages": "消息",
+    "messagesValue": "用户 {user} · 助手 {assistant} · 共 {total} 条",
+    "kindChat": "对话",
+    "tools": "工具调用",
+    "toolsValue": "{calls} 次调用 · {results} 个结果",
+    "kindTool": "工具",
+    "tokens": "Token 占用",
+    "tokensValue": "输入 {input} · 输出 {output} · 当前上下文 {used}/{window}",
+    "kindTokens": "上下文"
   }
 }
