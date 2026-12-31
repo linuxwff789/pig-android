@@ -178,7 +178,8 @@ fun PlanCard(
     onDismiss: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val radius = (LocalUiPack.current.theme.cornerRadius / 2).coerceAtLeast(8).dp
+    val radius = (LocalUiPack.current.theme.cardRadius ?: LocalUiPack.current.theme.cornerRadius)
+        .coerceAtLeast(10).dp
     val current = spec.steps.indexOfFirst { !it.done }
     val complete = spec.total > 0 && spec.done == spec.total
     // The bar eases to its new value instead of jumping when a step lands, and
@@ -193,42 +194,59 @@ fun PlanCard(
     } else {
         packText("plan.collapse", "收起计划")
     }
+    val eyebrow = packText("plan.eyebrow", "计划 · {done}/{total} 步")
+        .replace("{done}", spec.done.toString())
+        .replace("{total}", spec.total.toString())
+    val stateText = when {
+        complete -> packText("plan.complete", "已完成")
+        current >= 0 -> packText("plan.running", "进行中")
+        else -> packText("plan.pending", "待办")
+    }
+    val stateColor = if (complete) scheme.tertiary else scheme.primary
     Surface(
         color = scheme.surface,
         shape = RoundedCornerShape(radius),
-        border = BorderStroke(1.dp, scheme.secondary.copy(alpha = 0.30f)),
+        border = BorderStroke(1.dp, scheme.outline.copy(alpha = 0.9f)),
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 2.dp)
             .animateContentSize(),
     ) {
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clickable(onClickLabel = collapseLabel) { onToggle() },
+                Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Text(
+                    eyebrow,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(onClickLabel = collapseLabel) { onToggle() },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Surface(
+                    color = stateColor.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(999.dp),
+                ) {
+                    Text(
+                        stateText,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = stateColor,
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
                 Text(
                     if (collapsed) "▸" else "▾",
                     style = MaterialTheme.typography.labelLarge,
                     color = scheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .clickable(onClickLabel = collapseLabel) { onToggle() }
+                        .padding(horizontal = 2.dp),
                 )
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    spec.title.ifBlank { packText("plan.title", "计划") },
-                    style = MaterialTheme.typography.labelLarge,
-                    color = scheme.onSurface,
-                )
-                Spacer(Modifier.weight(1f))
-                Text(
-                    packText("plan.progress", "{done}/{total}")
-                        .replace("{done}", spec.done.toString())
-                        .replace("{total}", spec.total.toString()),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (complete) scheme.tertiary else scheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.width(6.dp))
                 Text(
                     "✕",
                     style = MaterialTheme.typography.labelLarge,
@@ -240,6 +258,15 @@ fun PlanCard(
                         .padding(horizontal = 4.dp),
                 )
             }
+            Text(
+                spec.title.ifBlank { packText("plan.title", "计划") },
+                style = MaterialTheme.typography.titleSmall,
+                color = scheme.onSurface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClickLabel = collapseLabel) { onToggle() }
+                    .padding(top = 3.dp),
+            )
             if (collapsed) {
                 val next = spec.steps.getOrNull(current)
                 Text(
@@ -252,7 +279,7 @@ fun PlanCard(
                     color = scheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
+                    modifier = Modifier.padding(top = 3.dp),
                 )
                 return@Column
             }
@@ -261,70 +288,98 @@ fun PlanCard(
                     progress = { progress },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 6.dp)
+                        .padding(top = 8.dp)
                         .height(3.dp)
                         .clip(CircleShape),
-                    color = if (complete) scheme.tertiary else scheme.secondary,
+                    color = if (complete) scheme.tertiary else scheme.primary,
                     trackColor = scheme.surfaceVariant,
                 )
             }
             Column(
                 modifier = Modifier
                     .padding(top = 6.dp)
-                    .heightIn(max = 180.dp)
+                    .heightIn(max = 190.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 spec.steps.forEachIndexed { index, step ->
-                    Row(verticalAlignment = Alignment.Top) {
+                    if (index > 0) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(scheme.outline.copy(alpha = 0.45f)),
+                        )
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
                         if (step.done) {
                             Box(
                                 Modifier
                                     .padding(top = 1.dp)
-                                    .size(15.dp)
+                                    .size(16.dp)
                                     .clip(CircleShape)
-                                    .background(scheme.tertiary.copy(alpha = 0.18f)),
+                                    .background(scheme.tertiary),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
                                     packIcon("check", "check"),
                                     contentDescription = null,
                                     modifier = Modifier.size(10.dp),
-                                    tint = scheme.tertiary,
+                                    tint = scheme.onTertiary,
                                 )
                             }
                         } else if (index == current) {
                             Box(
                                 Modifier
                                     .padding(top = 1.dp)
-                                    .size(15.dp),
+                                    .size(16.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 RaySpinner(
                                     color = scheme.primary,
-                                    modifier = Modifier.size(12.dp),
-                                    diameter = 12.dp,
-                                    strokeWidth = 1.4.dp,
+                                    modifier = Modifier.size(13.dp),
+                                    diameter = 13.dp,
+                                    strokeWidth = 1.5.dp,
                                 )
                             }
                         } else {
                             Box(
                                 Modifier
-                                    .padding(top = 2.dp, start = 1.dp, end = 1.dp)
+                                    .padding(top = 2.dp)
                                     .size(13.dp)
-                                    .border(1.dp, scheme.outline.copy(alpha = 0.6f), CircleShape),
+                                    .border(1.dp, scheme.outline.copy(alpha = 0.9f), CircleShape),
                             )
                         }
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(8.dp))
                         Text(
                             step.text,
                             style = MaterialTheme.typography.bodySmall,
                             color = when {
                                 step.done -> scheme.onSurfaceVariant.copy(alpha = 0.65f)
-                                index == current -> scheme.primary
+                                index == current -> scheme.onSurface
                                 else -> scheme.onSurface
                             },
                             textDecoration = if (step.done) TextDecoration.LineThrough else null,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            when {
+                                step.done -> packText("plan.complete", "已完成")
+                                index == current -> packText("plan.running", "进行中")
+                                else -> packText("plan.pending", "待办")
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = when {
+                                step.done -> scheme.onSurfaceVariant
+                                index == current -> scheme.primary
+                                else -> scheme.onSurfaceVariant.copy(alpha = 0.7f)
+                            },
+                            maxLines = 1,
                         )
                     }
                 }

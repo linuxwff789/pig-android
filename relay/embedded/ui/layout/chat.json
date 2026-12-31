@@ -13,58 +13,58 @@
     "toolCards": "collapsed",
     "assistantLabel": "PIGGY",
     "toolGroups": true,
-    "paddingH": 11,
-    "paddingV": 8,
+    "paddingH": 12,
+    "paddingV": 10,
     "bottomPadding": 12,
-    "messageSpacing": 10,
+    "messageSpacing": 12,
     "emptyAvatarSize": 40,
-    "codeBlockRadius": 6,
+    "codeBlockRadius": 8,
     "bubble": {
-      "paddingH": 11,
-      "paddingV": 8,
+      "paddingH": 12,
+      "paddingV": 9,
       "borderWidth": 1,
       "textColor": "onSurface",
       "assistantBubble": false
     },
     "toolCard": {
-      "background": "surfaceVariant",
-      "backgroundAlpha": 0.55,
-      "radius": 7,
+      "background": "surface",
+      "backgroundAlpha": 1.0,
+      "radius": 10,
       "borderWidth": 1,
-      "borderAlpha": 0.35,
-      "padding": 9,
-      "collapsedPaddingH": 9,
-      "collapsedPaddingV": 6,
-      "iconBoxSize": 21,
-      "iconSize": 12,
-      "iconRadius": 4,
-      "iconAlpha": 0.12,
-      "titleSize": 11,
+      "borderAlpha": 1.0,
+      "padding": 10,
+      "collapsedPaddingH": 10,
+      "collapsedPaddingV": 7,
+      "iconBoxSize": 24,
+      "iconSize": 13,
+      "iconRadius": 7,
+      "iconAlpha": 0.14,
+      "titleSize": 12,
       "metricsColor": "onSurfaceVariant",
-      "chipRadius": 4,
-      "chipAlpha": 0.12,
-      "groupRadius": 7,
-      "groupPadding": 8,
+      "chipRadius": 6,
+      "chipAlpha": 0.16,
+      "groupRadius": 10,
+      "groupPadding": 10,
       "byTool": {
         "bash": {
-          "iconTint": "success",
-          "iconBackground": "success",
-          "titleColor": "success"
+          "iconTint": "tertiary",
+          "iconBackground": "tertiary",
+          "titleColor": "tertiary"
         },
         "edit": {
-          "iconTint": "warning",
-          "iconBackground": "warning",
-          "titleColor": "warning"
-        },
-        "write": {
-          "iconTint": "warning",
-          "iconBackground": "warning",
-          "titleColor": "warning"
-        },
-        "read": {
           "iconTint": "secondary",
           "iconBackground": "secondary",
           "titleColor": "secondary"
+        },
+        "write": {
+          "iconTint": "secondary",
+          "iconBackground": "secondary",
+          "titleColor": "secondary"
+        },
+        "read": {
+          "iconTint": "tertiary",
+          "iconBackground": "tertiary",
+          "titleColor": "tertiary"
         },
         "webfetch": {
           "iconTint": "primary",
@@ -77,19 +77,19 @@
           "titleColor": "primary"
         },
         "memory*": {
-          "iconTint": "tertiary",
-          "iconBackground": "tertiary",
-          "titleColor": "tertiary"
+          "iconTint": "primary",
+          "iconBackground": "primary",
+          "titleColor": "primary"
         },
         "scratchpad": {
-          "iconTint": "tertiary",
-          "iconBackground": "tertiary",
-          "titleColor": "tertiary"
+          "iconTint": "primary",
+          "iconBackground": "primary",
+          "titleColor": "primary"
         },
         "codegraph*": {
-          "iconTint": "tertiary",
-          "iconBackground": "tertiary",
-          "titleColor": "tertiary"
+          "iconTint": "primary",
+          "iconBackground": "primary",
+          "titleColor": "primary"
         },
         "subagent": {
           "iconTint": "primary",
@@ -103,14 +103,14 @@
       "collapsedByDefault": true,
       "expandWhileStreaming": true,
       "showCount": true,
-      "background": "surfaceVariant",
-      "backgroundAlpha": 0.38,
-      "titleColor": "secondary",
+      "background": "surface",
+      "backgroundAlpha": 1.0,
+      "titleColor": "onSurface",
       "textColor": "onSurfaceVariant",
       "fontSize": 12,
-      "radius": 8,
-      "paddingH": 8,
-      "paddingV": 5,
+      "radius": 10,
+      "paddingH": 11,
+      "paddingV": 8,
       "maxHeight": 480,
       "italic": false
     },
@@ -123,10 +123,10 @@
     "maxLines": 6,
     "sendOnEnter": true,
     "fontSize": 13,
-    "minHeight": 36,
-    "paddingH": 10,
-    "paddingV": 7,
-    "radius": 14,
+    "minHeight": 38,
+    "paddingH": 11,
+    "paddingV": 8,
+    "radius": 16,
     "inputRadius": 10,
     "buttonIconSize": 18
   },

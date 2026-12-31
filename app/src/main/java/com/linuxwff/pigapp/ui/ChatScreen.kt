@@ -1404,7 +1404,7 @@ private fun ContextMap(ui: AppUiState) {
                             Brush.horizontalGradient(
                                 listOf(
                                     if (hot) scheme.error else scheme.primary,
-                                    if (hot) scheme.error else scheme.secondary,
+                                    if (hot) scheme.error else scheme.tertiary,
                                 ),
                             ),
                         ),
@@ -6419,7 +6419,14 @@ private fun ThinkingPart(
             .fillMaxWidth()
             .bringIntoViewRequester(bring)
             .clip(RoundedCornerShape(radius.dp))
-            .background(background.copy(alpha = style.backgroundAlpha)),
+            .background(background.copy(alpha = style.backgroundAlpha))
+            .then(
+                if (background != Color.Transparent) {
+                    Modifier.border(1.dp, scheme.outline.copy(alpha = 0.85f), RoundedCornerShape(radius.dp))
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         Row(
             Modifier
@@ -7491,9 +7498,9 @@ private fun CodeBlock(
         if (query.isBlank() && isJsonObjectOrArray(body)) {
             highlightJson(
                 body,
-                keyColor = scheme.secondary,
+                keyColor = scheme.primary,
                 stringColor = scheme.tertiary,
-                numberColor = scheme.primary,
+                numberColor = scheme.secondary,
                 literalColor = scheme.onSurfaceVariant,
                 punctColor = scheme.onSurfaceVariant,
             )
@@ -8936,43 +8943,52 @@ private fun TypingRow(label: String, avatarShadow: Boolean = false, startedAt: L
     } else {
         0L
     }
-    val caption = buildString {
-        append(packText("status.thinking", "思考中"))
-        if (seconds > 0L) append(" · ${seconds}s")
-    }
-    Row(Modifier.fillMaxWidth()) {
+    val caption = packText("status.thinking", "思考中")
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
         BrandAvatar(24.dp, shadow = avatarShadow)
         Spacer(Modifier.width(9.dp))
-        Column {
-            Text(
-                label,
-                style = MaterialTheme.typography.labelSmall,
-                color = scheme.primary,
-            )
-            Spacer(Modifier.height(6.dp))
+        Surface(
+            color = scheme.surface,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, scheme.outline.copy(alpha = 0.9f)),
+            modifier = Modifier.weight(1f),
+        ) {
             Row(
-                Modifier
-                    .clip(CircleShape)
-                    .background(scheme.surface)
-                    .border(
-                        1.dp,
-                        scheme.outline.copy(alpha = 0.5f),
-                        CircleShape,
-                    )
-                    .padding(horizontal = 11.dp, vertical = 7.dp),
+                Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 RaySpinner(
                     color = scheme.primary,
-                    modifier = Modifier.size(14.dp),
-                    diameter = 14.dp,
+                    modifier = Modifier.size(16.dp),
+                    diameter = 16.dp,
+                    strokeWidth = 1.7.dp,
                 )
-                Spacer(Modifier.width(7.dp))
-                ShimmerText(
-                    text = caption,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant,
-                )
+                Spacer(Modifier.width(9.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        packText("chat.workingNow", "{label} 正在工作")
+                            .replace("{label}", label),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant.copy(alpha = 0.8f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(1.dp))
+                    ShimmerText(
+                        text = caption,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+                if (seconds > 0L) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "${seconds}s",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant.copy(alpha = 0.7f),
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }
@@ -8988,10 +9004,11 @@ private fun TypingRow(label: String, avatarShadow: Boolean = false, startedAt: L
 @Composable
 private fun PendingDialog(request: UiRequest, vm: AppViewModel) {
     var value by remember(request.id) { mutableStateOf(request.prefill) }
+    var selected by remember(request.id) { mutableStateOf(-1) }
     val scheme = MaterialTheme.colorScheme
     val theme = packTheme()
     val toolCard = LocalUiPack.current.layout.toolCard
-    val shape = RoundedCornerShape(theme.cornerRadius.dp)
+    val shape = RoundedCornerShape((theme.cardRadius ?: theme.cornerRadius).coerceAtLeast(10).dp)
     val scroll = rememberScrollState()
     val copyText = remember(request.title, request.message, request.options) {
         buildString {
@@ -9002,6 +9019,13 @@ private fun PendingDialog(request: UiRequest, vm: AppViewModel) {
             }
         }
     }
+    val isConfirm = request.method == "confirm"
+    val eyebrow = when (request.method) {
+        "select" -> packText("dialog.eyebrowSelect", "请选择一项")
+        "input", "editor" -> packText("dialog.eyebrowInput", "填写内容")
+        else -> packText("dialog.eyebrowConfirm", "需要你的确认")
+    }
+    val accent = if (isConfirm) scheme.secondary else scheme.primary
 
     Dialog(
         onDismissRequest = vm::hidePending,
@@ -9013,13 +9037,14 @@ private fun PendingDialog(request: UiRequest, vm: AppViewModel) {
         Surface(
             shape = shape,
             color = scheme.surface,
-            border = BorderStroke(1.dp, scheme.outline.copy(alpha = 0.35f)),
-            tonalElevation = 6.dp,
+            border = BorderStroke(1.dp, scheme.outline.copy(alpha = 0.9f)),
+            tonalElevation = 0.dp,
+            shadowElevation = 12.dp,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(
                 Modifier
-                    .padding(18.dp)
+                    .padding(16.dp)
                     .heightIn(max = 560.dp)
                     .verticalScroll(scroll),
             ) {
@@ -9028,33 +9053,39 @@ private fun PendingDialog(request: UiRequest, vm: AppViewModel) {
                         Modifier
                             .size(toolCard.iconBoxSize.dp)
                             .clip(RoundedCornerShape(toolCard.iconRadius.dp))
-                            .background(scheme.secondary.copy(alpha = 0.16f)),
+                            .background(accent.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            packIcon("warning", "warning"),
+                            packIcon(if (isConfirm) "warning" else "check", if (isConfirm) "warning" else "check"),
                             contentDescription = null,
                             modifier = Modifier.size(toolCard.iconSize.dp),
-                            tint = scheme.secondary,
+                            tint = accent,
                         )
                     }
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(9.dp))
                     Text(
-                        request.title.ifBlank {
-                            when (request.method) {
-                                "select" -> packText("dialog.selectTitle", "请选择")
-                                "input", "editor" -> packText("dialog.inputTitle", "请输入")
-                                else -> packText("dialog.confirmTitle", "确认操作")
-                            }
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                        color = packColor("onSurface"),
+                        eyebrow,
+                        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.6.sp),
+                        color = accent,
                         modifier = Modifier.weight(1f),
                     )
                     CopyButton { vm.copyText(copyText) }
                 }
+                Spacer(Modifier.height(7.dp))
+                Text(
+                    request.title.ifBlank {
+                        when (request.method) {
+                            "select" -> packText("dialog.selectTitle", "请选择")
+                            "input", "editor" -> packText("dialog.inputTitle", "请输入")
+                            else -> packText("dialog.confirmTitle", "确认操作")
+                        }
+                    },
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = packColor("onSurface"),
+                )
                 request.message?.takeIf { it.isNotBlank() }?.let { message ->
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     SelectionContainer {
                         Text(
                             message,
@@ -9068,25 +9099,60 @@ private fun PendingDialog(request: UiRequest, vm: AppViewModel) {
                             color = scheme.onSurfaceVariant,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(8.dp))
                                 .background(scheme.surfaceVariant.copy(alpha = 0.55f))
+                                .border(1.dp, scheme.outline.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
                                 .padding(10.dp),
                         )
                     }
                 }
                 when (request.method) {
-                    "select" -> request.options.forEach { option ->
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedButton(
-                            onClick = { vm.answer(value = option) },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
+                    "select" -> request.options.forEachIndexed { index, option ->
+                        Spacer(Modifier.height(7.dp))
+                        val chosen = selected == index
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (chosen) scheme.primary.copy(alpha = 0.14f) else scheme.surfaceVariant.copy(alpha = 0.45f))
+                                .border(
+                                    1.dp,
+                                    if (chosen) scheme.primary else scheme.outline.copy(alpha = 0.9f),
+                                    RoundedCornerShape(8.dp),
+                                )
+                                .clickable { selected = index }
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(option)
+                            Box(
+                                Modifier
+                                    .size(20.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(if (chosen) scheme.primary else scheme.surface)
+                                    .border(
+                                        1.dp,
+                                        if (chosen) Color.Transparent else scheme.outline.copy(alpha = 0.9f),
+                                        RoundedCornerShape(5.dp),
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    (index + 1).toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (chosen) scheme.onPrimary else scheme.onSurfaceVariant,
+                                )
+                            }
+                            Spacer(Modifier.width(9.dp))
+                            Text(
+                                option,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
                         }
                     }
                     "input" -> {
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(9.dp))
                         OutlinedTextField(
                             value = value,
                             onValueChange = { value = it },
@@ -9095,7 +9161,7 @@ private fun PendingDialog(request: UiRequest, vm: AppViewModel) {
                         )
                     }
                     "editor" -> {
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(9.dp))
                         OutlinedTextField(
                             value = value,
                             onValueChange = { value = it },
@@ -9113,8 +9179,24 @@ private fun PendingDialog(request: UiRequest, vm: AppViewModel) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     when (request.method) {
-                        "select" -> TextButton(onClick = { vm.answer(cancelled = true) }) {
-                            ButtonText(packText("dialog.cancel", "取消"))
+                        "select" -> {
+                            TextButton(onClick = { vm.answer(cancelled = true) }) {
+                                ButtonText(packText("dialog.cancel", "取消"))
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Button(
+                                onClick = {
+                                    if (selected in request.options.indices) {
+                                        vm.answer(value = request.options[selected])
+                                    }
+                                },
+                                enabled = selected in request.options.indices,
+                            ) {
+                                ButtonText(
+                                    packText("dialog.continue", "继续"),
+                                    color = scheme.onPrimary,
+                                )
+                            }
                         }
                         "confirm" -> {
                             OutlinedButton(onClick = { vm.answer(confirmed = false) }) {
@@ -9135,9 +9217,12 @@ private fun PendingDialog(request: UiRequest, vm: AppViewModel) {
                             TextButton(onClick = { vm.answer(cancelled = true) }) {
                                 ButtonText(packText("dialog.cancel", "取消"))
                             }
-                            Spacer(Modifier.width(4.dp))
-                            TextButton(onClick = { vm.answer(value = value) }) {
-                                ButtonText(packText("dialog.ok", "确定"))
+                            Spacer(Modifier.width(6.dp))
+                            Button(onClick = { vm.answer(value = value) }) {
+                                ButtonText(
+                                    packText("dialog.ok", "确定"),
+                                    color = scheme.onPrimary,
+                                )
                             }
                         }
                     }

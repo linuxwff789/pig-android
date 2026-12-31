@@ -91,7 +91,8 @@
     "searchPrev": "Previous",
     "thinking": "Thinking",
     "thinkingRedacted": "(Thinking hidden by provider)",
-    "thinkingSize": "{count} chars"
+    "thinkingSize": "{count} chars",
+    "workingNow": "{label} is working"
   },
   "commands": {
     "compact": "Compact context",
@@ -113,8 +114,12 @@
     "cancel": "Cancel",
     "close": "Close",
     "confirmTitle": "Confirm action",
+    "continue": "Continue",
     "deny": "Deny",
     "done": "Done",
+    "eyebrowConfirm": "Needs your approval",
+    "eyebrowInput": "Enter a value",
+    "eyebrowSelect": "Choose one option",
     "inputTitle": "Enter text",
     "ok": "OK",
     "pendingHidden": "Pending requests",
@@ -355,10 +360,14 @@
   },
   "plan": {
     "collapse": "Collapse plan",
+    "complete": "Done",
     "dismiss": "Hide plan",
     "done": "All done",
     "expand": "Expand plan",
+    "eyebrow": "Plan · {done}/{total} steps",
+    "pending": "To do",
     "progress": "{done}/{total}",
+    "running": "Running",
     "title": "Plan"
   },
   "provider": {
