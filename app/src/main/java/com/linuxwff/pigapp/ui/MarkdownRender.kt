@@ -32,7 +32,9 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -522,6 +524,30 @@ private fun RawBlock(content: String, node: ASTNode, s: MarkdownStyle) {
  * an unknown leaf is exactly "drop the punctuation that only exists to mark
  * up the source".
  */
+/** The URL behind a markdown link node (`[label](url)`). */
+internal fun linkDestination(content: String, node: ASTNode): String? {
+    val dest = node.findChildOfType(MarkdownElementTypes.LINK_DESTINATION)
+        ?: node.findChildOfType(MarkdownTokenTypes.AUTOLINK)
+        ?: return null
+    return dest.getTextInNode(content).toString()
+        .trim()
+        .removeSurrounding("<", ">")
+        .removeSurrounding("(", ")")
+        .trim()
+        .takeIf { it.isNotEmpty() }
+}
+
+/**
+ * Links open in the system browser or the app registered for their scheme.
+ * Local file/content/intent schemes are never handed to the system from a
+ * model-written message.
+ */
+internal fun isTappableLink(url: String): Boolean {
+    val scheme = url.substringBefore(':', "").lowercase()
+    if (scheme.isEmpty()) return false
+    return scheme !in setOf("file", "content", "intent", "javascript", "data")
+}
+
 internal fun AnnotatedString.Builder.appendInline(
     content: String,
     node: ASTNode,
@@ -571,23 +597,69 @@ internal fun AnnotatedString.Builder.appendInline(
 
         MarkdownElementTypes.INLINE_LINK -> {
             val label = node.findChildOfType(MarkdownElementTypes.LINK_TEXT)
+            val start = length
             pushStyle(SpanStyle(color = s.link, textDecoration = TextDecoration.Underline))
             label?.inlineChildren()?.forEach { appendInline(content, it, s) }
             pop()
+            val url = linkDestination(content, node)
+            if (url != null && length > start && isTappableLink(url)) {
+                addLink(
+                    LinkAnnotation.Url(
+                        url,
+                        TextLinkStyles(
+                            style = SpanStyle(color = s.link, textDecoration = TextDecoration.Underline),
+                        ),
+                    ),
+                    start,
+                    length,
+                )
+            }
         }
 
         MarkdownElementTypes.AUTOLINK -> {
             val url = node.findChildOfType(MarkdownTokenTypes.AUTOLINK)
                 ?.getTextInNode(content)?.toString()
             if (url != null) {
+                val start = length
                 pushStyle(SpanStyle(color = s.link, textDecoration = TextDecoration.Underline))
                 appendHighlighted(url, s.query)
                 pop()
+                if (isTappableLink(url)) {
+                    addLink(
+                        LinkAnnotation.Url(
+                            url,
+                            TextLinkStyles(
+                                style = SpanStyle(color = s.link, textDecoration = TextDecoration.Underline),
+                            ),
+                        ),
+                        start,
+                        length,
+                    )
+                }
             }
         }
 
-        GFMTokenTypes.GFM_AUTOLINK ->
-            appendHighlighted(node.getTextInNode(content).toString(), s.query)
+        GFMTokenTypes.GFM_AUTOLINK -> {
+            val raw = node.getTextInNode(content).toString()
+            val start = length
+            if (isTappableLink(raw)) {
+                pushStyle(SpanStyle(color = s.link, textDecoration = TextDecoration.Underline))
+                appendHighlighted(raw, s.query)
+                pop()
+                addLink(
+                    LinkAnnotation.Url(
+                        raw,
+                        TextLinkStyles(
+                            style = SpanStyle(color = s.link, textDecoration = TextDecoration.Underline),
+                        ),
+                    ),
+                    start,
+                    length,
+                )
+            } else {
+                appendHighlighted(raw, s.query)
+            }
+        }
 
         MarkdownElementTypes.IMAGE -> {
             // Only reached when an image shares a paragraph with other inline

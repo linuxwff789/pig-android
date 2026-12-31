@@ -46,6 +46,48 @@ class MarkdownInlineTest {
             .map { text.text.substring(it.start, it.end) }
 
     @Test
+    fun jsonHighlightKeepsTheTextAndColorsTokens() {
+        val raw = "{\"ok\":true,\"n\":42,\"s\":\"hi\"}"
+        assertTrue(isJsonObjectOrArray(raw))
+        val out = highlightJson(
+            raw,
+            keyColor = Color.Blue,
+            stringColor = Color.Green,
+            numberColor = Color.Red,
+            literalColor = Color.Gray,
+            punctColor = Color.Black,
+        )
+        assertEquals(raw, out.text)
+        assertTrue(out.spanStyles.any { it.start == 1 && it.item.color == Color.Blue })
+        assertTrue(out.spanStyles.any { it.item.color == Color.Green })
+        assertTrue(out.spanStyles.any { it.item.color == Color.Red })
+        assertTrue(!isJsonObjectOrArray("not json"))
+    }
+
+    @Test
+    fun linksCarryAUrlAnnotationThatOpensInTheSystem() {
+        val inlineLink = inline("[链接](https://example.com/a)")
+        val urlAnnotation = inlineLink.getLinkAnnotations(0, inlineLink.length).firstOrNull()
+        assertTrue(urlAnnotation?.item is androidx.compose.ui.text.LinkAnnotation.Url)
+        assertEquals(
+            "https://example.com/a",
+            (urlAnnotation?.item as androidx.compose.ui.text.LinkAnnotation.Url).url,
+        )
+        val autolink = inline("<https://example.com/b>")
+        val autoAnnotation = autolink.getLinkAnnotations(0, autolink.length).firstOrNull()
+        assertEquals(
+            "https://example.com/b",
+            (autoAnnotation?.item as androidx.compose.ui.text.LinkAnnotation.Url).url,
+        )
+        val gfm = inline("看 https://example.com/c")
+        val gfmAnnotation = gfm.getLinkAnnotations(0, gfm.length).firstOrNull()
+        assertEquals(
+            "https://example.com/c",
+            (gfmAnnotation?.item as androidx.compose.ui.text.LinkAnnotation.Url).url,
+        )
+    }
+
+    @Test
     fun markupCharactersDoNotLeakIntoTheText() {
         assertEquals("标题 粗 码", heading("### 标题 **粗** `码`").text)
         assertEquals("链接 和 http://y", inline("[链接](http://x) 和 <http://y>").text)

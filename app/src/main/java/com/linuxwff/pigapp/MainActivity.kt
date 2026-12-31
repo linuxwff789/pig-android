@@ -1,7 +1,9 @@
 package com.linuxwff.pigapp
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -10,7 +12,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -44,8 +50,41 @@ class MainActivity : ComponentActivity() {
         setContent {
             val immersive = vm.ui.immersive
             LaunchedEffect(immersive) { applyImmersive(immersive) }
-            PigTheme(vm.ui.uiPack, I18n.resolve(vm.ui.lang)) {
-                PigApp(vm)
+            // Markdown links go to the browser / the app registered for the
+            // scheme. Unhandled links must not crash the transcript, and the
+            // local file/content/intent schemes are never handed to the system.
+            val uriHandler = remember {
+                object : UriHandler {
+                    override fun openUri(uri: String) {
+                        val scheme = uri.substringBefore(':', "").lowercase()
+                        val blocked = scheme.isEmpty() || scheme in setOf(
+                            "file", "content", "intent", "javascript", "data",
+                        )
+                        val opened = !blocked && runCatching {
+                            startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(uri))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }.isSuccess
+                        if (!opened) {
+                            val message = if (I18n.current == I18n.EN) {
+                                "No app can open this link"
+                            } else {
+                                "没有可打开此链接的应用"
+                            }
+                            android.widget.Toast.makeText(
+                                applicationContext,
+                                message,
+                                android.widget.Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    }
+                }
+            }
+            CompositionLocalProvider(LocalUriHandler provides uriHandler) {
+                PigTheme(vm.ui.uiPack, I18n.resolve(vm.ui.lang)) {
+                    PigApp(vm)
+                }
             }
         }
         if (!RelayLauncher.hasPermission(this)) {

@@ -13,9 +13,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -84,6 +86,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
@@ -1328,6 +1331,7 @@ private fun StatsDialog(
                             ui.contextPercent?.let { "%.1f".format(it) } ?: "—",
                         ),
                 )
+                ContextMap(ui)
                 Text(
                     packText(
                         "stats.hint",
@@ -1349,6 +1353,83 @@ private fun StatsDialog(
             }
         },
     )
+}
+
+/**
+ * The context map: one bar showing how much of the window the conversation
+ * fills, with the used / free split and the compaction marker.
+ */
+@Composable
+private fun ContextMap(ui: AppUiState) {
+    val scheme = MaterialTheme.colorScheme
+    val window = ui.contextWindow
+    val used = ui.contextTokens.coerceAtLeast(0)
+    val fraction = if (window > 0) (used.toFloat() / window).coerceIn(0f, 1f) else 0f
+    val animated by animateFloatAsState(
+        targetValue = fraction,
+        animationSpec = tween(durationMillis = 500, easing = FastOutSlowInEasing),
+        label = "contextMap",
+    )
+    val hot = fraction >= 0.85f
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                packText("stats.contextMap", "上下文地图"),
+                style = MaterialTheme.typography.labelSmall,
+                color = scheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            if (ui.contextCompacted) {
+                Text(
+                    packText("stats.contextCompacted", "已压缩"),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.tertiary,
+                )
+            }
+        }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(11.dp)
+                .clip(CircleShape)
+                .background(scheme.surfaceVariant),
+        ) {
+            if (animated > 0f) {
+                Box(
+                    Modifier
+                        .fillMaxWidth(animated)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    if (hot) scheme.error else scheme.primary,
+                                    if (hot) scheme.error else scheme.secondary,
+                                ),
+                            ),
+                        ),
+                )
+            }
+        }
+        Row(Modifier.fillMaxWidth()) {
+            Text(
+                packText("stats.contextUsed", "已用 {used}")
+                    .replace("{used}", formatTokens(used)),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (hot) scheme.error else scheme.primary,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                packText("stats.contextFree", "剩余 {free}")
+                    .replace(
+                        "{free}",
+                        formatTokens((window - used).coerceAtLeast(0)),
+                    ),
+                style = MaterialTheme.typography.labelSmall,
+                color = scheme.onSurfaceVariant,
+            )
+        }
+    }
 }
 
 @Composable
@@ -6166,6 +6247,89 @@ private fun ThinkingBlock(
     }
 }
 
+/** True when [text] looks like a complete JSON object or array. */
+internal fun isJsonObjectOrArray(text: String): Boolean {
+    val trimmed = text.trimStart()
+    if (trimmed.isEmpty() || (trimmed[0] != '{' && trimmed[0] != '[')) return false
+    // The block may carry the truncation suffix; only highlight what parses.
+    return runCatching { org.json.JSONTokener(text).nextValue() }.isSuccess
+}
+
+/**
+ * A small JSON lexer for tool arguments/results: keys, strings, numbers,
+ * booleans/null and punctuation get their own colours. Not a parser — it runs
+ * over already validated JSON and leaves anything unexpected untouched.
+ */
+internal fun highlightJson(
+    text: String,
+    keyColor: Color,
+    stringColor: Color,
+    numberColor: Color,
+    literalColor: Color,
+    punctColor: Color,
+): AnnotatedString = buildAnnotatedString {
+    var i = 0
+    val n = text.length
+    while (i < n) {
+        val c = text[i]
+        when {
+            c == '"' -> {
+                val start = i
+                i++
+                while (i < n) {
+                    if (text[i] == '\\') {
+                        i += 2
+                        continue
+                    }
+                    if (text[i] == '"') {
+                        i++
+                        break
+                    }
+                    i++
+                }
+                val end = i.coerceAtMost(n)
+                var j = end
+                while (j < n && text[j].isWhitespace()) j++
+                val isKey = j < n && text[j] == ':'
+                pushStyle(SpanStyle(color = if (isKey) keyColor else stringColor))
+                append(text.substring(start, end))
+                pop()
+            }
+            c == '-' || c.isDigit() -> {
+                val start = i
+                i++
+                while (i < n && (text[i].isDigit() || text[i] in ".eE+-")) i++
+                pushStyle(SpanStyle(color = numberColor))
+                append(text.substring(start, i))
+                pop()
+            }
+            c.isLetter() -> {
+                val start = i
+                i++
+                while (i < n && (text[i].isLetter() || text[i] == '_')) i++
+                val word = text.substring(start, i)
+                if (word == "true" || word == "false" || word == "null") {
+                    pushStyle(SpanStyle(color = literalColor, fontWeight = FontWeight.SemiBold))
+                    append(word)
+                    pop()
+                } else {
+                    append(word)
+                }
+            }
+            c in "{}[],:" -> {
+                pushStyle(SpanStyle(color = punctColor))
+                append(c)
+                pop()
+                i++
+            }
+            else -> {
+                append(c)
+                i++
+            }
+        }
+    }
+}
+
 /** Highlight [query] inside [text] for a plain (non-Markdown) block. */
 private fun highlightedTextOf(
     text: String,
@@ -7323,13 +7487,24 @@ private fun CodeBlock(
     }
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape((cornerRadius / 2).coerceAtLeast(6).dp)
-    val annotated = remember(body, query) {
-        highlightedTextOf(
-            body,
-            query,
-            mark = SearchMark,
-            ink = SearchInk,
-        )
+    val annotated = remember(body, query, scheme.primary, scheme.secondary, scheme.tertiary) {
+        if (query.isBlank() && isJsonObjectOrArray(body)) {
+            highlightJson(
+                body,
+                keyColor = scheme.secondary,
+                stringColor = scheme.tertiary,
+                numberColor = scheme.primary,
+                literalColor = scheme.onSurfaceVariant,
+                punctColor = scheme.onSurfaceVariant,
+            )
+        } else {
+            highlightedTextOf(
+                body,
+                query,
+                mark = SearchMark,
+                ink = SearchInk,
+            )
+        }
     }
     // A search hit can sit 100 characters into a line; with the block
     // scrolled horizontally that is off the right edge and no mark shows.
@@ -8942,15 +9117,18 @@ private fun PendingDialog(request: UiRequest, vm: AppViewModel) {
                             ButtonText(packText("dialog.cancel", "取消"))
                         }
                         "confirm" -> {
-                            TextButton(onClick = { vm.answer(confirmed = false) }) {
+                            OutlinedButton(onClick = { vm.answer(confirmed = false) }) {
                                 ButtonText(
                                     packText("dialog.deny", "拒绝"),
                                     color = scheme.error,
                                 )
                             }
-                            Spacer(Modifier.width(4.dp))
-                            TextButton(onClick = { vm.answer(confirmed = true) }) {
-                                ButtonText(packText("dialog.allow", "允许"))
+                            Spacer(Modifier.width(6.dp))
+                            Button(onClick = { vm.answer(confirmed = true) }) {
+                                ButtonText(
+                                    packText("dialog.allow", "允许"),
+                                    color = scheme.onPrimary,
+                                )
                             }
                         }
                         else -> {
