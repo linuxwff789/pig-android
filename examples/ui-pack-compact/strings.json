@@ -77,7 +77,8 @@
   },
   "chat": {
     "done": "完成",
-    "jumpBottom": "回到底部"
+    "jumpBottom": "回到底部",
+    "workingNow": "{label} 正在工作"
   },
   "banner": {
     "readOnly": "历史会话 · 发送消息后启动后端",
@@ -277,7 +278,11 @@
     "allow": "允许",
     "ok": "确定",
     "deny": "拒绝",
-    "save": "保存"
+    "save": "保存",
+    "eyebrowConfirm": "需要你的确认",
+    "eyebrowSelect": "请选择一项",
+    "eyebrowInput": "填写内容",
+    "continue": "继续"
   },
   "relay": {
     "noPermission": "没有 Termux RUN_COMMAND 权限",
@@ -388,5 +393,11 @@
     "insecure": "忽略证书错误",
     "insecureHint": "自签名证书的 NAS 才需要；开启后这个服务器不再校验证书和域名",
     "cleartext": "明文 HTTP：账号密码和备份都会裸传，能上 https 就上 https"
+  },
+  "plan": {
+    "eyebrow": "计划 · {done}/{total} 步",
+    "complete": "已完成",
+    "running": "进行中",
+    "pending": "待办"
   }
 }
