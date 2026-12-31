@@ -826,6 +826,7 @@
   },
   "tool": {
     "collapse": "收起",
+    "collapseBlock": "收起",
     "expand": "展开",
     "failed": "失败",
     "groupCount": "{count} 次调用",
@@ -839,6 +840,7 @@
     },
     "running": "运行中…",
     "showAll": "显示全部 {count} 个",
+    "showAllLines": "显示全部 {count} 行",
     "skippedBefore": "已省略前面的 {count} 个调用",
     "summary": "摘要"
   },

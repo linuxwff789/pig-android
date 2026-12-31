@@ -1,8 +1,15 @@
 package com.linuxwff.pigapp.ui
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,19 +17,23 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -169,6 +180,14 @@ fun PlanCard(
     val scheme = MaterialTheme.colorScheme
     val radius = (LocalUiPack.current.theme.cornerRadius / 2).coerceAtLeast(8).dp
     val current = spec.steps.indexOfFirst { !it.done }
+    val complete = spec.total > 0 && spec.done == spec.total
+    // The bar eases to its new value instead of jumping when a step lands, and
+    // the current step keeps a live spinner so a long plan never looks frozen.
+    val progress by animateFloatAsState(
+        targetValue = if (spec.total > 0) spec.done.toFloat() / spec.total else 0f,
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        label = "planProgress",
+    )
     val collapseLabel = if (collapsed) {
         packText("plan.expand", "展开计划")
     } else {
@@ -180,7 +199,8 @@ fun PlanCard(
         border = BorderStroke(1.dp, scheme.secondary.copy(alpha = 0.30f)),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 2.dp),
+            .padding(vertical = 2.dp)
+            .animateContentSize(),
     ) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Row(
@@ -206,11 +226,7 @@ fun PlanCard(
                         .replace("{done}", spec.done.toString())
                         .replace("{total}", spec.total.toString()),
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (spec.total > 0 && spec.done == spec.total) {
-                        scheme.tertiary
-                    } else {
-                        scheme.onSurfaceVariant
-                    },
+                    color = if (complete) scheme.tertiary else scheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
@@ -242,13 +258,13 @@ fun PlanCard(
             }
             if (spec.total > 0) {
                 LinearProgressIndicator(
-                    progress = { spec.done.toFloat() / spec.total },
+                    progress = { progress },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 6.dp)
                         .height(3.dp)
                         .clip(CircleShape),
-                    color = scheme.secondary,
+                    color = if (complete) scheme.tertiary else scheme.secondary,
                     trackColor = scheme.surfaceVariant,
                 )
             }
@@ -261,11 +277,44 @@ fun PlanCard(
             ) {
                 spec.steps.forEachIndexed { index, step ->
                     Row(verticalAlignment = Alignment.Top) {
-                        Text(
-                            if (step.done) "☑" else "☐",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (step.done) scheme.tertiary else scheme.onSurfaceVariant,
-                        )
+                        if (step.done) {
+                            Box(
+                                Modifier
+                                    .padding(top = 1.dp)
+                                    .size(15.dp)
+                                    .clip(CircleShape)
+                                    .background(scheme.tertiary.copy(alpha = 0.18f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    packIcon("check", "check"),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(10.dp),
+                                    tint = scheme.tertiary,
+                                )
+                            }
+                        } else if (index == current) {
+                            Box(
+                                Modifier
+                                    .padding(top = 1.dp)
+                                    .size(15.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                RaySpinner(
+                                    color = scheme.primary,
+                                    modifier = Modifier.size(12.dp),
+                                    diameter = 12.dp,
+                                    strokeWidth = 1.4.dp,
+                                )
+                            }
+                        } else {
+                            Box(
+                                Modifier
+                                    .padding(top = 2.dp, start = 1.dp, end = 1.dp)
+                                    .size(13.dp)
+                                    .border(1.dp, scheme.outline.copy(alpha = 0.6f), CircleShape),
+                            )
+                        }
                         Spacer(Modifier.width(6.dp))
                         Text(
                             step.text,

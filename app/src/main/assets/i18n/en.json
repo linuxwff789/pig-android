@@ -826,6 +826,7 @@
   },
   "tool": {
     "collapse": "Collapse",
+    "collapseBlock": "Collapse",
     "expand": "Expand",
     "failed": "Failed",
     "groupCount": "{count} calls",
@@ -839,6 +840,7 @@
     },
     "running": "Running…",
     "showAll": "Show all {count}",
+    "showAllLines": "Show all {count} lines",
     "skippedBefore": "{count} earlier calls skipped",
     "summary": "Summary"
   },

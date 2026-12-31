@@ -12,6 +12,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -5065,6 +5066,7 @@ private fun ToolGroupCard(
     showTimestamps: Boolean,
     onToolModeAll: (String) -> Unit,
     onLoadImages: (ChatMsg) -> Unit = {},
+    onCopy: (String) -> Unit = {},
     /**
      * A search hit inside this group: open the group instead of leaving the
      * match behind the collapsed summary.
@@ -5091,6 +5093,23 @@ private fun ToolGroupCard(
     val name = tools.first().toolName ?: "tool"
     val running = tools.any { it.running }
     val errors = tools.count { it.isError }
+    // A running group sums the finished calls and ticks the one still going,
+    // so the header reads "3 calls · 2.4s" while it works instead of only after.
+    var groupTick by remember(tools.first().id) { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(tools.first().id, running) {
+        if (!running) return@LaunchedEffect
+        while (true) {
+            groupTick = System.currentTimeMillis()
+            delay(1_000)
+        }
+    }
+    val totalMs = tools.sumOf { tool ->
+        if (tool.running && tool.at > 0L) {
+            (groupTick - tool.at).coerceAtLeast(0L)
+        } else {
+            tool.toolDurationMs
+        }
+    }
     // LazyColumn disposes rows that leave the viewport; plain remember would
     // collapse the card the reader just opened as soon as they scroll away.
     var expanded by rememberSaveable(tools.first().id) { mutableStateOf(false) }
@@ -5164,7 +5183,7 @@ private fun ToolGroupCard(
         color = toolSurfaceColor(appearance),
         shape = shape,
         border = groupBorder,
-        modifier = toolCardWidth(appearance),
+        modifier = toolCardWidth(appearance).animateContentSize(),
     ) {
         Column(Modifier.padding(appearance.groupPadding.dp)) {
             Row(
@@ -5209,6 +5228,11 @@ private fun ToolGroupCard(
                                 packText("tool.groupCount", "{count} 次调用")
                                     .replace("{count}", tools.size.toString()),
                             )
+                            val duration = formatToolDuration(totalMs)
+                            if (duration.isNotBlank()) {
+                                append(" · ")
+                                append(duration)
+                            }
                             if (errors > 0) {
                                 append(" · ")
                                 append(
@@ -5222,10 +5246,12 @@ private fun ToolGroupCard(
                     )
                 }
                 if (running) {
-                    CircularProgressIndicator(
+                    RaySpinner(
+                        color = packColor(groupStyle.titleColor.ifBlank { appearance.titleColor }),
                         modifier = Modifier.size(14.dp),
-                        strokeWidth = 2.dp,
+                        diameter = 14.dp,
                     )
+                    Spacer(Modifier.width(4.dp))
                 }
                 Spacer(Modifier.width(6.dp))
                 Text(
@@ -5269,6 +5295,7 @@ private fun ToolGroupCard(
                         onToolModeAll,
                         onUserRead,
                         onNeedImages = { onLoadImages(tool) },
+                        onCopy = onCopy,
                         reveal = tool === revealedTool,
                         query = if (tool === revealedTool) hitQuery else "",
                     )
@@ -5375,6 +5402,12 @@ private fun MessageList(
             (last.role == Role.ASSISTANT && last.text.isBlank() && last.thinking.isBlank() &&
                 last.images.isEmpty())
         )
+    // The waiting pill counts from the moment the turn began waiting, not from
+    // every recomposition, so the elapsed label ticks up instead of resetting.
+    var typingStart by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(showTyping) {
+        if (showTyping) typingStart = System.currentTimeMillis()
+    }
 
     // Follow new output only while the reader is parked at the bottom. Only a
     // real drag from the user pauses following. Watching isScrollInProgress
@@ -5852,6 +5885,7 @@ private fun MessageList(
                         onToolModeAll = onToolModeAll,
                         onUserRead = {},
                         onLoadImages = onLoadImages,
+                        onCopy = onCopy,
                         revealId = revealId,
                         reveal = revealed,
                         hitKind = hitKind,
@@ -5864,7 +5898,7 @@ private fun MessageList(
             }
             if (showTyping) {
                 item(key = "typing") {
-                    TypingRow(assistantLabel, avatarShadow)
+                    TypingRow(assistantLabel, avatarShadow, typingStart)
                 }
             }
         }
@@ -6234,11 +6268,26 @@ private fun ThinkingPart(
                 .padding(horizontal = style.paddingH.dp, vertical = style.paddingV.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                title,
-                style = MaterialTheme.typography.labelSmall,
-                color = packColor(style.titleColor),
-            )
+            if (streaming) {
+                RaySpinner(
+                    color = packColor(style.titleColor),
+                    modifier = Modifier.size(11.dp),
+                    diameter = 11.dp,
+                    strokeWidth = 1.4.dp,
+                )
+                Spacer(Modifier.width(5.dp))
+                ShimmerText(
+                    text = title,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = packColor(style.titleColor),
+                )
+            } else {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = packColor(style.titleColor),
+                )
+            }
             if (style.showCount) {
                 Spacer(Modifier.width(6.dp))
                 Text(
@@ -6674,6 +6723,7 @@ private fun MessageRow(
                 onToolModeAll,
                 onUserRead,
                 onNeedImages = onNeedImages,
+                onCopy = onCopy,
                 reveal = reveal && hitKind != "thinking",
                 query = if (reveal && hitKind != "thinking") hitQuery else "",
             )
@@ -6794,6 +6844,7 @@ private fun ToolCard(
     onToolModeAll: (String) -> Unit,
     onUserRead: () -> Unit = {},
     onNeedImages: () -> Unit = {},
+    onCopy: (String) -> Unit = {},
     /** A search hit landed in this card: show its body, not just the summary. */
     reveal: Boolean = false,
     /** The search term, marked where it occurs in this card's body. */
@@ -6813,7 +6864,7 @@ private fun ToolCard(
         }
     }
     Box(Modifier.bringIntoViewRequester(bring)) {
-        ToolCardBody(message, mode, cornerRadius, showTimestamps, onToolModeAll, onUserRead, onNeedImages, reveal, query)
+        ToolCardBody(message, mode, cornerRadius, showTimestamps, onToolModeAll, onUserRead, onNeedImages, onCopy, reveal, query)
     }
 }
 
@@ -6826,6 +6877,7 @@ private fun ToolCardBody(
     onToolModeAll: (String) -> Unit,
     onUserRead: () -> Unit,
     onNeedImages: () -> Unit,
+    onCopy: (String) -> Unit,
     reveal: Boolean,
     query: String,
 ) {
@@ -6846,6 +6898,15 @@ private fun ToolCardBody(
         } else if (savedMode != null) {
             viewMode = savedMode ?: viewMode
             savedMode = null
+        }
+    }
+    // A failed call opens itself once (affectUI's openOnError): the error is
+    // the reason to look at the card at all. A later tap on a chip wins.
+    var errorOpened by rememberSaveable(message.id) { mutableStateOf(false) }
+    LaunchedEffect(message.id, message.isError, message.running) {
+        if (message.isError && !message.running && !errorOpened) {
+            errorOpened = true
+            if (viewMode != ToolMode.EXPANDED) viewMode = ToolMode.EXPANDED
         }
     }
     val toolStrings = LocalUiPack.current.strings
@@ -6967,11 +7028,18 @@ private fun ToolCardBody(
                     overflow = TextOverflow.Ellipsis,
                 )
                 when {
-                    message.running -> CircularProgressIndicator(
+                    message.running -> RaySpinner(
+                        color = packColor(toolStyle.titleColor.ifBlank { appearance.titleColor }),
                         modifier = Modifier.size(14.dp),
-                        strokeWidth = 2.dp,
+                        diameter = 14.dp,
                     )
                     message.isError -> InfoPill(text = packText("tool.failed", "失败"), color = scheme.error)
+                    else -> Icon(
+                        packIcon("check", "check"),
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = scheme.tertiary,
+                    )
                 }
                 if (timing.isNotBlank()) {
                     Spacer(Modifier.width(6.dp))
@@ -6999,11 +7067,17 @@ private fun ToolCardBody(
         return
     }
 
+    val copyText = when {
+        view.expanded.isNotBlank() -> view.expanded
+        message.toolResult.isNotBlank() -> message.toolResult
+        message.toolArgs.isNotBlank() -> message.toolArgs
+        else -> ""
+    }
     Surface(
         color = toolColor,
         shape = toolShape,
         border = toolBorder,
-        modifier = toolCardWidth(appearance),
+        modifier = toolCardWidth(appearance).animateContentSize(),
     ) {
         Column(Modifier.padding(appearance.padding.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -7037,11 +7111,18 @@ private fun ToolCardBody(
                     )
                 }
                 when {
-                    message.running -> CircularProgressIndicator(
+                    message.running -> RaySpinner(
+                        color = packColor(toolStyle.titleColor.ifBlank { appearance.titleColor }),
                         modifier = Modifier.size(15.dp),
-                        strokeWidth = 2.dp,
+                        diameter = 15.dp,
                     )
                     message.isError -> InfoPill(text = packText("tool.failed", "失败"), color = scheme.error)
+                    else -> Icon(
+                        packIcon("check", "check"),
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = scheme.tertiary,
+                    )
                 }
                 if (timing.isNotBlank()) {
                     Spacer(Modifier.width(6.dp))
@@ -7051,6 +7132,9 @@ private fun ToolCardBody(
                         color = scheme.onSurfaceVariant,
                         maxLines = 1,
                     )
+                }
+                if (!message.running && copyText.isNotBlank()) {
+                    CopyButton { onCopy(copyText) }
                 }
             }
             Row(
@@ -7137,18 +7221,21 @@ private fun ToolCardBody(
                             cornerRadius,
                             components.toolExpandedLines,
             query,
+            allowExpand = true,
                         )
                         view.expanded.isNotBlank() -> CodeBlock(
                             view.expanded,
                             cornerRadius,
                             components.toolExpandedLines,
             query,
+            allowExpand = true,
                         )
                         view.summary.isNotBlank() -> CodeBlock(
                             view.summary,
                             cornerRadius,
                             components.toolExpandedLines,
             query,
+            allowExpand = true,
                         )
                     }
                 }
@@ -7212,18 +7299,24 @@ private fun CodeBlock(
     maxLines: Int = 200,
     /** A search hit inside this block: the term is marked where it occurs. */
     query: String = "",
+    /** Offer a "show all" toggle when the text runs past [maxLines]. */
+    allowExpand: Boolean = false,
 ) {
     if (text.isBlank()) return
+    val all = remember(text) { text.lineSequence().toList() }
+    var expanded by remember(text, maxLines, query) { mutableStateOf(false) }
+    val limit = if (expanded) all.size else maxLines
     // With a search term the block shows the window around the first hit, not
     // the top: a 7,000-character result puts a hit on line 27 below the fold
     // of a block that is itself below the fold of its card. The rows cut off
     // are named so nothing looks silently missing.
-    val body = remember(text, maxLines, query) {
-        val all = text.lineSequence().toList()
+    val body = remember(text, maxLines, limit, query, expanded) {
         val needle = query.trim()
         val hitLine = if (needle.isEmpty()) -1 else all.indexOfFirst { it.contains(needle, ignoreCase = true) }
-        val before = if (hitLine >= WINDOW_BEFORE_HIT) hitLine - WINDOW_BEFORE_HIT else 0
-        val shown = all.drop(before).take(maxLines)
+        // Expanded shows the whole block from line 1, not just the window around
+        // the hit; the skipped prefix would still be missing otherwise.
+        val before = if (expanded) 0 else if (hitLine >= WINDOW_BEFORE_HIT) hitLine - WINDOW_BEFORE_HIT else 0
+        val shown = all.drop(before).take(limit)
         val truncated = all.size > before + shown.size
         val skipped = if (before > 0) "…（已省略前面 $before 行）\n" else ""
         skipped + shown.joinToString("\n").ifEmpty { " " } + if (truncated) "\n…" else ""
@@ -7245,21 +7338,42 @@ private fun CodeBlock(
     // The revealed card is taller than the screen; bringing the *card* into
     // view leaves the result block below the fold. The block that carries the
     // mark brings itself into view instead.
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(scheme.background.copy(alpha = 0.6f))
-            .border(1.dp, scheme.outline.copy(alpha = 0.35f), shape)
-            .padding(9.dp)
-            .then(if (wrap) Modifier else Modifier.horizontalScroll(rememberScrollState())),
-    ) {
-        Text(
-            annotated,
-            fontFamily = packCodeFont(),
-            fontSize = 11.sp,
-            softWrap = wrap,
-        )
+    Column(Modifier.fillMaxWidth()) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(scheme.background.copy(alpha = 0.6f))
+                .border(1.dp, scheme.outline.copy(alpha = 0.35f), shape)
+                .padding(9.dp)
+                .then(if (wrap) Modifier else Modifier.horizontalScroll(rememberScrollState())),
+        ) {
+            Text(
+                annotated,
+                fontFamily = packCodeFont(),
+                fontSize = 11.sp,
+                softWrap = wrap,
+            )
+        }
+        if (allowExpand && all.size > maxLines) {
+            val label = if (expanded) {
+                packText("tool.collapseBlock", "收起")
+            } else {
+                packText("tool.showAllLines", "显示全部 {count} 行")
+                    .replace("{count}", all.size.toString())
+            }
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                color = scheme.primary,
+                modifier = Modifier
+                    .align(Alignment.End)
+                    .padding(top = 5.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
+            )
+        }
     }
 }
 
@@ -7271,8 +7385,12 @@ private fun DiffBlock(
     maxLines: Int = 200,
     /** A search hit inside this diff: the term is marked where it occurs. */
     query: String = "",
+    /** Offer a "show all" toggle when the diff runs past [maxLines]. */
+    allowExpand: Boolean = false,
 ) {
     if (diff.isBlank()) return
+    val allLines = remember(diff) { diff.lineSequence().toList() }
+    var expanded by remember(diff, maxLines, query) { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
     val theme = packTheme()
     val appearance = LocalUiPack.current.layout.toolCard
@@ -7301,9 +7419,10 @@ private fun DiffBlock(
             }
         }
     }
-    val annotated = remember(diff, addedColor, removedColor, contextColor, maxLines, query) {
-        val lines = diff.lineSequence().take(maxLines).toList()
-        val truncated = diff.lineSequence().count() > maxLines
+    val limit = if (expanded) allLines.size else maxLines
+    val annotated = remember(diff, addedColor, removedColor, contextColor, maxLines, limit, query, expanded) {
+        val lines = allLines.take(limit)
+        val truncated = allLines.size > limit
         buildAnnotatedString {
             lines.forEachIndexed { index, line ->
                 val color = when {
@@ -7322,25 +7441,46 @@ private fun DiffBlock(
     val shape = RoundedCornerShape((cornerRadius / 2).coerceAtLeast(6).dp)
     // See CodeBlock: a marked term must not be hidden past the right edge.
     val wrap = query.isNotBlank()
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(scheme.background.copy(alpha = 0.6f))
-            .border(1.dp, scheme.outline.copy(alpha = 0.35f), shape)
-            .padding(9.dp)
-            .then(if (wrap) Modifier else Modifier.horizontalScroll(rememberScrollState())),
-    ) {
-        Text(
-            annotated,
-            fontFamily = if (appearance.codeFontFamily.isNotBlank()) {
-                packFontFamily(LocalUiPack.current, appearance.codeFontFamily)
+    Column(Modifier.fillMaxWidth()) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(scheme.background.copy(alpha = 0.6f))
+                .border(1.dp, scheme.outline.copy(alpha = 0.35f), shape)
+                .padding(9.dp)
+                .then(if (wrap) Modifier else Modifier.horizontalScroll(rememberScrollState())),
+        ) {
+            Text(
+                annotated,
+                fontFamily = if (appearance.codeFontFamily.isNotBlank()) {
+                    packFontFamily(LocalUiPack.current, appearance.codeFontFamily)
+                } else {
+                    packCodeFont()
+                },
+                fontSize = (if (appearance.codeFontSize > 0) appearance.codeFontSize else 11).sp,
+                softWrap = wrap,
+            )
+        }
+        if (allowExpand && allLines.size > maxLines) {
+            val label = if (expanded) {
+                packText("tool.collapseBlock", "收起")
             } else {
-                packCodeFont()
-            },
-            fontSize = (if (appearance.codeFontSize > 0) appearance.codeFontSize else 11).sp,
-            softWrap = wrap,
-        )
+                packText("tool.showAllLines", "显示全部 {count} 行")
+                    .replace("{count}", allLines.size.toString())
+            }
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                color = scheme.primary,
+                modifier = Modifier
+                    .align(Alignment.End)
+                    .padding(top = 5.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
+            )
+        }
     }
 }
 
@@ -8605,7 +8745,26 @@ private fun Composer(
 }
 
 @Composable
-private fun TypingRow(label: String, avatarShadow: Boolean = false) {
+private fun TypingRow(label: String, avatarShadow: Boolean = false, startedAt: Long = 0L) {
+    val scheme = MaterialTheme.colorScheme
+    // Tick the pill once a second so the wait shows how long it has been going
+    // (affectUI's ThinkingLoader shows the same elapsed clock in its label).
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(1_000)
+        }
+    }
+    val seconds = if (startedAt > 0L) {
+        ((now - startedAt).coerceAtLeast(0L) / 1000L)
+    } else {
+        0L
+    }
+    val caption = buildString {
+        append(packText("status.thinking", "思考中"))
+        if (seconds > 0L) append(" · ${seconds}s")
+    }
     Row(Modifier.fillMaxWidth()) {
         BrandAvatar(24.dp, shadow = avatarShadow)
         Spacer(Modifier.width(9.dp))
@@ -8613,46 +8772,34 @@ private fun TypingRow(label: String, avatarShadow: Boolean = false) {
             Text(
                 label,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
+                color = scheme.primary,
             )
             Spacer(Modifier.height(6.dp))
             Row(
                 Modifier
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surface)
+                    .background(scheme.surface)
                     .border(
                         1.dp,
-                        MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                        scheme.outline.copy(alpha = 0.5f),
                         CircleShape,
                     )
-                    .padding(horizontal = 11.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    .padding(horizontal = 11.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                TypingDots(MaterialTheme.colorScheme.primary)
+                RaySpinner(
+                    color = scheme.primary,
+                    modifier = Modifier.size(14.dp),
+                    diameter = 14.dp,
+                )
+                Spacer(Modifier.width(7.dp))
+                ShimmerText(
+                    text = caption,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                )
             }
         }
-    }
-}
-
-@Composable
-private fun TypingDots(color: Color) {
-    val transition = rememberInfiniteTransition(label = "typing")
-    repeat(3) { index ->
-        val alpha by transition.animateFloat(
-            initialValue = 0.2f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 520, delayMillis = index * 150, easing = LinearEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "dot$index",
-        )
-        Box(
-            Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(color.copy(alpha = alpha)),
-        )
     }
 }
 
