@@ -186,6 +186,7 @@ fun WidgetPane(widgets: List<AppWidget>, placement: String, vm: AppViewModel) {
                     collapsed = widget.key in vm.ui.collapsedWidgets,
                     onToggle = { vm.toggleWidgetCollapsed(widget.key) },
                     onDismiss = { vm.dismissWidget(widget.key) },
+                    streaming = vm.ui.busy,
                 )
                 return@forEach
             }

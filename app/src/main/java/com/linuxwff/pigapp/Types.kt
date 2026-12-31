@@ -636,6 +636,8 @@ data class AppUiState(
     val pending: UiRequest? = null,
     /** The user tapped the chat to dismiss the dialog; the request still waits. */
     val pendingHidden: Boolean = false,
+    /** Requests waiting behind [pending], answered in order (Agent Ask queue). */
+    val pendingQueue: Int = 0,
     val error: String? = null,
     val toast: String? = null,
     val uiPackHash: String = "",

@@ -188,6 +188,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import com.linuxwff.pigapp.AppLog
+import com.linuxwff.pigapp.AppWidget
 import com.linuxwff.pigapp.AppUiState
 import com.linuxwff.pigapp.AppViewModel
 import com.linuxwff.pigapp.BackupExporter
@@ -540,7 +541,20 @@ fun PigApp(vm: AppViewModel) {
                         if (ui.connected && ui.modelsLoaded && ui.availableModelCount == 0 &&
                             !ui.providerSetupDismissed && !ui.installRunning
                         ) {
-                            ProviderSetupBanner(vm) { showSettings = true }
+                            // Recommendation card: one suggested next step with
+                            // two actions instead of a banner full of buttons.
+                            RecommendationCard(
+                                title = packText("setup.noModels", "还没有可用模型"),
+                                detail = packText(
+                                    "setup.noModelsHint",
+                                    "添加一个供应商/API key，或导入之前的备份；内置 provider 可在 Termux 里运行 pig login。",
+                                ),
+                                acceptLabel = packText("setup.addProvider", "添加供应商"),
+                                skipLabel = packText("setup.dismiss", "暂不"),
+                                onAccept = { showSettings = false; vm.openProviderManager() },
+                                onSkip = vm::dismissProviderSetup,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            )
                         }
                         if (commandQuery != null && commandMatches.isNotEmpty()) {
                             CommandPalette(commandMatches) { command ->
@@ -613,6 +627,7 @@ fun PigApp(vm: AppViewModel) {
                     MessageList(
                         messages = vm.messages,
                         busy = ui.busy,
+                        widgets = ui.widgets,
                         loadingHistory = ui.historyLoading,
                         loadingOlder = ui.historyLoadingOlder,
                         hasOlderHistory = ui.historyHasOlder,
@@ -1332,6 +1347,7 @@ private fun StatsDialog(
                         ),
                 )
                 ContextMap(ui)
+                ContextCards(usage = ui.usage, contextTokens = ui.contextTokens, contextWindow = ui.contextWindow)
                 Text(
                     packText(
                         "stats.hint",
@@ -5404,6 +5420,7 @@ private fun ToolGroupCard(
 private fun MessageList(
     messages: List<ChatMsg>,
     busy: Boolean,
+    widgets: List<AppWidget> = emptyList(),
     loadingHistory: Boolean,
     loadingOlder: Boolean,
     hasOlderHistory: Boolean,
@@ -5483,11 +5500,27 @@ private fun MessageList(
             (last.role == Role.ASSISTANT && last.text.isBlank() && last.thinking.isBlank() &&
                 last.images.isEmpty())
         )
+    val planKey = remember(widgets) {
+        widgets.firstOrNull { isPlanWidgetKey(it.key) }?.key.orEmpty()
+    }
     // The waiting pill counts from the moment the turn began waiting, not from
     // every recomposition, so the elapsed label ticks up instead of resetting.
     var typingStart by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(showTyping) {
         if (showTyping) typingStart = System.currentTimeMillis()
+    }
+    // Live task rows: the plan widget has the real steps; without one the
+    // last turn's tool calls are the live work and are shown instead. Both are
+    // derived from state, so the card is never invented.
+    val taskRows = remember(messages, widgets, busy, planKey) {
+        val plan = widgets.firstOrNull { it.key == planKey }?.let {
+            parsePlanWidget(it.key, it.lines)
+        }
+        if (plan != null) {
+            plan.toTaskRows(busy)
+        } else {
+            taskRowsFrom(messages)
+        }
     }
 
     // Follow new output only while the reader is parked at the bottom. Only a
@@ -5975,6 +6008,14 @@ private fun MessageList(
                     )
                 }
                 }
+                }
+            }
+            if (taskRows.isNotEmpty()) {
+                item(key = "taskRows") {
+                    TaskRowsCard(
+                        rows = taskRows,
+                        modifier = Modifier.padding(horizontal = 0.dp, vertical = 2.dp),
+                    )
                 }
             }
             if (showTyping) {
@@ -9020,6 +9061,7 @@ private fun PendingDialog(request: UiRequest, vm: AppViewModel) {
         }
     }
     val isConfirm = request.method == "confirm"
+    val pendingBehind = vm.ui.pendingQueue
     val eyebrow = when (request.method) {
         "select" -> packText("dialog.eyebrowSelect", "请选择一项")
         "input", "editor" -> packText("dialog.eyebrowInput", "填写内容")
@@ -9070,6 +9112,21 @@ private fun PendingDialog(request: UiRequest, vm: AppViewModel) {
                         color = accent,
                         modifier = Modifier.weight(1f),
                     )
+                    if (pendingBehind > 0) {
+                        Surface(
+                            color = scheme.surfaceVariant.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Text(
+                                packText("dialog.behind", "后面还有 {count} 个请求")
+                                    .replace("{count}", pendingBehind.toString()),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.width(4.dp))
+                    }
                     CopyButton { vm.copyText(copyText) }
                 }
                 Spacer(Modifier.height(7.dp))

@@ -111,6 +111,7 @@
   },
   "dialog": {
     "allow": "Allow",
+    "behind": "{count} more requests waiting",
     "cancel": "Cancel",
     "close": "Close",
     "confirmTitle": "Confirm action",
@@ -673,6 +674,7 @@
     "blockedHint": "Termux's allow-external-apps is not enabled yet, so background commands will be rejected.",
     "copyAndOpen": "Copy command and open Termux",
     "copyOnly": "Copy only",
+    "dismiss": "Not now",
     "enableAndOpen": "Copy and open Termux",
     "enableHint": "A fresh Termux has allow-external-apps disabled by default, so the app's background commands will be rejected outright. Run this line in Termux:",
     "enableThen": "2. Paste, press Enter, then come back here and tap \"One-tap install\"; it shows progress and connects automatically.",
@@ -696,6 +698,8 @@
     "permissions": "Permissions",
     "relayMissing": "pig-relay is not in Termux yet: run the install command once first.",
     "retry": "Retry",
+    "safeStart": "Start in safe mode",
+    "safeStartHint": "Use it when the install is stuck or an extension keeps pig from starting: enter safe mode without waiting, keeping the bundled extensions (custom providers and secret masking still work) and stopping only what you installed.",
     "scriptHint": "The script enables allow-external-apps and installs pig and pig-relay. On a fresh Termux you must run it manually once before one-click install works.",
     "stageGo": "Installing Go and building the extension (slowest step, about 100MB)",
     "stageLong": "Still building the extension; live logs are visible in the Termux window",
@@ -707,9 +711,7 @@
     "stepWait": "3. When done, come back here; it will connect automatically",
     "title": "Termux backend is not ready",
     "titleUpdate": "Updating relay",
-    "uninstalled": "Uninstalled pig and pig-relay from Termux{data}.",
-    "safeStart": "Start in safe mode",
-    "safeStartHint": "Use it when the install is stuck or an extension keeps pig from starting: enter safe mode without waiting, keeping the bundled extensions (custom providers and secret masking still work) and stopping only what you installed."
+    "uninstalled": "Uninstalled pig and pig-relay from Termux{data}."
   },
   "skin": {
     "title": "Skin"
@@ -962,5 +964,32 @@
   },
   "market": {
     "failed": "Plugin market request failed"
+  },
+  "task": {
+    "done": "Done",
+    "doneCount": "{count} done",
+    "failed": "Failed",
+    "failedCount": "{count} failed",
+    "header": "Tasks · {count}",
+    "running": "Running"
+  },
+  "rec": {
+    "accept": "Accept",
+    "confidence": "Confidence",
+    "skip": "Not now"
+  },
+  "ctx": {
+    "all": "All",
+    "kindChat": "Chat",
+    "kindTokens": "Context",
+    "kindTool": "Tools",
+    "messages": "Messages",
+    "messagesValue": "user {user} · assistant {assistant} · {total} total",
+    "title": "Context cards",
+    "tokens": "Token usage",
+    "tokensValue": "input {input} · output {output} · context {used}/{window}",
+    "tools": "Tool calls",
+    "toolsValue": "{calls} calls · {results} results",
+    "window": "{used} / {window}"
   }
 }

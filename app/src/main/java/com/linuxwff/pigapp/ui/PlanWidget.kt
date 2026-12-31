@@ -165,6 +165,27 @@ private fun cleanStep(raw: String): String = raw
 private const val MAX_STEPS = 200
 
 /**
+ * The plan as live task rows: done steps, the step currently running, the
+ * failed ones and the rest still to do. The plan widget carries no per-step
+ * status beyond done/not-done, so a not-done step is only "running" when the
+ * turn is still streaming; that is the honest reading.
+ */
+fun PlanSpec.toTaskRows(streaming: Boolean): List<TaskRowState> {
+    val current = steps.indexOfFirst { !it.done }
+    return steps.mapIndexed { index, step ->
+        TaskRowState(
+            title = step.text,
+            state = when {
+                step.done -> "done"
+                streaming && index == current -> "running"
+                else -> "todo"
+            },
+            progress = if (!step.done && streaming && index == current) 0.55f else 0f,
+        )
+    }
+}
+
+/**
  * The checklist card. Read-only by design: the app has no channel to toggle a
  * step back into an extension, and faking one would desync the extension's own
  * state. Extensions mark progress themselves (`[DONE:n]`, tools, or their own
@@ -176,6 +197,8 @@ fun PlanCard(
     collapsed: Boolean,
     onToggle: () -> Unit,
     onDismiss: () -> Unit,
+    /** The turn is still streaming: the first open step is running. */
+    streaming: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
     val radius = (LocalUiPack.current.theme.cardRadius ?: LocalUiPack.current.theme.cornerRadius)

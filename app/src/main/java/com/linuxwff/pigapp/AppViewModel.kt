@@ -5494,7 +5494,11 @@ class AppViewModel @JvmOverloads constructor(
         }
         client.send(response)
         val next = pendingUiRequests.removeFirstOrNull()
-        ui = ui.copy(pending = next, pendingHidden = next == null && ui.pendingHidden)
+        ui = ui.copy(
+            pending = next,
+            pendingHidden = next == null && ui.pendingHidden,
+            pendingQueue = pendingUiRequests.size,
+        )
     }
 
     fun handleDebugEvent(text: String) {
@@ -8938,6 +8942,7 @@ class AppViewModel @JvmOverloads constructor(
                         // A new request always surfaces, even after the user hid
                         // the previous one by tapping the chat.
                         pendingHidden = false,
+                        pendingQueue = pendingUiRequests.size,
                     )
                 }
             }

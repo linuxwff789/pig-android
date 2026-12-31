@@ -111,6 +111,7 @@
   },
   "dialog": {
     "allow": "允许",
+    "behind": "后面还有 {count} 个请求",
     "cancel": "取消",
     "close": "关闭",
     "confirmTitle": "确认操作",
@@ -673,6 +674,7 @@
     "blockedHint": "Termux 的 allow-external-apps 还没开启，后台命令会被拒绝。",
     "copyAndOpen": "复制命令并打开 Termux",
     "copyOnly": "只复制",
+    "dismiss": "暂不",
     "enableAndOpen": "复制并打开 Termux",
     "enableHint": "全新 Termux 默认关闭 allow-external-apps，App 的后台命令会被直接拒绝。在 Termux 里跑这一行：",
     "enableThen": "2. 粘贴回车后回到这里，点「一键安装」；它会显示进度并自动连接。",
@@ -696,6 +698,8 @@
     "permissions": "权限设置",
     "relayMissing": "Termux 里还没有 pig-relay：先跑一次安装命令。",
     "retry": "重试",
+    "safeStart": "安全模式启动",
+    "safeStartHint": "安装卡住、或扩展导致 pig 起不来时用：不等安装完成，先以安全模式进入。保留内置扩展（自定义供应商、密钥打码仍可用），只停用户扩展。",
     "scriptHint": "脚本会开启 allow-external-apps、安装 pig 和 pig-relay。全新 Termux 必须先手动跑一次，之后才能一键安装。",
     "stageGo": "正在安装 Go 并构建扩展（最慢的一步，约 100MB）",
     "stageLong": "还在构建扩展；Termux 窗口里能看到实时日志",
@@ -707,9 +711,7 @@
     "stepWait": "3. 装完回到这里，会自动连接",
     "title": "Termux 后端还没准备好",
     "titleUpdate": "正在更新 relay",
-    "uninstalled": "已从 Termux 卸载 pig 与 pig-relay{data}。",
-    "safeStart": "安全模式启动",
-    "safeStartHint": "安装卡住、或扩展导致 pig 起不来时用：不等安装完成，先以安全模式进入。保留内置扩展（自定义供应商、密钥打码仍可用），只停用户扩展。"
+    "uninstalled": "已从 Termux 卸载 pig 与 pig-relay{data}。"
   },
   "skin": {
     "title": "皮肤"
@@ -962,5 +964,32 @@
   },
   "market": {
     "failed": "插件市场操作失败"
+  },
+  "task": {
+    "done": "完成",
+    "doneCount": "{count} 完成",
+    "failed": "失败",
+    "failedCount": "{count} 失败",
+    "header": "任务 · {count} 项",
+    "running": "进行中"
+  },
+  "rec": {
+    "accept": "采纳",
+    "confidence": "置信度",
+    "skip": "暂不"
+  },
+  "ctx": {
+    "all": "全部",
+    "kindChat": "对话",
+    "kindTokens": "上下文",
+    "kindTool": "工具",
+    "messages": "消息",
+    "messagesValue": "用户 {user} · 助手 {assistant} · 共 {total} 条",
+    "title": "上下文卡片",
+    "tokens": "Token 占用",
+    "tokensValue": "输入 {input} · 输出 {output} · 当前上下文 {used}/{window}",
+    "tools": "工具调用",
+    "toolsValue": "{calls} 次调用 · {results} 个结果",
+    "window": "{used} / {window}"
   }
 }

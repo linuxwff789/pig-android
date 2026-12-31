@@ -270,7 +270,8 @@
     "oneClick": "一键安装",
     "copyCommand": "复制命令",
     "retry": "重试",
-    "later": "稍后"
+    "later": "稍后",
+    "dismiss": "Not now"
   },
   "dialog": {
     "cancel": "取消",
@@ -282,7 +283,8 @@
     "eyebrowConfirm": "需要你的确认",
     "eyebrowSelect": "请选择一项",
     "eyebrowInput": "填写内容",
-    "continue": "继续"
+    "continue": "继续",
+    "behind": "{count} more requests waiting"
   },
   "relay": {
     "noPermission": "没有 Termux RUN_COMMAND 权限",
@@ -397,7 +399,34 @@
   "plan": {
     "eyebrow": "计划 · {done}/{total} 步",
     "complete": "已完成",
-    "running": "进行中",
+    "running": "Running",
     "pending": "待办"
+  },
+  "task": {
+    "header": "Tasks · {count}",
+    "doneCount": "{count} done",
+    "failedCount": "{count} failed",
+    "done": "Done",
+    "running": "Running",
+    "failed": "Failed"
+  },
+  "rec": {
+    "confidence": "Confidence",
+    "skip": "Not now",
+    "accept": "Accept"
+  },
+  "ctx": {
+    "title": "Context cards",
+    "window": "{used} / {window}",
+    "all": "All",
+    "messages": "Messages",
+    "messagesValue": "user {user} · assistant {assistant} · {total} total",
+    "kindChat": "Chat",
+    "tools": "Tool calls",
+    "toolsValue": "{calls} calls · {results} results",
+    "kindTool": "Tools",
+    "tokens": "Token usage",
+    "tokensValue": "input {input} · output {output} · context {used}/{window}",
+    "kindTokens": "Context"
   }
 }
