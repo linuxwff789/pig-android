@@ -144,6 +144,17 @@ data class SessionUsage(
         }
 }
 
+@Immutable
+data class BackendInfo(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val available: Boolean = true,
+    val supportsImages: Boolean = true,
+    val autoApprove: Boolean = false,
+    val protocol: String = "",
+)
+
 data class SessionInfo(
     val path: String,
     val id: String,
@@ -152,6 +163,8 @@ data class SessionInfo(
     val preview: String,
     val updated: Long,
     val size: Long,
+    /** Owning agent backend (`pig`, `agy`, `dsh`). */
+    val backend: String = "pig",
     /** A pig process is attached to this session (idle or streaming). */
     val live: Boolean = false,
     /** That pig is currently producing a turn. */
@@ -718,6 +731,10 @@ data class AppUiState(
     val extImportRemote: Boolean = false,
     /** Connected relay serves the plugin marketplace (`market`). */
     val marketRemote: Boolean = false,
+    /** Connected relay announces `backends` (multi-backend PiG / AGY / DSH switcher). */
+    val supportsBackends: Boolean = false,
+    val backends: List<BackendInfo> = emptyList(),
+    val activeBackend: String = "pig",
     val marketPlugins: List<MarketPlugin> = emptyList(),
     val marketLoaded: Boolean = false,
     val marketLoading: Boolean = false,

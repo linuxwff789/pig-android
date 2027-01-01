@@ -996,6 +996,85 @@ internal fun SettingsDialog(
                                         }
                                     }
                                 }
+                                if (ui.supportsBackends && ui.backends.isNotEmpty()) {
+                                    SettingsSection(
+                                        settings = ui.uiPack.layout.settings,
+                                        title = packText("backend.title", "Agent 后端"),
+                                    ) {
+                                        Text(
+                                            packText(
+                                                "backend.hint",
+                                                "在 PiG、AGY 与 DSH 之间切换；AGY 与 DSH 通过标准 ACP v1 协议运行",
+                                            ),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = scheme.onSurfaceVariant,
+                                        )
+                                        ui.backends.forEach { backend ->
+                                            val active = backend.id == ui.activeBackend
+                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Column(Modifier.weight(1f)) {
+                                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                                            Text(
+                                                                backend.name,
+                                                                style = MaterialTheme.typography.bodyMedium,
+                                                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                                                color = if (active) scheme.primary else scheme.onSurface,
+                                                            )
+                                                            Spacer(Modifier.width(6.dp))
+                                                            Text(
+                                                                if (backend.available) {
+                                                                    packText("backend.available", "可用")
+                                                                } else {
+                                                                    packText("backend.unavailable", "未安装")
+                                                                },
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = if (backend.available) scheme.tertiary else scheme.onSurfaceVariant,
+                                                            )
+                                                        }
+                                                        if (backend.description.isNotBlank()) {
+                                                            Text(
+                                                                backend.description,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = scheme.onSurfaceVariant,
+                                                            )
+                                                        }
+                                                    }
+                                                    TextButton(
+                                                        enabled = backend.available && !active && !ui.busy,
+                                                        onClick = {
+                                                            vm.selectBackend(backend.id)
+                                                            onDismiss()
+                                                        },
+                                                    ) {
+                                                        ButtonText(
+                                                            if (active) {
+                                                                packText("backend.active", "当前")
+                                                            } else {
+                                                                packText("backend.use", "切换")
+                                                            },
+                                                        )
+                                                    }
+                                                }
+                                                if (backend.protocol == "acp/1") {
+                                                    SettingToggle(
+                                                        title = packText("backend.autoApprove", "{name} 自动授权工具调用")
+                                                            .replace("{name}", backend.name),
+                                                        subtitle = packText(
+                                                            "backend.autoApproveHint",
+                                                            "开启后免弹窗自动允许工具调用；关闭时弹出原生审批卡片",
+                                                        ),
+                                                        checked = backend.autoApprove,
+                                                        onCheckedChange = { vm.setBackendAutoApprove(backend.id, it) },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                     }
                     if (settingsTab == 1) {

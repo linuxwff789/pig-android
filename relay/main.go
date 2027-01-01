@@ -253,6 +253,7 @@ func readSessionMeta(path string, info os.FileInfo) map[string]any {
 		"cwd":     "",
 		"name":    "",
 		"preview": "",
+		"backend": backendForSessionPath(path),
 	}
 	file, err := os.Open(path)
 	if err != nil {

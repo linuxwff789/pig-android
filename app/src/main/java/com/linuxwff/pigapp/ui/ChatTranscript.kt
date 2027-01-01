@@ -107,6 +107,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import com.linuxwff.pigapp.AppLog
+import com.linuxwff.pigapp.BackendInfo
 import com.linuxwff.pigapp.ChatMsg
 import com.linuxwff.pigapp.Role
 import com.linuxwff.pigapp.TypeScale
@@ -232,6 +233,10 @@ internal fun MessageList(
     avatarShadow: Boolean,
     bubbleShadow: Boolean,
     toolGroups: Boolean,
+    backends: List<BackendInfo> = emptyList(),
+    activeBackend: String = "pig",
+    supportsBackends: Boolean = false,
+    onSelectBackend: (String) -> Unit = {},
     modifier: Modifier = Modifier,
     onSuggestion: (String) -> Unit,
     onCopy: (String) -> Unit,
@@ -474,7 +479,14 @@ internal fun MessageList(
         if (loadingHistory) {
             HistoryLoadingState(onRetry = onRetryHistory)
         } else {
-            EmptyState(onSuggestion, emptyAvatarSize)
+            EmptyState(
+                onSuggestion = onSuggestion,
+                avatarSize = emptyAvatarSize,
+                backends = backends,
+                activeBackend = activeBackend,
+                supportsBackends = supportsBackends,
+                onSelectBackend = onSelectBackend,
+            )
         }
         return
     }
@@ -955,8 +967,108 @@ private fun HistoryLoadingState(onRetry: () -> Unit) {
     }
 }
 
+/**
+ * Segmented Mist Glass pill switcher for PiG / AGY / DSH agent backends.
+ * Used in both the chat empty state and the navigation drawer header.
+ */
 @Composable
-private fun EmptyState(onSuggestion: (String) -> Unit, avatarSize: Int) {
+internal fun BackendSwitcherBar(
+    backends: List<BackendInfo>,
+    activeBackend: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (backends.isEmpty()) return
+    val scheme = MaterialTheme.colorScheme
+    val surfaces = LocalPigSurfaces.current
+    GlassSurface(
+        tier = GlassTier.Pill,
+        shape = CircleShape,
+        elevation = 0.dp,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            backends.forEach { backend ->
+                val selected = backend.id == activeBackend
+                val enabled = backend.available
+                val pillColor = when {
+                    selected -> scheme.primary
+                    else -> Color.Transparent
+                }
+                val textColor = when {
+                    selected -> scheme.onPrimary
+                    enabled -> scheme.onSurface
+                    else -> scheme.onSurfaceVariant.copy(alpha = 0.5f)
+                }
+                val dotColor = when {
+                    selected -> scheme.onPrimary
+                    enabled -> scheme.tertiary
+                    else -> scheme.onSurfaceVariant.copy(alpha = 0.35f)
+                }
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(CircleShape)
+                        .background(pillColor)
+                        .then(
+                            if (selected) {
+                                Modifier.border(
+                                    0.75.dp,
+                                    surfaces.rimHighlight.copy(alpha = 0.28f),
+                                    CircleShape,
+                                )
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .pigPressable(
+                            enabled = enabled,
+                            onClick = { onSelect(backend.id) },
+                        )
+                        .padding(horizontal = 8.dp, vertical = 7.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(dotColor),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            backend.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = textColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyState(
+    onSuggestion: (String) -> Unit,
+    avatarSize: Int,
+    backends: List<BackendInfo> = emptyList(),
+    activeBackend: String = "pig",
+    supportsBackends: Boolean = false,
+    onSelectBackend: (String) -> Unit = {},
+) {
     val scheme = MaterialTheme.colorScheme
     val surfaces = LocalPigSurfaces.current
     val components = packComponents()
@@ -1018,6 +1130,17 @@ private fun EmptyState(onSuggestion: (String) -> Unit, avatarSize: Int) {
                             color = scheme.onSurfaceVariant,
                         )
                     }
+                }
+            }
+            if (supportsBackends && backends.isNotEmpty()) {
+                Spacer(Modifier.height(14.dp))
+                StaggeredReveal(index = 2, riseDp = 10.dp) {
+                    BackendSwitcherBar(
+                        backends = backends,
+                        activeBackend = activeBackend,
+                        onSelect = onSelectBackend,
+                        modifier = Modifier.widthIn(max = 300.dp),
+                    )
                 }
             }
             if (components.showSuggestions && packSuggestions.isNotEmpty()) {

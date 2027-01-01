@@ -237,6 +237,17 @@ internal fun DrawerContent(
             }
         }
 
+        if (ui.supportsBackends && ui.backends.isNotEmpty()) {
+            BackendSwitcherBar(
+                backends = ui.backends,
+                activeBackend = ui.activeBackend,
+                onSelect = { id ->
+                    vm.selectBackend(id)
+                    onClose()
+                },
+            )
+        }
+
         val drawerNav = ui.uiPack.nav.filter { it.placement != "settings" }
         if ("panels" in modules && components.showPanels && drawerNav.isNotEmpty()) {
             Row(
@@ -1340,13 +1351,34 @@ private fun SessionRow(
         )
         Spacer(Modifier.width(9.dp))
         Column(Modifier.weight(1f)) {
-            Text(
-                title,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodyLarge,
-                color = if (current) scheme.primary else scheme.onSurface,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (session.backend != "pig" && session.backend.isNotBlank()) {
+                    val badgeColor = if (session.backend == "agy") scheme.primary else scheme.secondary
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(badgeColor.copy(alpha = 0.16f))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            session.backend.uppercase(),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = badgeColor,
+                            maxLines = 1,
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(
+                    title,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (current) scheme.primary else scheme.onSurface,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
             val meta = buildList {
                 if (showId && session.id.isNotBlank()) add(session.id.take(8))
                 if (showTime) add(DateUtils.getRelativeTimeSpanString(session.updated).toString())

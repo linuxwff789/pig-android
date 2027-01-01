@@ -20,8 +20,10 @@ import (
 // turn keep their process (parked); idle agents are stopped when they are not
 // the active session so history sessions need no process.
 type agentProc struct {
-	pig  *pigProcess
-	path string
+	pig     *pigProcess
+	acp     *acpBridge
+	backend string
+	path    string
 	// When the process was spawned. A client reconnect must not stop a pig
 	// that is still loading/compiling its extensions (pig exits with
 	// `load_cancelled` and the app only sees a crash loop).
@@ -167,6 +169,67 @@ type session struct {
 	safeMode string
 	// abortForceDelay overrides abortStopGrace in tests.
 	abortForceDelay time.Duration
+	// backends stores detected/configured agent backends (pig, agy, dsh).
+	backends *backendStore
+}
+
+func (a *agentProc) backendName() string {
+	if a == nil || a.backend == "" {
+		return backendPiG
+	}
+	return a.backend
+}
+
+func (a *agentProc) writeLine(line []byte) error {
+	if a == nil {
+		return errors.New("agent not started")
+	}
+	if a.acp != nil {
+		return a.acp.write(line)
+	}
+	if a.pig == nil {
+		return errors.New("pig not started")
+	}
+	return a.pig.write(line)
+}
+
+func (a *agentProc) stopProc() {
+	if a == nil {
+		return
+	}
+	if a.acp != nil {
+		a.acp.stop()
+		return
+	}
+	if a.pig != nil {
+		a.pig.stop()
+	}
+}
+
+func (a *agentProc) procPID() int {
+	if a == nil {
+		return 0
+	}
+	if a.acp != nil {
+		return a.acp.pid()
+	}
+	if a.pig != nil && a.pig.cmd != nil && a.pig.cmd.Process != nil {
+		return a.pig.cmd.Process.Pid
+	}
+	return 0
+}
+
+func (s *session) currentBackend() string {
+	if a := s.activeAgent(); a != nil {
+		return a.backendName()
+	}
+	if p := s.activePathValue(); p != "" {
+		return backendForSessionPath(p)
+	}
+	if s.backends != nil {
+		return s.backends.activeBackend()
+	}
+	return backendPiG
 }
 
 func newSession(token, cwd, uiDir, sessionsDir, pigBin string) *session {
@@ -185,6 +248,7 @@ func newSession(token, cwd, uiDir, sessionsDir, pigBin string) *session {
 		extReady:      make(chan struct{}),
 		install:       newInstallGate(),
 		safeMode:      readSafeMode(cwd),
+		backends:      newBackendStore(filepath.Dir(sessionsDir)),
 	}
 	// Every logf() now also reaches the app (see logs.go). One session per
 	// process, so a package-level sink is enough.
@@ -206,7 +270,7 @@ func (s *session) stop() {
 		s.active = nil
 		s.agentMu.Unlock()
 		for _, a := range agents {
-			a.pig.stop()
+			a.stopProc()
 		}
 		s.mu.Lock()
 		conn := s.conn
@@ -590,6 +654,20 @@ const secretSystemPrompt = "Credential placeholders: a value shaped like $$NAME_
 // startAgent launches pig with --session (when path is set) so no switch is
 // needed for history sessions.
 func (s *session) startAgent(path string, load bool) (*agentProc, error) {
+	backend := backendPiG
+	if load && path != "" {
+		backend = backendForSessionPath(path)
+	} else if s.backends != nil {
+		backend = s.backends.activeBackend()
+	}
+	return s.startAgentForBackend(backend, path, load)
+}
+
+func (s *session) startAgentForBackend(backend, path string, load bool) (*agentProc, error) {
+	backend = normalizeBackendID(backend)
+	if backend != backendPiG {
+		return s.startACPAgent(backend, path, load)
+	}
 	// Refuse to spawn pig while the Termux installer is still running: the
 	// components it is about to write would be missing from this process.
 	if !s.install.isReady() {
@@ -628,6 +706,7 @@ func (s *session) startAgent(path string, load bool) (*agentProc, error) {
 	pig := &pigProcess{cmd: cmd, stdin: stdin, dead: make(chan struct{})}
 	a := &agentProc{
 		pig:         pig,
+		backend:     backendPiG,
 		path:        path,
 		startedAt:   time.Now(),
 		activeTools: map[string]toolProgress{},
@@ -793,17 +872,21 @@ func (s *session) ensureAgent(path string, load bool) (*agentProc, error) {
 	if err != nil {
 		return nil, err
 	}
+	keyPath := a.path
+	if keyPath == "" {
+		keyPath = path
+	}
 	s.agentMu.Lock()
 	old := s.active
-	if path == "" {
+	if keyPath == "" {
 		if stale := s.agents[""]; stale != nil && stale != a {
 			delete(s.agents, "")
-			go stale.pig.stop()
+			go stale.stopProc()
 		}
 	}
-	s.agents[path] = a
+	s.agents[keyPath] = a
 	s.active = a
-	s.activePath = path
+	s.activePath = keyPath
 	s.agentMu.Unlock()
 	if old != nil && old != a {
 		old.sendViewDetach()
@@ -827,7 +910,7 @@ func (s *session) stopAgent(a *agentProc) {
 	}
 	s.agentMu.Unlock()
 	s.dropAbort(a)
-	a.pig.stop()
+	a.stopProc()
 }
 
 func (s *session) reapAgent(a *agentProc) {
@@ -996,7 +1079,7 @@ func (a *agentProc) sendViewDetach() {
 	attachment := a.viewAttachment
 	a.viewAttachment = nil
 	a.mu.Unlock()
-	if len(attachment) == 0 || a.pig == nil {
+	if len(attachment) == 0 || (a.pig == nil && a.acp == nil) {
 		return
 	}
 	line, err := json.Marshal(struct {
@@ -1006,7 +1089,7 @@ func (a *agentProc) sendViewDetach() {
 	if err != nil {
 		return
 	}
-	_ = a.pig.write(line)
+	_ = a.writeLine(line)
 }
 
 func (s *session) attach(conn net.Conn) (*connWriter, uint64, error) {
@@ -1028,8 +1111,8 @@ func (s *session) attach(conn net.Conn) (*connWriter, uint64, error) {
 		a.sendViewDetach()
 	}
 	pid := 0
-	if a := s.activeAgent(); a != nil && a.pig.cmd.Process != nil {
-		pid = a.pig.cmd.Process.Pid
+	if a := s.activeAgent(); a != nil {
+		pid = a.procPID()
 	}
 	pigVersion, piVersion := s.pigVersionInfo()
 	_ = out.send(frame{
@@ -1045,6 +1128,8 @@ func (s *session) attach(conn net.Conn) (*connWriter, uint64, error) {
 		"pigVersion":       pigVersion,
 		"pigPiVersion":     piVersion,
 		"pigCompatVersion": pigCompatVersion,
+		"backends":         s.listBackends(),
+		"activeBackend":    s.currentBackend(),
 	})
 	// What the relay said before this client existed: a failed extension
 	// build, a pig crash, a refused payload. Without this the app only saw

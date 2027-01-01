@@ -169,6 +169,7 @@ func (s *session) syntheticState(id any) frame {
 			"isCompacting":  false,
 			"sessionFile":   path,
 			"sessionId":     sid,
+			"backend":       backendForSessionPath(path),
 			"messageCount":  count,
 			"live":          false,
 		},

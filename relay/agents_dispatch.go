@@ -47,19 +47,19 @@ func (s *session) handleAgentFrame(line []byte, typ string, id any, sessionPath 
 		s.replayAgent(a)
 	case "get_state":
 		if a := s.activeAgent(); a != nil {
-			_ = a.pig.write(line)
+			_ = a.writeLine(line)
 		} else {
 			_ = s.send(s.syntheticState(id))
 		}
 	case "get_messages":
 		if a := s.activeAgent(); a != nil {
-			_ = a.pig.write(line)
+			_ = a.writeLine(line)
 		} else {
 			_ = s.send(s.syntheticMessages(id))
 		}
 	case "get_session_stats":
 		if a := s.activeAgent(); a != nil {
-			_ = a.pig.write(line)
+			_ = a.writeLine(line)
 		} else {
 			_ = s.send(frame{
 				"type": "response", "id": id, "command": "get_session_stats",
@@ -67,13 +67,6 @@ func (s *session) handleAgentFrame(line []byte, typ string, id any, sessionPath 
 			})
 		}
 	case "get_available_models", "get_available_thinking_levels":
-		// A fresh backend has no agent yet; without an answer the app never
-		// learns that the model list is empty and cannot show its setup banner.
-		//
-		// With a restored session it is the opposite: the relay stopped the idle
-		// pig when the client went away, the app reconnects and opens the model
-		// picker, and answering "no models" left it empty until the next prompt.
-		// Start the agent for the known session and let pig answer.
 		command := "get_available_models"
 		empty := frame{"models": []any{}}
 		if typ == "get_available_thinking_levels" {
@@ -82,15 +75,25 @@ func (s *session) handleAgentFrame(line []byte, typ string, id any, sessionPath 
 		}
 		activePath := s.activePathValue()
 		if a := s.activeAgent(); a != nil {
-			_ = a.pig.write(line)
+			_ = a.writeLine(line)
 		} else if activePath != "" {
 			if a, err := s.ensureAgent(activePath, true); err == nil {
-				_ = a.pig.write(line)
+				_ = a.writeLine(line)
 			} else {
 				_ = s.send(frame{
 					"type":    "relay_error",
 					"id":      id,
-					"message": fmt.Sprintf("%s: cannot start pig: %v", command, err),
+					"message": fmt.Sprintf("%s: cannot start agent: %v", command, err),
+				})
+			}
+		} else if s.backends != nil && s.backends.activeBackend() != backendPiG {
+			// On an ACP backend, start the agent so the model picker gets real models immediately.
+			if a, err := s.ensureAgent("", false); err == nil {
+				_ = a.writeLine(line)
+			} else {
+				_ = s.send(frame{
+					"type": "response", "id": id, "command": command,
+					"success": false, "error": err.Error(),
 				})
 			}
 		} else {
@@ -109,7 +112,7 @@ func (s *session) handleAgentFrame(line []byte, typ string, id any, sessionPath 
 			})
 			return
 		}
-		if err := a.pig.write(line); err != nil {
+		if err := a.writeLine(line); err != nil {
 			s.stopAgent(a)
 			_ = s.send(frame{
 				"type": "response", "id": id, "command": "abort",
@@ -127,42 +130,57 @@ func (s *session) handleAgentFrame(line []byte, typ string, id any, sessionPath 
 			if err != nil {
 				_ = s.send(frame{
 					"type": "response", "id": id, "command": "prompt",
-					"success": false, "error": "cannot start pig: " + err.Error(),
+					"success": false, "error": "cannot start agent: " + err.Error(),
 				})
 				return
 			}
 		}
-		_ = a.pig.write(line)
+		_ = a.writeLine(line)
 	case "new_session":
+		var newReq struct {
+			Backend string `json:"backend"`
+		}
+		_ = json.Unmarshal(line, &newReq)
+		desiredBackend := backendPiG
+		if newReq.Backend != "" && isValidBackendID(newReq.Backend) {
+			desiredBackend = normalizeBackendID(newReq.Backend)
+			if s.backends != nil {
+				_ = s.backends.setActiveBackend(desiredBackend)
+			}
+		} else if s.backends != nil {
+			desiredBackend = s.backends.activeBackend()
+		}
+
 		// A session the user created and never wrote to is already empty:
-		// reuse its process instead of starting another one.
-		if a := s.promoteEmptyParked(); a != nil {
-			// Any other unwritten session is superseded by this one.
-			s.stopEmptyParked()
-			_ = s.send(frame{
-				"type": "response", "id": id, "command": "new_session",
-				"success": true, "data": frame{},
-			})
-			return
+		// reuse its process only if it matches the desired backend.
+		if desiredBackend == backendPiG {
+			if a := s.promoteEmptyParked(); a != nil && a.backendName() == desiredBackend {
+				s.stopEmptyParked()
+				_ = s.send(frame{
+					"type": "response", "id": id, "command": "new_session",
+					"success": true, "data": frame{"backend": desiredBackend},
+				})
+				return
+			}
 		}
 		a := s.activeAgent()
-		if a != nil && !a.isBusy() {
-			// pig replaces its runtime in-process (~10s). The app opens the empty
-			// conversation and the 正在新建对话 banner right away, so the wait is
-			// visible but does not block typing.
-			_ = a.pig.write(line)
+		if a != nil && !a.isBusy() && a.backendName() == desiredBackend {
+			_ = a.writeLine(line)
 			return
+		}
+		if a != nil && !a.isBusy() && a.backendName() != desiredBackend {
+			s.stopAgent(a)
 		}
 		if _, err := s.ensureAgent("", false); err != nil {
 			_ = s.send(frame{
 				"type": "response", "id": id, "command": "new_session",
-				"success": false, "error": "cannot start pig: " + err.Error(),
+				"success": false, "error": "cannot start " + desiredBackend + ": " + err.Error(),
 			})
 			return
 		}
 		_ = s.send(frame{
 			"type": "response", "id": id, "command": "new_session",
-			"success": true, "data": frame{},
+			"success": true, "data": frame{"backend": desiredBackend},
 		})
 	case "extension_ui_response":
 		if a := s.activeAgent(); a != nil {
@@ -172,7 +190,7 @@ func (s *session) handleAgentFrame(line []byte, typ string, id any, sessionPath 
 			if json.Unmarshal(line, &response) == nil && response.ID != "" {
 				a.clearPending(response.ID)
 			}
-			_ = a.pig.write(line)
+			_ = a.writeLine(line)
 		}
 	default:
 		// No active session and no session to restore: there is no extension
@@ -215,7 +233,7 @@ func (s *session) handleAgentFrame(line []byte, typ string, id any, sessionPath 
 				return
 			}
 		}
-		_ = a.pig.write(line)
+		_ = a.writeLine(line)
 	}
 }
 
@@ -231,6 +249,8 @@ func (s *session) handleClientLine(line []byte) {
 		Set         map[string]any `json:"set"`
 		Provider    string         `json:"provider"`
 		Model       string         `json:"model"`
+		Backend     string         `json:"backend"`
+		AutoApprove *bool          `json:"autoApprove"`
 		Window      *int           `json:"contextWindow"`
 		Limit       *int           `json:"limit"`
 		Source      string         `json:"source"`
@@ -282,6 +302,54 @@ func (s *session) handleClientLine(line []byte) {
 	case "relay_auth":
 	case "relay_ping":
 		_ = s.send(frame{"type": "relay_pong", "id": head.ID})
+	case "relay_backends":
+		if head.Backend != "" && isValidBackendID(head.Backend) && head.AutoApprove != nil && s.backends != nil {
+			id := normalizeBackendID(head.Backend)
+			_ = s.backends.setAutoApprove(id, *head.AutoApprove)
+			// AGY reads --dangerously-skip-permissions at spawn time; restart idle AGY agent if active.
+			if a := s.activeAgent(); a != nil && !a.isBusy() && a.backendName() == id && id == backendAGY {
+				p := s.agentPath(a)
+				s.stopAgent(a)
+				_, _ = s.ensureAgent(p, p != "")
+			}
+		}
+		_ = s.send(frame{
+			"type":          "relay_backends",
+			"id":            head.ID,
+			"backends":      s.listBackends(),
+			"activeBackend": s.currentBackend(),
+		})
+	case "relay_backend_select":
+		if !isValidBackendID(head.Backend) {
+			_ = s.send(frame{"type": "relay_error", "id": head.ID, "message": "unknown backend: " + head.Backend})
+			break
+		}
+		target := normalizeBackendID(head.Backend)
+		if s.backends != nil {
+			_ = s.backends.setActiveBackend(target)
+		}
+		a := s.activeAgent()
+		if a != nil && a.isBusy() {
+			_ = s.send(frame{"type": "relay_error", "id": head.ID, "message": "cannot switch backend while a turn is running"})
+			break
+		}
+		if a != nil && a.backendName() != target {
+			s.stopAgent(a)
+		}
+		s.agentMu.Lock()
+		s.activePath = ""
+		s.agentMu.Unlock()
+		if _, err := s.ensureAgent("", false); err != nil {
+			_ = s.send(frame{"type": "relay_error", "id": head.ID, "message": "cannot start " + target + ": " + err.Error()})
+			break
+		}
+		_ = s.send(frame{
+			"type":          "relay_backend_selected",
+			"id":            head.ID,
+			"backend":       target,
+			"activeBackend": target,
+			"backends":      s.listBackends(),
+		})
 	case "relay_image_get":
 		go s.sendImages(head.ID, head.Refs)
 	case "relay_search":
@@ -307,15 +375,14 @@ func (s *session) handleClientLine(line []byte) {
 			path := s.agentPath(a)
 			s.stopAgent(a)
 			na, err := s.ensureAgent(path, path != "")
-			if err != nil || na == nil || na.pig == nil || na.pig.cmd == nil ||
-				na.pig.cmd.Process == nil {
+			if err != nil || na == nil || na.procPID() == 0 {
 				message := "restart failed"
 				if err != nil {
 					message += ": " + err.Error()
 				}
 				_ = s.send(frame{"type": "relay_error", "id": head.ID, "message": message})
 			} else {
-				_ = s.send(frame{"type": "relay_restarted", "pid": na.pig.cmd.Process.Pid})
+				_ = s.send(frame{"type": "relay_restarted", "pid": na.procPID()})
 			}
 		} else {
 			_ = s.send(frame{"type": "relay_restarted", "pid": 0})
@@ -413,6 +480,7 @@ func (s *session) handleClientLine(line []byte) {
 				"cwd":     s.cwd,
 				"name":    "",
 				"preview": "",
+				"backend": a.backendName(),
 				"live":    true,
 				"busy":    a.isBusy(),
 				"unsaved": true,

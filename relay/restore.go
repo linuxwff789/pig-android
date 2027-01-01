@@ -305,7 +305,7 @@ func (s *session) stopAgentsStartedBefore(cutoff time.Time) {
 	}
 	s.agentMu.Unlock()
 	for a := range stopped {
-		a.pig.stop()
+		a.stopProc()
 	}
 }
 

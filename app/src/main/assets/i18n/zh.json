@@ -64,6 +64,18 @@
     "uninstallTitle": "卸载 pig 与 pig-relay",
     "uninstalling": "正在卸载…"
   },
+  "backend": {
+    "active": "当前",
+    "autoApprove": "{name} 自动授权工具调用",
+    "autoApproveHint": "开启后免弹窗自动允许工具调用；关闭时弹出原生审批卡片",
+    "available": "可用",
+    "hint": "在 PiG、AGY 与 DSH 之间切换；AGY 与 DSH 通过标准 ACP v1 协议运行",
+    "switchBusy": "当前还在输出，等结束再切换后端",
+    "title": "Agent 后端",
+    "unavailable": "未安装",
+    "unavailableToast": "{name} 未安装或不可用",
+    "use": "切换"
+  },
   "banner": {
     "pending": "已插队，等待当前步骤 · {count}",
     "pendingBoth": "已插队 {steer} · 已排队 {follow}",

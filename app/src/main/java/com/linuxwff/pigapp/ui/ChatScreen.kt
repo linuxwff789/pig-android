@@ -490,7 +490,11 @@ fun PigApp(vm: AppViewModel) {
                         hideThinking = ui.hideThinkingBlock,
                         showTimestamps = ui.showTimestamps,
                         toolMode = ui.toolMode.ifBlank { ui.uiPack.layout.toolCards },
-                        assistantLabel = ui.uiPack.layout.assistantLabel,
+                        assistantLabel = when (ui.activeBackend) {
+                            "agy" -> "AGY"
+                            "dsh" -> "DSH"
+                            else -> ui.uiPack.layout.assistantLabel
+                        },
                         chatPaddingH = ui.uiPack.layout.chatPaddingH,
                         chatPaddingV = ui.uiPack.layout.chatPaddingV,
                         chatBottomPadding = ui.uiPack.layout.chatBottomPadding,
@@ -503,6 +507,10 @@ fun PigApp(vm: AppViewModel) {
                         avatarShadow = ui.avatarShadow,
                         bubbleShadow = ui.bubbleShadow,
                         toolGroups = ui.uiPack.layout.toolGroups,
+                        backends = ui.backends,
+                        activeBackend = ui.activeBackend,
+                        supportsBackends = ui.supportsBackends,
+                        onSelectBackend = vm::selectBackend,
                         modifier = Modifier.weight(1f),
                         onSuggestion = { if (!ui.busy) vm.sendPrompt(it) },
                         onCopy = vm::copyText,

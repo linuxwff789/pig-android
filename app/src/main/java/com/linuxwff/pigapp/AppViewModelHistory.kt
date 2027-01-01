@@ -252,6 +252,7 @@ internal fun AppViewModel.sessionInfo(item: JSONObject, visited: Set<String>): S
         preview = item.optString("preview"),
         updated = item.optLong("updated"),
         size = item.optLong("size"),
+        backend = item.optString("backend", "pig").ifBlank { "pig" },
         live = item.optBoolean("live", false),
         busy = item.optBoolean("busy", false),
         visited = visited.contains(path),

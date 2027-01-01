@@ -153,10 +153,7 @@ func (s *session) abortWatchExpired(a *agentProc, seq uint64) {
 		return
 	}
 	active := s.isActive(a)
-	pid := 0
-	if a.pig != nil && a.pig.cmd != nil && a.pig.cmd.Process != nil {
-		pid = a.pig.cmd.Process.Pid
-	}
+	pid := a.procPID()
 	logf("abort watchdog stopping wedged pig after %s (pid=%d path=%q)", s.abortDelay(), pid, s.agentPath(a))
 	s.stopAgent(a)
 	if !active {

@@ -64,6 +64,18 @@
     "uninstallTitle": "Uninstall pig and pig-relay",
     "uninstalling": "Uninstalling…"
   },
+  "backend": {
+    "active": "Active",
+    "autoApprove": "{name} auto-approve tools",
+    "autoApproveHint": "Automatically approve tool calls without prompts when on; show native approval card when off",
+    "available": "Available",
+    "hint": "Switch between PiG, AGY, and DSH; AGY and DSH run over the standard ACP v1 protocol",
+    "switchBusy": "Still generating, switch backend after this turn ends",
+    "title": "Agent backends",
+    "unavailable": "Not installed",
+    "unavailableToast": "{name} is not installed or unavailable",
+    "use": "Switch"
+  },
   "banner": {
     "pending": "Steering, waiting for current step · {count}",
     "pendingBoth": "Steering {steer} · Queued {follow}",

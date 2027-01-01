@@ -3577,12 +3577,126 @@ class AppViewModel @JvmOverloads constructor(
                     .put("level", carryLevel),
             )
         }
-        client.send(JSONObject().put("type", "new_session"))
+        client.send(
+            JSONObject()
+                .put("type", "new_session")
+                .put("backend", ui.activeBackend.ifBlank { "pig" }),
+        )
         // New sessions always start on the model pinned in the picker, but
         // `new_session` only takes effect when pig answers it (it swaps the
         // runtime in place). Sending set_model here applied it to the session
         // being replaced, and the fresh runtime came up on the settings default
         // - which is what applyDefaultModel() now waits for (see handleResponse).
+    }
+
+    /** Switch the active agent backend (`pig`, `agy`, `dsh`) and start a fresh session on it. */
+    fun selectBackend(id: String) {
+        val target = id.trim().lowercase()
+        if (target.isBlank()) return
+        if (ui.busy || ui.status == "compacting") {
+            ui = ui.copy(
+                toast = str("backend.switchBusy", "当前还在输出，等结束再切换后端"),
+            )
+            return
+        }
+        val info = ui.backends.firstOrNull { it.id == target }
+        if (info != null && !info.available) {
+            ui = ui.copy(
+                toast = str("backend.unavailableToast", "{name} 未安装或不可用")
+                    .replace("{name}", info.name),
+            )
+            return
+        }
+        if (target == ui.activeBackend && ui.sessionFile.isBlank() && messages.isEmpty()) {
+            return
+        }
+        sessionEpoch++
+        pendingSessionSettings.clear()
+        drafts.remove(pendingDraftKey)
+        saveDrafts(force = true)
+        currentAssistant = null
+        toolPartialRaw.clear()
+        resetImageRequests()
+        lastImageRepairAt = 0L
+        clearLive()
+        resetTurnStats()
+        pendingToolPartials.clear()
+        prefs.edit().remove("lastSessionFile").apply()
+        desiredSessionPath = null
+        restorePending = false
+        awaitingNewSession = false
+        pendingNewSessionPrompts.clear()
+        needsHistory = false
+        historyHealTried = false
+        historyWindow = HISTORY_PAGE
+        historyLoadedStart = 0
+        historyLoadedEnd = 0
+        lastMessagesBefore = null
+        historyTotal = 0
+        messages = emptyList()
+        models = emptyList()
+        ui = ui.copy(
+            activeBackend = target,
+            readOnly = false,
+            busy = false,
+            streamingId = null,
+            status = "switching",
+            pendingMessages = 0,
+            historyHasOlder = false,
+            historyLoading = false,
+            historyLoadingOlder = false,
+            sessionId = "",
+            sessionFile = "",
+            model = "",
+            thinkingLevel = "",
+            thinkingLevels = emptyList(),
+            availableModelCount = 0,
+            modelsLoaded = false,
+            extensionStatuses = emptyMap(),
+            pendingAgentRestart = false,
+            widgets = emptyList(),
+            dismissedWidgets = emptyMap(),
+            contextPercent = null,
+            contextTokens = 0,
+            contextWindowActual = 0,
+            contextCompacted = false,
+            cacheHitRate = null,
+            usage = SessionUsage(),
+            cacheReadTokens = 0,
+            cacheInputTokens = 0,
+            draftEpoch = ui.draftEpoch + 1,
+        )
+        client.send(
+            JSONObject()
+                .put("type", "relay_backend_select")
+                .put("id", "backend-${nextId++}")
+                .put("backend", target),
+        )
+    }
+
+    /** Toggle per-backend auto-approve (skip tool permission dialog on ACP backends). */
+    fun setBackendAutoApprove(id: String, enabled: Boolean) {
+        val target = id.trim().lowercase()
+        ui = ui.copy(
+            backends = ui.backends.map {
+                if (it.id == target) it.copy(autoApprove = enabled) else it
+            },
+        )
+        client.send(
+            JSONObject()
+                .put("type", "relay_backends")
+                .put("id", "backends-${nextId++}")
+                .put("backend", target)
+                .put("autoApprove", enabled),
+        )
+    }
+
+    fun refreshBackends() {
+        client.send(
+            JSONObject()
+                .put("type", "relay_backends")
+                .put("id", "backends-${nextId++}"),
+        )
     }
 
     /** Composer key for the session that is being created but has no file yet. */

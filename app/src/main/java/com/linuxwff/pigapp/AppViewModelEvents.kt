@@ -178,6 +178,7 @@ internal fun AppViewModel.handle(event: JSONObject) {
             var extImportRemote = false
             var marketRemote = false
             var historyBeforeRemote = false
+            var supportsBackends = false
             event.optJSONArray("features")?.let { features ->
                 for (i in 0 until features.length()) {
                     when (features.optString(i)) {
@@ -188,9 +189,13 @@ internal fun AppViewModel.handle(event: JSONObject) {
                         "ext_import" -> extImportRemote = true
                         "market" -> marketRemote = true
                         "history_before" -> historyBeforeRemote = true
+                        "backends" -> supportsBackends = true
                     }
                 }
             }
+            val backends = parseBackends(event.optJSONArray("backends"))
+            val activeBackend = event.optString("activeBackend")
+                .ifBlank { ui.activeBackend.ifBlank { "pig" } }
             historyCursorRemote = historyBeforeRemote
             resetImageRequests()
             lastImageRepairAt = 0L
@@ -223,6 +228,9 @@ internal fun AppViewModel.handle(event: JSONObject) {
                 archiveRemote = archiveRemote,
                 extImportRemote = extImportRemote,
                 marketRemote = marketRemote,
+                supportsBackends = supportsBackends,
+                backends = backends,
+                activeBackend = activeBackend,
                 relayVersion = relayVersion,
                 pigVersion = event.optString("pigVersion").trim(),
                 pigPiVersion = event.optString("pigPiVersion").trim(),
@@ -308,7 +316,11 @@ internal fun AppViewModel.handle(event: JSONObject) {
             // confirmed the runtime actually changed (see settledNow).
             if (awaitingNewSession) {
                 newSessionAt = System.currentTimeMillis()
-                client.send(JSONObject().put("type", "new_session"))
+                client.send(
+                    JSONObject()
+                        .put("type", "new_session")
+                        .put("backend", activeBackend),
+                )
             } else {
                 flushPendingPrompts()
                 flushSessionSettings()
@@ -334,6 +346,32 @@ internal fun AppViewModel.handle(event: JSONObject) {
             client.send(JSONObject().put("type", "relay_ui"))
         }
         "relay_pong" -> lastPongAt = System.currentTimeMillis()
+        "relay_backends" -> {
+            val list = parseBackends(event.optJSONArray("backends"))
+            val active = event.optString("activeBackend")
+                .ifBlank { ui.activeBackend.ifBlank { "pig" } }
+            ui = ui.copy(
+                supportsBackends = true,
+                backends = if (list.isNotEmpty()) list else ui.backends,
+                activeBackend = active,
+            )
+        }
+        "relay_backend_selected" -> {
+            val list = parseBackends(event.optJSONArray("backends"))
+            val active = event.optString("activeBackend")
+                .ifBlank { event.optString("backend", ui.activeBackend) }
+                .ifBlank { "pig" }
+            ui = ui.copy(
+                supportsBackends = true,
+                backends = if (list.isNotEmpty()) list else ui.backends,
+                activeBackend = active,
+                status = "",
+            )
+            requestState()
+            requestModels()
+            requestSessions()
+            refreshCommands(true)
+        }
         "relay_resume" -> handleResumeText(event.optString("text", ""))
         "relay_tool" -> handleRelayTool(event)
         "relay_client_error" -> {
@@ -397,6 +435,7 @@ internal fun AppViewModel.handle(event: JSONObject) {
                     error = message,
                     setup = backend,
                     setupHint = if (backend) message else null,
+                    status = if (ui.status == "switching") "" else ui.status,
                     historyLoading = false,
                     historyLoadingOlder = false,
                 )
@@ -1058,6 +1097,28 @@ internal fun AppViewModel.handle(event: JSONObject) {
     }
 }
 
+internal fun parseBackends(array: JSONArray?): List<BackendInfo> {
+    if (array == null) return emptyList()
+    return buildList {
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val id = item.optString("id").trim()
+            if (id.isBlank()) continue
+            add(
+                BackendInfo(
+                    id = id,
+                    name = item.optString("name").ifBlank { id.uppercase() },
+                    description = item.optString("description"),
+                    available = item.optBoolean("available", true),
+                    supportsImages = item.optBoolean("supportsImages", true),
+                    autoApprove = item.optBoolean("autoApprove", false),
+                    protocol = item.optString("protocol"),
+                ),
+            )
+        }
+    }
+}
+
 internal fun AppViewModel.handleResponse(event: JSONObject) {
     val responseCommand = event.optString("command")
     // View carrier replies carry their own success/code semantics and must
@@ -1431,7 +1492,9 @@ internal fun AppViewModel.handleResponse(event: JSONObject) {
             }
             // pig reports a bare queue size here, never its contents.
             val pendingQueued = data.optInt("pendingMessageCount", ui.pendingMessages)
+            val reportedBackend = data.optString("backend").trim()
             ui = ui.copy(
+                activeBackend = if (reportedBackend.isNotBlank()) reportedBackend else ui.activeBackend,
                 model = label,
                 sessionId = sessionId,
                 sessionFile = sessionFile,
