@@ -103,7 +103,9 @@
     "thinking": "思考档位：/thinking <级别>"
   },
   "composer": {
+    "command": "命令",
     "commandCount": "共 {count} 个命令，上下滑动查看",
+    "image": "图片",
     "offline": "未连接 · 点右上角重连，或从菜单启动 relay",
     "placeholder": "给 Pig 发消息…",
     "steerHint": "点发送=插队 · 长按=排队",

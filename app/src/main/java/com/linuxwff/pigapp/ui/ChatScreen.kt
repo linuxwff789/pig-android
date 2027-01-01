@@ -180,6 +180,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -188,7 +190,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import com.linuxwff.pigapp.AppLog
-import com.linuxwff.pigapp.AppWidget
 import com.linuxwff.pigapp.AppUiState
 import com.linuxwff.pigapp.AppViewModel
 import com.linuxwff.pigapp.BackupExporter
@@ -592,6 +593,14 @@ fun PigApp(vm: AppViewModel) {
                             onStop = vm::abort,
                             onPickImages = { imagePicker.launch("image/*") },
                             onRemoveAttachment = vm::removeAttachment,
+                            modelLabel = ui.model.substringAfterLast('/').ifBlank {
+                                if (ui.model.isBlank()) {
+                                    packText("header.modelEmpty", "点击选择模型")
+                                } else {
+                                    ui.model
+                                }
+                            },
+                            onModelClick = vm::openModelPicker,
                         )
                         WidgetPane(ui.widgets, "belowEditor", vm)
                         InlineWindows(ui.windows, "belowComposer", vm)
@@ -627,7 +636,6 @@ fun PigApp(vm: AppViewModel) {
                     MessageList(
                         messages = vm.messages,
                         busy = ui.busy,
-                        widgets = ui.widgets,
                         loadingHistory = ui.historyLoading,
                         loadingOlder = ui.historyLoadingOlder,
                         hasOlderHistory = ui.historyHasOlder,
@@ -5420,7 +5428,6 @@ private fun ToolGroupCard(
 private fun MessageList(
     messages: List<ChatMsg>,
     busy: Boolean,
-    widgets: List<AppWidget> = emptyList(),
     loadingHistory: Boolean,
     loadingOlder: Boolean,
     hasOlderHistory: Boolean,
@@ -5500,38 +5507,12 @@ private fun MessageList(
             (last.role == Role.ASSISTANT && last.text.isBlank() && last.thinking.isBlank() &&
                 last.images.isEmpty())
         )
-    val planKey = remember(widgets) {
-        widgets.firstOrNull { isPlanWidgetKey(it.key) }?.key.orEmpty()
-    }
     // The waiting pill counts from the moment the turn began waiting, not from
     // every recomposition, so the elapsed label ticks up instead of resetting.
     var typingStart by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(showTyping) {
         if (showTyping) typingStart = System.currentTimeMillis()
     }
-    // Live task rows: the plan widget has the real steps; without one the
-    // last turn's tool calls are the live work and are shown instead. Both are
-    // derived from state, so the card is never invented.
-    val taskRows = remember(messages, widgets, busy, planKey) {
-        val plan = widgets.firstOrNull { it.key == planKey }?.let {
-            parsePlanWidget(it.key, it.lines)
-        }
-        if (plan != null) {
-            plan.toTaskRows(busy)
-        } else {
-            taskRowsFrom(messages)
-        }
-    }
-    // The card can be collapsed and closed like any other card. A close is
-    // remembered as a signature of the rows it was closed on, so new work
-    // (a different plan / new tool call) brings the card back instead of
-    // staying hidden for the rest of the session.
-    var taskRowsCollapsed by rememberSaveable { mutableStateOf(false) }
-    val lastTaskRowsSignature = remember(taskRows) {
-        taskRows.joinToString("|") { it.title + ":" + it.state }
-    }
-    var taskRowsDismissed by rememberSaveable { mutableStateOf("") }
-
     // Follow new output only while the reader is parked at the bottom. Only a
     // real drag from the user pauses following. Watching isScrollInProgress
     // instead caught every programmatic scroll that was interrupted mid-way
@@ -6017,17 +5998,6 @@ private fun MessageList(
                     )
                 }
                 }
-                }
-            }
-            if (taskRows.isNotEmpty() && taskRowsDismissed != lastTaskRowsSignature) {
-                item(key = "taskRows") {
-                    TaskRowsCard(
-                        rows = taskRows,
-                        collapsed = taskRowsCollapsed,
-                        onToggle = { taskRowsCollapsed = !taskRowsCollapsed },
-                        onDismiss = { taskRowsDismissed = lastTaskRowsSignature },
-                        modifier = Modifier.padding(horizontal = 0.dp, vertical = 2.dp),
-                    )
                 }
             }
             if (showTyping) {
@@ -8637,6 +8607,8 @@ private fun Composer(
     onStop: () -> Unit,
     onPickImages: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
+    modelLabel: String = "",
+    onModelClick: () -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
     val components = packComponents()
@@ -8645,11 +8617,6 @@ private fun Composer(
         layout.composerRadius
     } else {
         theme.composerRadius ?: (cornerRadius + 8)
-    }
-    val composerElevation = if (layout.composerElevation >= 0) {
-        layout.composerElevation
-    } else {
-        theme.composerElevation
     }
     val composerAlign = when (layout.composerTextAlign) {
         "center" -> TextAlign.Center
@@ -8663,9 +8630,7 @@ private fun Composer(
     }
     fun composerTextStyle(base: TextStyle, size: Int): TextStyle {
         var style = if (size > 0) base.copy(fontSize = size.sp) else base
-        if (composerFamily != null) {
-            style = style.copy(fontFamily = composerFamily)
-        }
+        if (composerFamily != null) style = style.copy(fontFamily = composerFamily)
         if (layout.composerLineHeight > 0f) {
             style = style.copy(lineHeight = (style.fontSize.value * layout.composerLineHeight).sp)
         }
@@ -8675,27 +8640,11 @@ private fun Composer(
         return style.copy(textAlign = composerAlign)
     }
     val inputStyle = composerTextStyle(MaterialTheme.typography.bodyMedium, layout.composerFontSize)
-        .copy(color = packColor(layout.composerTextColor))
+        .copy(color = scheme.onSurface)
     val placeholderStyle = composerTextStyle(
         MaterialTheme.typography.bodyMedium,
         layout.composerPlaceholderFontSize.takeIf { it > 0 } ?: layout.composerFontSize,
     )
-    fun insetIcon(size: Dp, padding: Int): Dp =
-        if (padding <= 0) size else (size.value - padding * 2).coerceAtLeast(6f).dp
-    fun disc(kind: String, size: Dp, radius: Int): Shape =
-        if (kind == "circle") {
-            CircleShape
-        } else {
-            RoundedCornerShape((if (radius >= 0) radius.toFloat() else size.value / 2.4f).dp)
-        }
-    val attachSize = (layout.composerAttachSize.takeIf { it > 0 } ?: components.composerButtonSize).dp
-    val sendSize = (layout.composerSendSize.takeIf { it > 0 } ?: components.composerButtonSize).dp
-    val stopSize = (layout.composerStopSize.takeIf { it > 0 } ?: components.composerButtonSize).dp
-    val attachShape = disc(layout.composerAttachShape, attachSize, layout.composerAttachRadius)
-    val sendShape = disc(layout.composerSendShape, sendSize, layout.composerSendRadius)
-    val stopShape = disc(layout.composerStopShape, stopSize, layout.composerStopRadius)
-    val sendDisabledBackground = packColor(layout.composerSendDisabledBackground)
-    val sendDisabledTint = packColor(layout.composerSendDisabledTint)
     val selectionColors = TextSelectionColors(
         handleColor = packColor(layout.composerSelectionHandleColor),
         backgroundColor = packColor(layout.composerSelectionColor)
@@ -8703,70 +8652,34 @@ private fun Composer(
     )
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val fieldShape = RoundedCornerShape(layout.composerInputRadius.dp)
-    val fieldBorder = if (focused) {
-        scheme.primary.copy(alpha = (layout.composerInputBorderAlpha + 0.2f).coerceAtMost(1f))
-    } else {
-        scheme.outline.copy(alpha = layout.composerInputBorderAlpha)
-    }
-    val innerH = (layout.composerInnerPaddingH.takeIf { it >= 0 } ?: 16).dp
-    val innerV = (layout.composerInnerPaddingV.takeIf { it >= 0 } ?: 16).dp
-    val buttonIconSize = (layout.composerButtonIconSize.takeIf { it > 0 } ?: 21).dp
-    val attachIconSize = layout.composerAttachIconSize.takeIf { it > 0 }?.dp ?: buttonIconSize
-    val attachTint = packColor(layout.composerAttachTint)
-    val attachBackground = packColor(layout.composerAttachBackground)
-        .copy(alpha = layout.composerAttachBackgroundAlpha)
-    val inputSurface = packColor(layout.composerInputSurface)
-    val cursorColor = packColor(layout.composerCursorColor)
-    val sendTint = packColor(layout.composerSendTint)
-    val sendBackground = packColor(layout.composerSendBackground)
-    val stopTint = packColor(layout.composerStopTint)
-    val stopBackground = packColor(layout.composerStopBackground)
-        .copy(alpha = layout.composerStopBackgroundAlpha)
-    val placeholderColor = when (layout.composerPlaceholderColor) {
-        "primary" -> scheme.primary
-        "secondary" -> scheme.secondary
-        "tertiary" -> scheme.tertiary
-        "text" -> scheme.onSurface
-        "error" -> scheme.error
-        else -> scheme.onSurfaceVariant
-    }
+    val focusRequester = remember { FocusRequester() }
     val canSend = connected && (value.isNotBlank() || attachments.isNotEmpty())
-    val shape = RoundedCornerShape(
-        topStart = composerRadius.dp,
-        topEnd = composerRadius.dp,
-    )
+    val shape = RoundedCornerShape(composerRadius.dp)
+    val chipShape = RoundedCornerShape(6.dp)
+    val borderColor = if (focused) {
+        scheme.primary.copy(alpha = 0.85f)
+    } else {
+        scheme.outlineVariant.copy(alpha = 0.9f)
+    }
+    val placeholderColor = scheme.onSurfaceVariant.copy(alpha = 0.8f)
+    val sendSize = 30.dp
 
-    Box(
+    Surface(
+        color = scheme.surface,
+        shape = shape,
+        border = BorderStroke(1.dp, borderColor),
+        shadowElevation = 2.dp,
         modifier = Modifier
             .fillMaxWidth()
             .padding(
                 horizontal = layout.composerMarginH.dp,
                 vertical = layout.composerMarginV.dp,
             ),
-        contentAlignment = Alignment.BottomCenter,
-    ) {
-    Surface(
-        color = scheme.surface.copy(alpha = layout.composerSurfaceAlpha),
-        shape = shape,
-        shadowElevation = composerElevation.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(
-                if (layout.composerMaxWidth > 0) {
-                    Modifier.widthIn(max = layout.composerMaxWidth.dp)
-                } else {
-                    Modifier
-                },
-            ),
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(
-                    horizontal = layout.composerPaddingH.dp,
-                    vertical = layout.composerPaddingV.dp,
-                ),
+                .padding(horizontal = 11.dp, vertical = 8.dp),
         ) {
             if (attachments.isNotEmpty()) {
                 AttachmentStrip(
@@ -8780,130 +8693,155 @@ private fun Composer(
                         .horizontalScroll(rememberScrollState()),
                 )
             }
-            Row(verticalAlignment = Alignment.Bottom) {
+            CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
                 Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(
+                            min = (layout.composerMinHeight - 28).coerceAtLeast(22).dp,
+                            max = if (layout.composerMaxHeight > 0) {
+                                layout.composerMaxHeight.dp
+                            } else {
+                                Dp.Unspecified
+                            },
+                        ),
+                    contentAlignment = Alignment.TopStart,
+                ) {
+                    if (value.isEmpty()) {
+                        Text(
+                            if (busy) {
+                                packText("composer.steerPlaceholder", "插队指令…")
+                            } else {
+                                layout.composerPlaceholder.ifBlank {
+                                    packText("composer.placeholder", "给 Pig 发消息…")
+                                }
+                            },
+                            style = placeholderStyle,
+                            color = placeholderColor,
+                        )
+                    }
+                    BasicTextField(
+                        value = value,
+                        onValueChange = onValueChange,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester),
+                        textStyle = inputStyle,
+                        cursorBrush = SolidColor(packColor(layout.composerCursorColor)),
+                        maxLines = layout.composerMaxLines,
+                        interactionSource = interaction,
+                        keyboardOptions = KeyboardOptions(
+                            imeAction = if (layout.sendOnEnter) ImeAction.Send else ImeAction.Default,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onSend = { if (layout.sendOnEnter) onSubmit() },
+                        ),
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // Attachment button, styled like the Prompt Bar's leading chips.
+                Row(
                     Modifier
-                        .size(attachSize)
-                        .clip(attachShape)
-                        .background(attachBackground)
-                        .clickable(enabled = connected) { onPickImages() },
-                    contentAlignment = Alignment.Center,
+                        .clip(chipShape)
+                        .clickable(enabled = connected) { onPickImages() }
+                        .padding(horizontal = 5.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
                         packIcon("image", "image"),
                         contentDescription = packText("a11y.attachImage", "添加图片"),
-                        modifier = Modifier.size(
-                            insetIcon(attachIconSize, layout.composerAttachPadding),
-                        ),
-                        tint = attachTint,
+                        modifier = Modifier.size(14.dp),
+                        tint = scheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        packText("composer.image", "图片"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
                     )
                 }
-                Spacer(Modifier.width(layout.composerAttachGap.dp))
-                CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .then(
-                                if (layout.composerMinHeight > 0) {
-                                    Modifier.heightIn(min = layout.composerMinHeight.dp)
-                                } else {
-                                    Modifier
-                                },
-                            )
-                            .then(
-                                if (layout.composerMaxHeight > 0) {
-                                    Modifier.heightIn(max = layout.composerMaxHeight.dp)
-                                } else {
-                                    Modifier
-                                },
-                            )
-                            .clip(fieldShape)
-                            .background(inputSurface.copy(alpha = layout.composerInputAlpha))
-                            .border(1.dp, fieldBorder, fieldShape)
-                            .padding(horizontal = innerH, vertical = innerV),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (value.isEmpty()) {
-                            Text(
-                                if (busy) {
-                                    packText("composer.steerPlaceholder", "插队指令…")
-                                } else {
-                                    layout.composerPlaceholder.ifBlank {
-                                        packText("composer.placeholder", "给 Pig 发消息…")
-                                    }
-                                },
-                                style = placeholderStyle,
-                                color = placeholderColor.copy(
-                                    alpha = layout.composerPlaceholderAlpha,
-                                ),
-                            )
+                Spacer(Modifier.width(2.dp))
+                // Slash-command chip: prefixes the draft with "/" and focuses
+                // the field so the command palette opens right away.
+                Row(
+                    Modifier
+                        .clip(chipShape)
+                        .clickable(enabled = connected) {
+                            if (!value.startsWith("/")) onValueChange("/" + value)
+                            runCatching { focusRequester.requestFocus() }
                         }
-                        BasicTextField(
-                            value = value,
-                            onValueChange = onValueChange,
-                            modifier = Modifier.fillMaxWidth(),
-                            textStyle = inputStyle,
-                            cursorBrush = SolidColor(cursorColor),
-                            maxLines = layout.composerMaxLines,
-                            interactionSource = interaction,
-                            keyboardOptions = KeyboardOptions(
-                                imeAction = if (layout.sendOnEnter) ImeAction.Send else ImeAction.Default,
-                            ),
-                            keyboardActions = KeyboardActions(
-                                onSend = { if (layout.sendOnEnter) onSubmit() },
-                            ),
-                        )
-                    }
+                        .padding(horizontal = 5.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "/",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text(
+                        packText("composer.command", "命令"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                    )
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.weight(1f))
+                // Model chip.
+                Row(
+                    Modifier
+                        .clip(chipShape)
+                        .border(1.dp, scheme.outline.copy(alpha = 0.9f), chipShape)
+                        .clickable { onModelClick() }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        modelLabel.ifBlank {
+                            packText("header.modelEmpty", "点击选择模型")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 112.dp),
+                    )
+                    Spacer(Modifier.width(2.dp))
+                    Icon(
+                        packIcon("chevronDown", "down"),
+                        contentDescription = null,
+                        modifier = Modifier.size(12.dp),
+                        tint = scheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
                 if (busy) {
                     Box(
                         Modifier
-                            .size(stopSize)
-                            .clip(stopShape)
-                            .background(stopBackground)
-                            .then(
-                                if (layout.composerStopBorderWidth > 0) {
-                                    Modifier.border(
-                                        layout.composerStopBorderWidth.dp,
-                                        packColor(layout.composerStopBorderColor),
-                                        stopShape,
-                                    )
-                                } else {
-                                    Modifier
-                                },
-                            )
+                            .size(sendSize)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(scheme.error.copy(alpha = 0.16f))
                             .clickable { onStop() },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             packIcon("stop", "stop"),
                             contentDescription = packText("a11y.stop", "停止"),
-                            modifier = Modifier.size(
-                                insetIcon(buttonIconSize, layout.composerStopPadding),
-                            ),
-                            tint = stopTint,
+                            modifier = Modifier.size(14.dp),
+                            tint = scheme.error,
                         )
                     }
                     if (canSend) {
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(5.dp))
                         Box(
                             Modifier
                                 .size(sendSize)
-                                .shadow(
-                                    layout.composerSendGlow.dp,
-                                    sendShape,
-                                    ambientColor = scheme.primary,
-                                    spotColor = scheme.primary,
-                                )
-                                .clip(sendShape)
-                                .then(
-                                    if (layout.composerSendStyle == "solid") {
-                                        Modifier.background(sendBackground)
-                                    } else {
-                                        Modifier.background(brandBrush())
-                                    },
-                                )
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(scheme.primary)
                                 .combinedClickable(
                                     onClick = onSteer,
                                     onLongClick = onFollowUp,
@@ -8913,10 +8851,8 @@ private fun Composer(
                             Icon(
                                 packIcon("send", "send"),
                                 contentDescription = packText("a11y.steer", "插队"),
-                                modifier = Modifier.size(
-                                    insetIcon(buttonIconSize, layout.composerSendPadding),
-                                ),
-                                tint = sendTint,
+                                modifier = Modifier.size(15.dp),
+                                tint = scheme.onPrimary,
                             )
                         }
                     }
@@ -8924,25 +8860,9 @@ private fun Composer(
                     Box(
                         Modifier
                             .size(sendSize)
-                            .then(
-                                if (canSend && layout.composerSendGlow > 0) {
-                                    Modifier.shadow(
-                                        layout.composerSendGlow.dp,
-                                        sendShape,
-                                        ambientColor = scheme.primary,
-                                        spotColor = scheme.primary,
-                                    )
-                                } else {
-                                    Modifier
-                                },
-                            )
-                            .clip(sendShape)
+                            .clip(RoundedCornerShape(9.dp))
                             .background(
-                                when {
-                                    !canSend -> SolidColor(sendDisabledBackground)
-                                    layout.composerSendStyle == "solid" -> SolidColor(sendBackground)
-                                    else -> brandBrush()
-                                },
+                                if (canSend) scheme.primary else scheme.surfaceVariant,
                             )
                             .clickable(enabled = canSend) { onSubmit() },
                         contentAlignment = Alignment.Center,
@@ -8950,10 +8870,8 @@ private fun Composer(
                         Icon(
                             packIcon("send", "send"),
                             contentDescription = packText("a11y.send", "发送"),
-                            modifier = Modifier.size(
-                                insetIcon(buttonIconSize, layout.composerSendPadding),
-                            ),
-                            tint = if (canSend) sendTint else sendDisabledTint,
+                            modifier = Modifier.size(15.dp),
+                            tint = if (canSend) scheme.onPrimary else scheme.onSurfaceVariant.copy(alpha = 0.5f),
                         )
                     }
                 }
@@ -8961,7 +8879,7 @@ private fun Composer(
             if (busy && canSend && components.showSteerHint) {
                 Text(
                     packText("composer.steerHint", "点发送=插队 · 长按=排队"),
-                    modifier = Modifier.padding(start = 6.dp, top = 4.dp),
+                    modifier = Modifier.padding(start = 4.dp, top = 4.dp),
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.onSurfaceVariant,
                 )
@@ -8969,13 +8887,12 @@ private fun Composer(
             if (!connected) {
                 Text(
                     packText("composer.offline", "未连接 · 点右上角重连，或从菜单启动 relay"),
-                    modifier = Modifier.padding(start = 6.dp, top = 6.dp),
+                    modifier = Modifier.padding(start = 4.dp, top = 5.dp),
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.onSurfaceVariant,
                 )
             }
         }
-    }
     }
 }
 

@@ -91,7 +91,9 @@
   "composer": {
     "steerPlaceholder": "插队指令…",
     "steerHint": "点发送=插队 · 长按=排队",
-    "offline": "未连接 · 点右上角重连，或从菜单启动 relay"
+    "offline": "未连接 · 点右上角重连，或从菜单启动 relay",
+    "image": "图片",
+    "command": "命令"
   },
   "a11y": {
     "menu": "菜单",

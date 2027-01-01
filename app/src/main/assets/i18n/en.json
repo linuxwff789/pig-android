@@ -103,7 +103,9 @@
     "thinking": "Thinking level: /thinking <level>"
   },
   "composer": {
+    "command": "Command",
     "commandCount": "{count} commands, scroll to view",
+    "image": "Image",
     "offline": "Not connected · tap top-right to reconnect, or start relay from the menu",
     "placeholder": "Message Pig…",
     "steerHint": "Tap send=steer · long-press=queue",
