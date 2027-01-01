@@ -15,6 +15,7 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.core.content.ContextCompat
@@ -49,7 +50,13 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             val immersive = vm.ui.immersive
+            val isLightTheme = vm.ui.uiPack.theme.background.luminance() > 0.5f
             LaunchedEffect(immersive) { applyImmersive(immersive) }
+            LaunchedEffect(isLightTheme) {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.isAppearanceLightStatusBars = isLightTheme
+                controller.isAppearanceLightNavigationBars = isLightTheme
+            }
             // Markdown links go to the browser / the app registered for the
             // scheme. Unhandled links must not crash the transcript, and the
             // local file/content/intent schemes are never handed to the system.

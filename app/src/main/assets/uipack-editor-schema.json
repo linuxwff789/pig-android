@@ -16,7 +16,7 @@
           ],
           "type": "color",
           "label": "背景",
-          "default": "#0A0C12"
+          "default": "#17181A"
         },
         {
           "key": "surface",
@@ -25,7 +25,7 @@
           ],
           "type": "color",
           "label": "表面",
-          "default": "#12151E"
+          "default": "#232427"
         },
         {
           "key": "surfaceVariant",
@@ -34,7 +34,7 @@
           ],
           "type": "color",
           "label": "次表面",
-          "default": "#1A1F2B"
+          "default": "#2A2B2E"
         },
         {
           "key": "primary",
@@ -43,7 +43,7 @@
           ],
           "type": "color",
           "label": "主色",
-          "default": "#A78BFA"
+          "default": "#3D9AFF"
         },
         {
           "key": "secondary",
@@ -52,7 +52,7 @@
           ],
           "type": "color",
           "label": "次色",
-          "default": "#7DD3FC"
+          "default": "#F68F3C"
         },
         {
           "key": "text",
@@ -61,7 +61,7 @@
           ],
           "type": "color",
           "label": "正文",
-          "default": "#ECEEF5"
+          "default": "#F2F3F4"
         },
         {
           "key": "textMuted",
@@ -70,7 +70,7 @@
           ],
           "type": "color",
           "label": "次要文字",
-          "default": "#98A2B8"
+          "default": "#A5A8AD"
         },
         {
           "key": "danger",
@@ -79,7 +79,7 @@
           ],
           "type": "color",
           "label": "危险色",
-          "default": "#FB7185"
+          "default": "#EE5C61"
         },
         {
           "key": "cornerRadius",
@@ -88,7 +88,7 @@
           ],
           "type": "int",
           "label": "全局圆角",
-          "default": 18,
+          "default": 10,
           "min": 0,
           "max": 64,
           "step": 1
@@ -100,7 +100,7 @@
           ],
           "type": "color",
           "label": "强调色",
-          "default": "#22D3EE"
+          "default": "#3CBB72"
         },
         {
           "key": "avatarShadow",
@@ -118,7 +118,7 @@
           ],
           "type": "bool",
           "label": "气泡阴影",
-          "default": true
+          "default": false
         },
         {
           "key": "onPrimary",
@@ -127,7 +127,7 @@
           ],
           "type": "color",
           "label": "主色上的文字",
-          "default": null,
+          "default": "#FFFFFF",
           "nullable": true
         },
         {
@@ -137,7 +137,7 @@
           ],
           "type": "color",
           "label": "次色上的文字",
-          "default": null,
+          "default": "#1A1208",
           "nullable": true
         },
         {
@@ -147,7 +147,7 @@
           ],
           "type": "color",
           "label": "强调色上的文字",
-          "default": null,
+          "default": "#08170E",
           "nullable": true
         },
         {
@@ -157,7 +157,7 @@
           ],
           "type": "color",
           "label": "边框色",
-          "default": null,
+          "default": "#2E3033",
           "nullable": true
         },
         {
@@ -167,7 +167,7 @@
           ],
           "type": "color",
           "label": "淡边框",
-          "default": null,
+          "default": "#3A3C40",
           "nullable": true
         },
         {
@@ -177,7 +177,7 @@
           ],
           "type": "color",
           "label": "成功色",
-          "default": "#4ADE80"
+          "default": "#3CBB72"
         },
         {
           "key": "warning",
@@ -186,7 +186,7 @@
           ],
           "type": "color",
           "label": "警告色",
-          "default": "#FBBF24"
+          "default": "#F68F3C"
         },
         {
           "key": "scrim",

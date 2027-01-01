@@ -87,7 +87,7 @@ fun ShimmerText(
     maxLines: Int = 1,
     overflow: TextOverflow = TextOverflow.Ellipsis,
 ) {
-    if (!shimmer) {
+    if (!shimmer || isReducedMotion()) {
         Text(
             text,
             modifier = modifier,
@@ -103,17 +103,23 @@ fun ShimmerText(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1800, easing = LinearEasing),
+            animation = tween(durationMillis = 2400, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "sweep",
     )
     val density = LocalDensity.current
     val travel = with(density) { 360.dp.toPx() }
-    val band = with(density) { 76.dp.toPx() }
+    val band = with(density) { 88.dp.toPx() }
     val start = -band + progress * (travel + band * 2f)
+    val surfaces = LocalPigSurfaces.current
+    val highlight = if (surfaces.isDark) {
+        Color.White.copy(alpha = 0.94f)
+    } else {
+        Color.Black.copy(alpha = 0.85f)
+    }
     val brush = Brush.linearGradient(
-        colors = listOf(color, Color.White.copy(alpha = 0.92f), color),
+        colors = listOf(color, highlight, color),
         start = Offset(start, 0f),
         end = Offset(start + band, 0f),
     )

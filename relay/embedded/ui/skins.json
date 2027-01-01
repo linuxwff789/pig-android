@@ -3,84 +3,105 @@
   "skins": [
     {
       "id": "default",
-      "name": "默认",
+      "name": "雾蓝",
       "theme": {}
     },
     {
-      "id": "neon",
-      "name": "霓虹",
-      "theme": {
-        "primary": "#FF3DDC",
-        "secondary": "#00E5FF",
-        "accent": "#7C4DFF",
-        "bubbleStart": "#FF3DDC",
-        "bubbleEnd": "#7C4DFF",
-        "danger": "#FF5C8A"
-      }
-    },
-    {
-      "id": "ocean",
-      "name": "深海",
-      "theme": {
-        "background": "#06121F",
-        "surface": "#0B1B2B",
-        "surfaceVariant": "#132A3D",
-        "primary": "#38BDF8",
-        "secondary": "#2DD4BF",
-        "accent": "#22D3EE",
-        "text": "#E6F4FF",
-        "textMuted": "#8FB3C9",
-        "outline": "#2C4A63",
-        "outlineVariant": "#1B3346",
-        "bubbleStart": "#0EA5E9",
-        "bubbleEnd": "#22D3EE"
-      }
-    },
-    {
-      "id": "forest",
-      "name": "森林",
-      "theme": {
-        "background": "#08110C",
-        "surface": "#0F1B14",
-        "surfaceVariant": "#16291E",
-        "primary": "#4ADE80",
-        "secondary": "#A3E635",
-        "accent": "#34D399",
-        "text": "#ECFDF3",
-        "textMuted": "#9BB8A7",
-        "danger": "#F87171",
-        "bubbleStart": "#22C55E",
-        "bubbleEnd": "#84CC16"
-      }
-    },
-    {
       "id": "paper",
-      "name": "纸白",
+      "name": "晨雾",
       "theme": {
-        "background": "#F6F7FB",
-        "surface": "#FFFFFF",
-        "surfaceVariant": "#EDF0F6",
-        "primary": "#6D5BD0",
-        "secondary": "#0E7490",
-        "accent": "#0891B2",
-        "text": "#171A21",
-        "textMuted": "#5E6778",
-        "danger": "#DC2626",
+        "background": "#F0F4FD",
+        "surface": "#FBFCFF",
+        "surfaceVariant": "#E7EBF4",
+        "primary": "#4B67B4",
+        "secondary": "#B67A34",
+        "accent": "#2E8A64",
+        "text": "#1E232E",
+        "textMuted": "#59606F",
+        "danger": "#A54743",
         "onPrimary": "#FFFFFF",
         "onSecondary": "#FFFFFF",
         "onAccent": "#FFFFFF",
-        "outline": "#C7CDDA",
-        "outlineVariant": "#E1E5EE",
-        "success": "#15803D",
-        "warning": "#B45309",
-        "scrim": "#66000000",
-        "bubbleStart": "#6D5BD0",
-        "bubbleEnd": "#0891B2",
-        "bubbleStartAlpha": 0.18,
-        "bubbleEndAlpha": 0.1,
-        "bubbleBorderAlpha": 0.25,
+        "outline": "#D2D7E3",
+        "outlineVariant": "#E1E5EF",
+        "success": "#2E8A64",
+        "warning": "#B67A34",
+        "scrim": "#520B152D",
+        "bubbleStart": "#4B67B4",
+        "bubbleEnd": "#6B578F",
+        "bubbleStartAlpha": 0.14,
+        "bubbleEndAlpha": 0.08,
+        "bubbleBorderAlpha": 0.2,
         "cardBorderAlpha": 0.35,
         "chipAlpha": 0.12
+      }
+    },
+    {
+      "id": "teal",
+      "name": "黛青",
+      "theme": {
+        "background": "#182026",
+        "surface": "#202A31",
+        "surfaceVariant": "#28353E",
+        "primary": "#8CB9D7",
+        "secondary": "#D8B37C",
+        "accent": "#76C7B3",
+        "text": "#E6EEF4",
+        "textMuted": "#94A5B3",
+        "outline": "#30414D",
+        "outlineVariant": "#26343E",
+        "onPrimary": "#0D1F2B"
+      }
+    },
+    {
+      "id": "dusk",
+      "name": "暮紫",
+      "theme": {
+        "background": "#1E1C25",
+        "surface": "#262330",
+        "surfaceVariant": "#302C3C",
+        "primary": "#B8ABD2",
+        "secondary": "#DFB089",
+        "accent": "#8BC6A8",
+        "text": "#ECE9F3",
+        "textMuted": "#A29BAE",
+        "outline": "#3A3548",
+        "outlineVariant": "#2E2A3A",
+        "onPrimary": "#1F1A29"
+      }
+    },
+    {
+      "id": "aqua",
+      "name": "松石",
+      "theme": {
+        "background": "#172120",
+        "surface": "#1F2B2A",
+        "surfaceVariant": "#273635",
+        "primary": "#83C5BE",
+        "secondary": "#E2B87F",
+        "accent": "#8BD3A4",
+        "text": "#E8F2F0",
+        "textMuted": "#95ABA8",
+        "outline": "#314442",
+        "outlineVariant": "#263634",
+        "onPrimary": "#0E2220"
+      }
+    },
+    {
+      "id": "amber",
+      "name": "琥珀",
+      "theme": {
+        "background": "#211E1A",
+        "surface": "#2A2621",
+        "surfaceVariant": "#35302A",
+        "primary": "#DFB67E",
+        "secondary": "#C598D6",
+        "accent": "#8AC49A",
+        "text": "#F2ECE4",
+        "textMuted": "#AEA599",
+        "outline": "#423C34",
+        "outlineVariant": "#342F28",
+        "onPrimary": "#281C0B"
       }
     }
   ]

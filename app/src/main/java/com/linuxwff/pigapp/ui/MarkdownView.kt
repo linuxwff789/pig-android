@@ -1,5 +1,13 @@
 package com.linuxwff.pigapp.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,19 +25,26 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.linuxwff.pigapp.TypeScale
+import kotlinx.coroutines.delay
 
 sealed interface MarkdownSegment {
     data class Text(val text: String) : MarkdownSegment
@@ -160,15 +175,28 @@ private fun CollapsibleCode(
 ) {
     val md = LocalUiPack.current.layout.markdown
     val scheme = MaterialTheme.colorScheme
+    val surfaces = LocalPigSurfaces.current
     val components = packComponents()
-    val shape = RoundedCornerShape((cornerRadius / 2).coerceAtLeast(6).dp)
+    val shape = RoundedCornerShape(cornerRadius.coerceIn(10, 16).dp)
     val lineCount = remember(code) { code.count { it == '\n' } + 1 }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(PigMotion.CollapseMs, easing = PigMotion.collapseEasing),
+        label = "codeChevron",
+    )
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_200)
+            copied = false
+        }
+    }
     Column(
         Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(packColor(md.codeBlockBackground).copy(alpha = md.codeBlockAlpha))
-            .border(1.dp, packColor(md.codeBlockBorderColor).copy(alpha = borderAlpha), shape),
+            .background(packColor(md.codeBlockBackground).copy(alpha = md.codeBlockAlpha.coerceAtLeast(0.75f)))
+            .border(0.75.dp, surfaces.hairline.copy(alpha = (surfaces.hairline.alpha + borderAlpha * 0.25f).coerceAtMost(0.55f)), shape),
     ) {
         Row(
             Modifier
@@ -177,28 +205,42 @@ private fun CollapsibleCode(
                 // selection mode, and a no-op long-press handler keeps the
                 // release from being reported as a click.
                 .combinedClickable(onClick = onToggle, onLongClick = {})
-                .padding(horizontal = 10.dp, vertical = 7.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
         ) {
             Text(
                 language.ifBlank { packText("markdown.code", "code") },
                 style = MaterialTheme.typography.labelSmall,
-                color = scheme.secondary,
+                color = scheme.primary,
                 modifier = Modifier.weight(1f),
             )
             if (onCopy != null) {
-                // Copies the whole block, not the truncated preview shown here.
-                Icon(
-                    packIcon("copy", "copy"),
-                    contentDescription = packText("markdown.copyCode", "复制代码"),
-                    modifier = Modifier
-                        .size(15.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .clickable { onCopy(code) }
-                        .padding(1.dp),
-                    tint = scheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.width(7.dp))
+                Box(
+                    Modifier
+                        .pigPressable(onClick = {
+                            onCopy(code)
+                            copied = true
+                        })
+                        .clip(RoundedCornerShape(6.dp))
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                ) {
+                    AnimatedContent(
+                        targetState = copied,
+                        transitionSpec = {
+                            (fadeIn(tween(140)) + scaleIn(initialScale = 0.75f)) togetherWith
+                                (fadeOut(tween(120)) + scaleOut(targetScale = 0.75f))
+                        },
+                        label = "codeCopyIcon",
+                    ) { isCopied ->
+                        Icon(
+                            packIcon(if (isCopied) "check" else "copy", if (isCopied) "check" else "copy"),
+                            contentDescription = packText("markdown.copyCode", "复制代码"),
+                            modifier = Modifier.size(14.dp),
+                            tint = if (isCopied) scheme.tertiary else scheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
             }
             Text(
                 packText("markdown.lines", "{count} 行").replace("{count}", lineCount.toString()),
@@ -206,42 +248,39 @@ private fun CollapsibleCode(
                 color = scheme.onSurfaceVariant,
             )
             Spacer(Modifier.width(6.dp))
-            Text(
-                if (expanded) {
-                    packText("tool.collapse", "收起")
-                } else {
-                    packText("tool.expand", "展开")
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = scheme.primary,
-            )
             Icon(
-                packIcon(if (expanded) "chevronUp" else "chevronDown", if (expanded) "up" else "down"),
+                packIcon("chevronDown", "down"),
                 contentDescription = null,
-                modifier = Modifier.size(14.dp),
-                tint = scheme.primary,
+                modifier = Modifier
+                    .size(15.dp)
+                    .rotate(chevronRotation),
+                tint = scheme.onSurfaceVariant,
             )
         }
-        if (expanded) {
+        AnimatedExpand(visible = expanded) {
             val shown = remember(code, components.codeFenceMaxLines) {
                 val lines = code.lineSequence().take(components.codeFenceMaxLines).toList()
                 lines.joinToString("\n").ifEmpty { " " } +
                     if (code.lineSequence().count() > components.codeFenceMaxLines) "\n…" else ""
             }
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(10.dp),
-            ) {
-                Text(
-                    remember(shown, highlightQuery) {
-                        buildAnnotatedString { appendHighlighted(shown, highlightQuery) }
-                    },
-                    fontFamily = packCodeFont(),
-                    fontSize = 11.sp,
-                    softWrap = false,
-                )
+            Column(Modifier.fillMaxWidth()) {
+                HorizontalDivider(thickness = 0.5.dp, color = surfaces.hairline)
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(12.dp),
+                ) {
+                    Text(
+                        remember(shown, highlightQuery) {
+                            buildAnnotatedString { appendHighlighted(shown, highlightQuery) }
+                        },
+                        fontFamily = packCodeFont(),
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        softWrap = false,
+                    )
+                }
             }
         }
     }

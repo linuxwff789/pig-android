@@ -2,6 +2,7 @@ package com.linuxwff.pigapp.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -58,29 +59,37 @@ fun CustomPigHeader(
     onSearch: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val surfaces = LocalPigSurfaces.current
     val base = when (header.background) {
-        "surface" -> scheme.surface
+        "surface" -> surfaces.chromeFill
         "transparent" -> Color.Transparent
-        else -> scheme.background
+        else -> scheme.background.copy(alpha = 0.72f)
     }
-    // A pack can turn the header into a rounded card: the margins keep it off
-    // the screen edges and `cornerRadius` rounds all four corners.
+    // Floating glass pill header when background is transparent, or calm translucent chrome card.
     val shape = RoundedCornerShape(header.cornerRadius.dp)
+    val isFloatingCard = header.cornerRadius > 0 && header.background != "transparent"
     Box(
         Modifier
             .fillMaxWidth()
             .statusBarsPadding()
             .padding(horizontal = header.marginH.dp, vertical = header.marginTop.dp)
             .then(
-                // A flat full-width header (cornerRadius 0) has nothing to
-                // lift: the 2dp shadow only drew a seam under it.
-                if (header.cornerRadius > 0) Modifier.shadow(2.dp, shape) else Modifier,
+                if (isFloatingCard) {
+                    Modifier.shadow(
+                        elevation = 5.dp,
+                        shape = shape,
+                        ambientColor = surfaces.coolShadow.copy(alpha = if (surfaces.isDark) 0.45f else 0.14f),
+                        spotColor = surfaces.coolShadow.copy(alpha = if (surfaces.isDark) 0.55f else 0.18f),
+                    )
+                } else {
+                    Modifier
+                },
             )
             .clip(shape)
             .background(base)
             .then(
-                if (header.cornerRadius > 0) {
-                    Modifier.border(1.dp, scheme.outline.copy(alpha = 0.18f), shape)
+                if (isFloatingCard) {
+                    Modifier.border(0.75.dp, surfaces.hairline, shape)
                 } else {
                     Modifier
                 },
@@ -160,7 +169,10 @@ fun CustomPigHeader(
                 }
             }
             if (header.divider) {
-                HorizontalDivider(color = scheme.outline.copy(alpha = 0.22f))
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = surfaces.hairline,
+                )
             }
         }
     }
@@ -205,13 +217,21 @@ private fun HeaderRow(
             }
         }
         if (trailingSearch) {
-            IconButton(onClick = onSearch, modifier = Modifier.size(34.dp)) {
-                Icon(
-                    packIcon("search", "search"),
-                    contentDescription = packText("a11y.searchChat", "搜索当前会话"),
-                    modifier = Modifier.size(20.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            GlassSurface(
+                tier = GlassTier.Chrome,
+                shape = CircleShape,
+                elevation = 2.dp,
+                onClick = onSearch,
+                modifier = Modifier.size(36.dp),
+            ) {
+                Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                    Icon(
+                        packIcon("search", "search"),
+                        contentDescription = packText("a11y.searchChat", "搜索当前会话"),
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }
@@ -259,11 +279,21 @@ private fun HeaderElement(
         },
     )
     when (element.type) {
-        "menu" -> IconButton(
+        "menu" -> GlassSurface(
+            tier = GlassTier.Chrome,
+            shape = CircleShape,
+            elevation = 2.dp,
             onClick = onMenu,
-            modifier = modifier.size(buttonSize.dp),
+            modifier = modifier.size(36.dp),
         ) {
-            Icon(packIcon(element.icon.ifBlank { "menu" }, "menu"), null, modifier = Modifier.size(iconSize.dp))
+            Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                Icon(
+                    packIcon(element.icon.ifBlank { "menu" }, "menu"),
+                    null,
+                    modifier = Modifier.size(19.dp),
+                    tint = scheme.onSurface,
+                )
+            }
         }
 
         "brand" -> Row(
@@ -305,27 +335,38 @@ private fun HeaderElement(
             overflow = TextOverflow.Ellipsis,
         )
 
-        "model" -> Row(
-            modifier
-                .clip(RoundedCornerShape(9.dp))
-                .background(scheme.surfaceVariant.copy(alpha = 0.45f))
-                .padding(horizontal = 9.dp, vertical = 3.dp)
-                .then(clickable),
-            verticalAlignment = Alignment.CenterVertically,
+        "model" -> GlassSurface(
+            tier = GlassTier.Pill,
+            shape = CircleShape,
+            elevation = 1.dp,
+            onClick = if (action.isNotBlank()) {
+                {
+                    runHeaderAction(action, onMenu, onModel, onReconnect, onStop, onSettings, onNewSession, onPackAction, onSearch)
+                }
+            } else {
+                onModel
+            },
+            modifier = modifier,
         ) {
-            Text(
-                label.ifBlank { ui.model.ifBlank { packText("header.modelEmpty", "点击选择模型") } },
-                style = MaterialTheme.typography.labelSmall,
-                color = color,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Icon(
-                packIcon("chevronDown", "down"),
-                null,
-                modifier = Modifier.size(14.dp),
-                tint = color,
-            )
+            Row(
+                Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    label.ifBlank { ui.model.ifBlank { packText("header.modelEmpty", "点击选择模型") } },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = color,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.width(2.dp))
+                Icon(
+                    packIcon("chevronDown", "down"),
+                    null,
+                    modifier = Modifier.size(14.dp),
+                    tint = color,
+                )
+            }
         }
 
         "usage" -> Text(
@@ -345,14 +386,18 @@ private fun HeaderElement(
         )
 
         "connection" -> Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-            ConnectionDot(ui.connected)
-            Spacer(Modifier.width(5.dp))
+            BreathingStatusDot(connected = ui.connected, busy = ui.busy)
+            Spacer(Modifier.width(4.dp))
             Text(
                 label.ifBlank {
-                    if (ui.connected) packText("header.online", "在线") else packText("settings.offline", "离线")
+                    when {
+                        ui.busy -> statusLabel(ui.status).ifBlank { packText("status.working", "处理中") }
+                        ui.connected -> packText("header.online", "在线")
+                        else -> packText("settings.offline", "离线")
+                    }
                 },
                 style = MaterialTheme.typography.labelSmall,
-                color = color,
+                color = if (ui.busy) scheme.primary else color,
             )
         }
 
@@ -384,11 +429,21 @@ private fun HeaderElement(
             Icon(packIcon(element.icon.ifBlank { "settings" }, "settings"), null, modifier = Modifier.size(iconSize.dp), tint = color)
         }
 
-        "newSession" -> IconButton(
+        "newSession" -> GlassSurface(
+            tier = GlassTier.Chrome,
+            shape = CircleShape,
+            elevation = 2.dp,
             onClick = onNewSession,
-            modifier = modifier.size(buttonSize.dp),
+            modifier = modifier.size(36.dp),
         ) {
-            Icon(packIcon(element.icon.ifBlank { "add" }, "add"), null, modifier = Modifier.size(iconSize.dp), tint = color)
+            Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                Icon(
+                    packIcon(element.icon.ifBlank { "add" }, "add"),
+                    null,
+                    modifier = Modifier.size(19.dp),
+                    tint = scheme.onSurface,
+                )
+            }
         }
 
         "icon" -> Icon(

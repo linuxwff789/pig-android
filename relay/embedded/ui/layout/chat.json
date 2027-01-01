@@ -5,46 +5,46 @@
       "sessions",
       "projects"
     ],
-    "widthDp": 340
+    "widthDp": 328
   },
   "chat": {
     "showUsage": true,
-    "immersive": true,
+    "immersive": false,
     "toolCards": "collapsed",
-    "assistantLabel": "PIGGY",
+    "assistantLabel": "Pig",
     "toolGroups": true,
-    "paddingH": 12,
-    "paddingV": 10,
-    "bottomPadding": 12,
-    "messageSpacing": 12,
-    "emptyAvatarSize": 40,
-    "codeBlockRadius": 8,
+    "paddingH": 14,
+    "paddingV": 12,
+    "bottomPadding": 16,
+    "messageSpacing": 15,
+    "emptyAvatarSize": 52,
+    "codeBlockRadius": 12,
     "bubble": {
-      "paddingH": 12,
-      "paddingV": 9,
+      "paddingH": 14,
+      "paddingV": 10,
       "borderWidth": 1,
       "textColor": "onSurface",
       "assistantBubble": false
     },
     "toolCard": {
       "background": "surface",
-      "backgroundAlpha": 1.0,
-      "radius": 10,
+      "backgroundAlpha": 0.78,
+      "radius": 12,
       "borderWidth": 1,
-      "borderAlpha": 1.0,
-      "padding": 10,
-      "collapsedPaddingH": 10,
-      "collapsedPaddingV": 7,
-      "iconBoxSize": 24,
+      "borderAlpha": 0.4,
+      "padding": 11,
+      "collapsedPaddingH": 11,
+      "collapsedPaddingV": 8,
+      "iconBoxSize": 26,
       "iconSize": 13,
-      "iconRadius": 7,
+      "iconRadius": 8,
       "iconAlpha": 0.14,
       "titleSize": 12,
       "metricsColor": "onSurfaceVariant",
-      "chipRadius": 6,
+      "chipRadius": 8,
       "chipAlpha": 0.16,
-      "groupRadius": 10,
-      "groupPadding": 10,
+      "groupRadius": 12,
+      "groupPadding": 11,
       "byTool": {
         "bash": {
           "iconTint": "tertiary",
@@ -104,30 +104,30 @@
       "expandWhileStreaming": true,
       "showCount": true,
       "background": "surface",
-      "backgroundAlpha": 1.0,
+      "backgroundAlpha": 0.78,
       "titleColor": "onSurface",
       "textColor": "onSurfaceVariant",
-      "fontSize": 12,
-      "radius": 10,
-      "paddingH": 11,
-      "paddingV": 8,
+      "fontSize": 13,
+      "radius": 12,
+      "paddingH": 12,
+      "paddingV": 9,
       "maxHeight": 480,
       "italic": false
     },
     "chrome": {
-      "fabBackgroundAlpha": 0.5
+      "fabBackgroundAlpha": 0.85
     }
   },
   "composer": {
     "placeholder": "给 Pig 发消息…",
     "maxLines": 6,
     "sendOnEnter": true,
-    "fontSize": 13,
-    "minHeight": 38,
-    "paddingH": 11,
-    "paddingV": 8,
-    "radius": 16,
-    "inputRadius": 10,
+    "fontSize": 15,
+    "minHeight": 42,
+    "paddingH": 14,
+    "paddingV": 10,
+    "radius": 26,
+    "inputRadius": 14,
     "buttonIconSize": 18
   },
   "settings": {
@@ -136,8 +136,8 @@
       {
         "id": "compact",
         "label": "紧凑",
-        "width": 0.8,
-        "height": 0.64
+        "width": 0.84,
+        "height": 0.68
       },
       {
         "id": "standard",
@@ -152,8 +152,8 @@
         "height": 0.96
       }
     ],
-    "cardColor": "surfaceVariant",
-    "cardRadius": 0,
+    "cardColor": "surface",
+    "cardRadius": 14,
     "sectionColor": "primary"
   },
   "skinSwitcher": {
@@ -166,24 +166,24 @@
     "placement": "both"
   },
   "drawer": {
-    "cornerRadius": 16,
+    "cornerRadius": 22,
     "spacing": 8,
-    "buttonHeight": 48,
-    "buttonRadius": 10,
+    "buttonHeight": 44,
+    "buttonRadius": 12,
     "sectionLabelSize": 11,
-    "sessionRowRadius": 10,
-    "searchRadius": 12,
-    "brandAvatarSize": 32,
-    "buttonIconSize": 20
+    "sessionRowRadius": 12,
+    "searchRadius": 14,
+    "brandAvatarSize": 30,
+    "buttonIconSize": 18
   },
   "header": {
     "show": true,
     "height": 0,
     "paddingH": 12,
     "paddingV": 6,
-    "background": "surface",
-    "gradientAlpha": 0.16,
-    "divider": true,
+    "background": "transparent",
+    "gradientAlpha": 0.0,
+    "divider": false,
     "rows": [
       {
         "spacing": 8,
@@ -192,11 +192,11 @@
           {
             "type": "menu",
             "icon": "menu",
-            "size": 24,
+            "size": 22,
             "action": "header:menu",
             "color": "onSurface",
             "padding": 0,
-            "hitSize": 30
+            "hitSize": 36
           },
           {
             "type": "text",
@@ -210,47 +210,44 @@
           {
             "type": "icon",
             "icon": "refresh",
-            "size": 24,
+            "size": 22,
             "action": "header:reconnect",
             "when": "offline"
+          },
+          {
+            "type": "newSession",
+            "icon": "add",
+            "size": 20,
+            "action": "header:new",
+            "color": "onSurface"
           }
         ]
       },
       {
-        "spacing": 7,
+        "spacing": 6,
         "align": "start",
         "elements": [
           {
-            "type": "pill",
+            "type": "connection",
+            "color": "onSurfaceVariant"
+          },
+          {
+            "type": "model",
             "bind": "state.model",
             "text": "点击选择模型",
             "action": "header:model",
-            "color": "onSurfaceVariant",
+            "color": "onSurface",
             "weight": 1.0,
-            "format": "{id}",
-            "padding": 3
-          },
-          {
-            "type": "icon",
-            "icon": "chevronDown",
-            "size": 16,
-            "action": "header:model"
+            "format": "{id}"
           },
           {
             "type": "usage"
           },
           {
             "type": "text",
-            "bind": "stats",
-            "format": "· {cacheHitRate}%",
-            "text": "· —",
-            "style": "mono"
-          },
-          {
-            "type": "text",
             "bind": "state",
             "format": "· {thinkingLevel}",
-            "text": "· —",
+            "text": "",
             "style": "mono",
             "color": "secondary",
             "action": "header:model"
@@ -258,8 +255,8 @@
         ]
       }
     ],
-    "cornerRadius": 18,
-    "marginH": 4,
-    "marginTop": 4
+    "cornerRadius": 0,
+    "marginH": 0,
+    "marginTop": 2
   }
 }

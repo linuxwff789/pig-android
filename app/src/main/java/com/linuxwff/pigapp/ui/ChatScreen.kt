@@ -11,6 +11,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -24,7 +25,12 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -69,11 +75,15 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -84,6 +94,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -141,6 +152,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -396,8 +408,9 @@ fun PigApp(vm: AppViewModel) {
                 }
             },
         ) {
+            PigBackdrop(busy = ui.busy) {
             Scaffold(
-                containerColor = MaterialTheme.colorScheme.background,
+                containerColor = Color.Transparent,
                 snackbarHost = {
                     SnackbarHost(snackbar) { data ->
                         val chrome = LocalUiPack.current.layout.chrome
@@ -667,6 +680,7 @@ fun PigApp(vm: AppViewModel) {
                     )
                     }
                 }
+            }
             }
         }
         WindowLayer(ui.windows, vm)
@@ -3424,13 +3438,16 @@ private fun SettingsSection(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
+    val surfaces = LocalPigSurfaces.current
+    val radius = (if (settings.cardRadius > 0) settings.cardRadius else 14).coerceAtLeast(8)
+    val shape = RoundedCornerShape(radius.dp)
     Surface(
-        modifier = modifier.fillMaxWidth().padding(horizontal = settings.cardInset.dp),
-        shape = RoundedCornerShape(
-            (if (settings.cardRadius > 0) settings.cardRadius else packTheme().cornerRadius)
-                .coerceAtLeast(4).dp,
-        ),
-        color = packColor(settings.cardColor),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = settings.cardInset.dp),
+        shape = shape,
+        color = surfaces.cardFill,
+        border = BorderStroke(0.75.dp, surfaces.hairline),
         tonalElevation = 0.dp,
     ) {
         Column(
@@ -3445,6 +3462,7 @@ private fun SettingsSection(
             Text(
                 title,
                 style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
                 color = packColor(settings.sectionColor),
             )
             content()
@@ -3524,189 +3542,121 @@ private fun DrawerContent(
             }
         }
     }
+    val surfaces = LocalPigSurfaces.current
     Column(
         Modifier
             .fillMaxHeight()
             .padding(horizontal = appearance.paddingH.dp)
-            .padding(top = appearance.paddingV.dp),
+            .padding(top = appearance.paddingV.dp, bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(appearance.spacing.coerceAtLeast(8).dp),
     ) {
-        if (components.showDrawerBrand && "brand" in modules) Box(
+        // Compact mist-glass header row: brand + live status dot + primary "+ New" pill.
+        // Leaves 75%+ of the drawer height dedicated to search and sessions.
+        Row(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(corner.dp))
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            scheme.primary.copy(alpha = appearance.brandCardAlpha),
-                            scheme.tertiary.copy(alpha = appearance.brandCardAlpha * 0.3f),
-                        ),
-                    ),
-                )
-                .border(1.dp, scheme.primary.copy(alpha = 0.28f), RoundedCornerShape(corner.dp))
-                .padding(16.dp),
+                .padding(top = 4.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    BrandAvatar(appearance.brandAvatarSize.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Column {
+            if (components.showDrawerBrand && "brand" in modules) {
+                BrandAvatar(30.dp, shadow = false)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             packText("header.title", "Pig"),
-                            style = MaterialTheme.typography.titleLarge.copy(brush = brandBrush()),
+                            style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
+                            color = scheme.onSurface,
                         )
-                        if (appearance.brandTagline) {
-                            Text(
-                                packText("drawer.tagline", "Termux 里的本地 coding agent"),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = scheme.onSurfaceVariant,
-                            )
-                        }
+                        Spacer(Modifier.width(6.dp))
+                        BreathingStatusDot(connected = ui.connected, busy = ui.busy, size = 6.dp)
                     }
-                }
-                if (appearance.brandPills) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    InfoPill(
-                        text = if (ui.connected) {
-                            packText("header.online", "在线")
-                        } else {
-                            packText("settings.offline", "离线")
+                    Text(
+                        ui.model.substringAfter('/').ifBlank {
+                            if (ui.connected) packText("header.online", "在线") else packText("settings.offline", "离线")
                         },
-                        color = if (ui.connected) scheme.tertiary else scheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    InfoPill(
-                        text = ui.model.substringAfter('/').ifBlank {
-                            packText("header.noModel", "无模型")
-                        },
-                        color = scheme.secondary,
-                    )
-                    if (ui.sessionId.isNotBlank()) {
-                        InfoPill(text = packText("drawer.sessionPill", "会话 {id}").replace("{id}", ui.sessionId.take(6)))
-                    }
                 }
-            }
-        }
-
-        if ("newSession" in modules) GradientButton(
-            text = packText("drawer.newSession", "新会话"),
-            icon = packIcon("add", "add"),
-            cornerRadius = buttonCorner,
-            iconSize = buttonIcon,
-            modifier = Modifier.fillMaxWidth().then(buttonHeight),
-        ) {
-            vm.newSession()
-            onClose()
-        }
-        OutlinedButton(
-            onClick = {
-                onClose()
-                onSettings()
-            },
-            modifier = Modifier.fillMaxWidth().then(buttonHeight),
-            shape = RoundedCornerShape(buttonCorner.dp),
-        ) {
-            Icon(
-                packIcon("settings", "settings"),
-                null,
-                modifier = Modifier.size(buttonIcon.dp),
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(packText("drawer.settings", "设置"))
-        }
-
-        if ("skinSwitcher" in modules &&
-            ui.uiPack.layout.showSkinSwitcher &&
-            ui.uiPack.layout.skinSwitcherPlacement in setOf("drawer", "both") &&
-            ui.uiPack.skins.isNotEmpty()
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    packIcon("skin", "palette"),
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.width(5.dp))
-                SectionLabel(
-                    packText("skin.title", "皮肤"),
-                    size = appearance.sectionLabelSize.coerceAtLeast(10),
-                    uppercase = appearance.sectionLabelUppercase,
-                )
-            }
-            SkinSwitcher(
-                skins = ui.uiPack.skins,
-                selectedId = ui.skinId,
-                style = ui.uiPack.layout.skinSwitcherStyle,
-                cornerRadius = corner,
-                onPick = vm::selectSkin,
-            )
-        }
-
-        if ("packManager" in modules &&
-            ui.uiPack.layout.showPackManager &&
-            ui.uiPack.layout.packManagerPlacement in setOf("drawer", "both")
-        ) {
-            OutlinedButton(
-                onClick = {
-                    onClose()
-                    onOpenPacks()
-                },
-                modifier = Modifier.fillMaxWidth().then(buttonHeight),
-                shape = RoundedCornerShape(buttonCorner.dp),
-            ) {
-                Icon(
-                    packIcon("folder", "folder"),
-                    null,
-                    modifier = Modifier.size(buttonIcon.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    packText("pack.manage", "UI pack 管理"),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            } else {
                 Spacer(Modifier.weight(1f))
-                Text(
-                    if (ui.activePackId.isBlank()) {
-                        packText("pack.builtin", "内置")
-                    } else {
-                        ui.uiPack.name
+            }
+            if ("newSession" in modules) {
+                GlassSurface(
+                    tier = GlassTier.Pill,
+                    shape = CircleShape,
+                    elevation = 2.dp,
+                    fillOverride = scheme.primary,
+                    borderColor = surfaces.rimHighlight.copy(alpha = 0.3f),
+                    onClick = {
+                        vm.newSession()
+                        onClose()
                     },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            packIcon("add", "add"),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = scheme.onPrimary,
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            packText("drawer.newSession", "新会话"),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = scheme.onPrimary,
+                        )
+                    }
+                }
             }
         }
 
         val drawerNav = ui.uiPack.nav.filter { it.placement != "settings" }
         if ("panels" in modules && components.showPanels && drawerNav.isNotEmpty()) {
-            SectionLabel(
-                packText("drawer.panels", "面板"),
-                size = appearance.sectionLabelSize.coerceAtLeast(10),
-                uppercase = appearance.sectionLabelUppercase,
-            )
-            drawerNav.forEach { item ->
-                OutlinedButton(
-                    onClick = {
-                        vm.openNavItem(item)
-                        onClose()
-                    },
-                    modifier = Modifier.fillMaxWidth().then(buttonHeight),
-                    shape = RoundedCornerShape(buttonCorner.dp),
-                ) {
-                    Icon(
-                        navIcon(item.icon),
-                        contentDescription = null,
-                        modifier = Modifier.size(buttonIcon.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        packNavLabel(item),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                drawerNav.forEach { item ->
+                    GlassSurface(
+                        tier = GlassTier.Pill,
+                        shape = RoundedCornerShape(10.dp),
+                        elevation = 0.dp,
+                        onClick = {
+                            vm.openNavItem(item)
+                            onClose()
+                        },
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                navIcon(item.icon),
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                                tint = scheme.primary,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                packNavLabel(item),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = scheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -3905,7 +3855,96 @@ private fun DrawerContent(
         }
 
         }
-        Spacer(Modifier.height(10.dp))
+        HorizontalDivider(thickness = 0.5.dp, color = surfaces.hairline)
+        // Compact bottom utility dock: quick skin switcher + Settings & UI Pack.
+        if ("skinSwitcher" in modules &&
+            ui.uiPack.layout.showSkinSwitcher &&
+            ui.uiPack.layout.skinSwitcherPlacement in setOf("drawer", "both") &&
+            ui.uiPack.skins.isNotEmpty()
+        ) {
+            SkinSwitcher(
+                skins = ui.uiPack.skins,
+                selectedId = ui.skinId,
+                style = ui.uiPack.layout.skinSwitcherStyle,
+                cornerRadius = corner,
+                onPick = vm::selectSkin,
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            GlassSurface(
+                tier = GlassTier.Card,
+                shape = RoundedCornerShape(12.dp),
+                elevation = 0.dp,
+                onClick = {
+                    onClose()
+                    onSettings()
+                },
+                modifier = Modifier.weight(1f),
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        packIcon("settings", "settings"),
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = scheme.onSurface,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        packText("drawer.settings", "设置"),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = scheme.onSurface,
+                        maxLines = 1,
+                    )
+                }
+            }
+            if ("packManager" in modules &&
+                ui.uiPack.layout.showPackManager &&
+                ui.uiPack.layout.packManagerPlacement in setOf("drawer", "both")
+            ) {
+                GlassSurface(
+                    tier = GlassTier.Card,
+                    shape = RoundedCornerShape(12.dp),
+                    elevation = 0.dp,
+                    onClick = {
+                        onClose()
+                        onOpenPacks()
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            packIcon("folder", "folder"),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = scheme.onSurface,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            packText("pack.manage", "UI pack 管理"),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = scheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
 
         renameTarget?.let { target ->
             PackAlertDialog(
@@ -5241,29 +5280,22 @@ private fun ToolGroupCard(
     // Expanding a 130-call run must not build 130 cards (each parses its args
     // and result) on the frame that handles the tap.
     var showAll by rememberSaveable(tools.first().id) { mutableStateOf(false) }
-    val groupRadius = if (appearance.groupRadius >= 0) appearance.groupRadius else cornerRadius
+    val surfaces = LocalPigSurfaces.current
+    val groupRadius = if (appearance.groupRadius >= 0) appearance.groupRadius else 12
     val shape = RoundedCornerShape(groupRadius.dp)
     val groupStyle = appearance.styleFor(name)
-    val groupBorder = if (appearance.borderWidth > 0) {
-        BorderStroke(
-            appearance.borderWidth.dp,
-            packColor(groupStyle.borderColor.ifBlank { appearance.borderColor }).copy(
-                alpha = if (appearance.borderAlpha >= 0f) {
-                    appearance.borderAlpha
-                } else {
-                    theme.cardBorderAlpha
-                },
-            ),
-        )
-    } else {
-        null
-    }
-    val groupBox = (appearance.iconBoxSize - 4).coerceAtLeast(16)
+    val groupBorder = BorderStroke(0.75.dp, surfaces.hairline)
+    val groupBox = (appearance.iconBoxSize - 4).coerceAtLeast(18)
     val groupTitle = if (appearance.titleSize > 0) {
         MaterialTheme.typography.titleSmall.copy(fontSize = appearance.titleSize.sp)
     } else {
         MaterialTheme.typography.titleSmall
     }
+    val groupChevron by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(PigMotion.CollapseMs, easing = PigMotion.collapseEasing),
+        label = "toolGroupChevron",
+    )
     Column(Modifier.fillMaxWidth()) {
     if (thinking.isNotBlank()) {
         ThinkingBlock(
@@ -5277,20 +5309,22 @@ private fun ToolGroupCard(
         Spacer(Modifier.height(4.dp))
     }
     Surface(
-        color = toolSurfaceColor(appearance),
+        color = surfaces.cardFill,
         shape = shape,
         border = groupBorder,
-        modifier = toolCardWidth(appearance).animateContentSize(),
+        modifier = toolCardWidth(appearance).animateContentSize(
+            animationSpec = tween(PigMotion.CollapseMs, easing = PigMotion.collapseEasing),
+        ),
     ) {
         Column(Modifier.padding(appearance.groupPadding.dp)) {
             Row(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable {
+                    .pigPressable(onClick = {
                         onUserRead()
                         expanded = !expanded
-                    }
+                    })
                     .padding(horizontal = 2.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -5301,24 +5335,40 @@ private fun ToolGroupCard(
                         .background(packColor(groupStyle.iconBackground.ifBlank { appearance.iconBackground }).copy(alpha = appearance.iconAlpha)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        packIcon("tool", "build"),
-                        contentDescription = null,
-                        modifier = Modifier.size(
-                            (appearance.iconSize - 1).coerceAtLeast(8).dp,
-                        ),
-                        tint = packColor(groupStyle.iconTint.ifBlank { appearance.iconTint }),
-                    )
+                    if (running) {
+                        ThinkingOrb(
+                            color = packColor(groupStyle.iconTint.ifBlank { appearance.iconTint }),
+                            size = 13.dp,
+                        )
+                    } else {
+                        Icon(
+                            packIcon("tool", "build"),
+                            contentDescription = null,
+                            modifier = Modifier.size(
+                                (appearance.iconSize - 1).coerceAtLeast(8).dp,
+                            ),
+                            tint = packColor(groupStyle.iconTint.ifBlank { appearance.iconTint }),
+                        )
+                    }
                 }
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        packText("tool.groupHeader", "{tool} × {count}")
-                            .replace("{tool}", name)
-                            .replace("{count}", tools.size.toString()),
-                        style = groupTitle,
-                        color = packColor(groupStyle.titleColor.ifBlank { appearance.titleColor }),
-                    )
+                    val headerLabel = packText("tool.groupHeader", "{tool} × {count}")
+                        .replace("{tool}", name)
+                        .replace("{count}", tools.size.toString())
+                    if (running) {
+                        ShimmerText(
+                            text = headerLabel,
+                            style = groupTitle,
+                            color = packColor(groupStyle.titleColor.ifBlank { appearance.titleColor }),
+                        )
+                    } else {
+                        Text(
+                            headerLabel,
+                            style = groupTitle,
+                            color = packColor(groupStyle.titleColor.ifBlank { appearance.titleColor }),
+                        )
+                    }
                     Text(
                         buildString {
                             append(
@@ -5342,29 +5392,13 @@ private fun ToolGroupCard(
                         color = scheme.onSurfaceVariant,
                     )
                 }
-                if (running) {
-                    RaySpinner(
-                        color = packColor(groupStyle.titleColor.ifBlank { appearance.titleColor }),
-                        modifier = Modifier.size(14.dp),
-                        diameter = 14.dp,
-                    )
-                    Spacer(Modifier.width(4.dp))
-                }
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    if (expanded) {
-                        packText("tool.collapse", "收起")
-                    } else {
-                        packText("tool.expand", "展开")
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.primary,
-                )
                 Icon(
-                    packIcon(if (expanded) "chevronUp" else "chevronDown", if (expanded) "up" else "down"),
+                    packIcon("chevronDown", "down"),
                     contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                    tint = scheme.primary,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .rotate(groupChevron),
+                    tint = scheme.onSurfaceVariant,
                 )
             }
             if (expanded) {
@@ -5870,6 +5904,22 @@ private fun MessageList(
         }
     }
 
+    val topScrolled by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 12
+        }
+    }
+    val topVeilAlpha by animateFloatAsState(
+        targetValue = if (topScrolled) 1f else 0f,
+        animationSpec = tween(220),
+        label = "topVeil",
+    )
+    val bottomVeilAlpha by animateFloatAsState(
+        targetValue = if (!autoScroll) 1f else 0f,
+        animationSpec = tween(220),
+        label = "bottomVeil",
+    )
+
     Box(modifier.fillMaxWidth()) {
         LazyColumn(
             state = listState,
@@ -6030,19 +6080,31 @@ private fun MessageList(
                 }
             }
         }
+        ScrollEdgeVeil(
+            fromTop = true,
+            intensity = topVeilAlpha,
+            modifier = Modifier.align(Alignment.TopCenter),
+            height = 18.dp,
+        )
+        ScrollEdgeVeil(
+            fromTop = false,
+            intensity = bottomVeilAlpha,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            height = 24.dp,
+        )
         AnimatedVisibility(
             visible = !autoScroll,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 14.dp, bottom = 10.dp),
-            enter = fadeIn(),
-            exit = fadeOut(),
+                .padding(end = 14.dp, bottom = 12.dp),
+            enter = fadeIn(tween(180)) + slideInVertically(tween(240)) { it / 2 } + scaleIn(tween(220), initialScale = 0.88f),
+            exit = fadeOut(tween(150)) + slideOutVertically(tween(180)) { it / 2 } + scaleOut(tween(160), targetScale = 0.9f),
         ) {
-            Surface(
-                color = fabBackground,
+            GlassSurface(
+                tier = GlassTier.Chrome,
                 shape = CircleShape,
-                shadowElevation = packThemeValues.fabElevation.dp,
-                modifier = Modifier.clickable {
+                elevation = 6.dp,
+                onClick = {
                     scope.launch {
                         AppLog.event("scroll", "follow on (pill)")
                         autoScroll = true
@@ -6056,20 +6118,21 @@ private fun MessageList(
                 },
             ) {
                 Row(
-                    Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
                         packIcon("chevronDown", "down"),
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
-                        tint = fabTint,
+                        tint = MaterialTheme.colorScheme.primary,
                     )
                     Spacer(Modifier.width(4.dp))
                     Text(
                         packText("chat.jumpBottom", "回到底部"),
                         style = MaterialTheme.typography.labelSmall,
-                        color = fabTint,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
             }
@@ -6149,64 +6212,134 @@ private fun toolSurfaceColor(appearance: com.linuxwff.pigapp.UiToolCardAppearanc
 @Composable
 private fun EmptyState(onSuggestion: (String) -> Unit, avatarSize: Int) {
     val scheme = MaterialTheme.colorScheme
+    val surfaces = LocalPigSurfaces.current
     val components = packComponents()
     val packSuggestions = packText(
         "empty.suggestions",
-        "这个项目是做什么的？|看看有哪些可以改进的地方|帮我跑一下测试",
-    ).split("|").map { it.trim() }.filter { it.isNotEmpty() }
+        "这个项目是做什么的？|看看有哪些可以改进的地方|帮我跑一下测试|检查最近一次提交的改动",
+    ).split("|").map { it.trim() }.filter { it.isNotEmpty() }.take(4)
+    val cardIcons = listOf(
+        Icons.Default.FolderOpen to scheme.tertiary,
+        Icons.Default.AutoAwesome to scheme.primary,
+        Icons.Default.Terminal to scheme.secondary,
+        Icons.Default.Code to scheme.primary,
+    )
     Box(
         Modifier
             .fillMaxSize()
-            .padding(24.dp),
+            .padding(horizontal = 20.dp, vertical = 18.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(contentAlignment = Alignment.Center) {
-                Box(
-                    Modifier
-                        .size(116.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.radialGradient(
-                                listOf(scheme.primary.copy(alpha = 0.22f), Color.Transparent),
+        Column(
+            modifier = Modifier.widthIn(max = 420.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            StaggeredReveal(index = 0, riseDp = 12.dp) {
+                Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        Modifier
+                            .size(108.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.radialGradient(
+                                    listOf(
+                                        scheme.primary.copy(alpha = if (surfaces.isDark) 0.24f else 0.16f),
+                                        Color.Transparent,
+                                    ),
+                                ),
                             ),
-                        ),
-                )
-                BrandAvatar(avatarSize.dp)
-            }
-            Spacer(Modifier.height(16.dp))
-            Text(
-                packText("empty.title", "开始聊天"),
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = LocalUiPack.current.layout.chrome.emptyTitleColor
-                    .takeIf { it.isNotBlank() }
-                    ?.let { packColor(it) }
-                    ?: LocalContentColor.current,
-            )
-            if (components.showSuggestions) {
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    packText("empty.hint", "在下面输入，或试试："),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = scheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(18.dp))
-                packSuggestions.forEach { text ->
-                Surface(
-                    shape = CircleShape,
-                    color = scheme.surface,
-                    border = BorderStroke(1.dp, scheme.outline.copy(alpha = 0.55f)),
-                    modifier = Modifier
-                        .padding(vertical = 3.dp)
-                        .clickable { onSuggestion(text) },
-                ) {
-                    Text(
-                        text,
-                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 9.dp),
-                        style = MaterialTheme.typography.bodyMedium,
                     )
+                    BrandAvatar(avatarSize.coerceAtLeast(48).dp)
                 }
+            }
+            Spacer(Modifier.height(14.dp))
+            StaggeredReveal(index = 1, riseDp = 10.dp) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        packText("empty.title", "开始聊天"),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = LocalUiPack.current.layout.chrome.emptyTitleColor
+                            .takeIf { it.isNotBlank() }
+                            ?.let { packColor(it) }
+                            ?: scheme.onBackground,
+                    )
+                    if (components.showSuggestions) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            packText("empty.hint", "在下面输入，或试试："),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            if (components.showSuggestions && packSuggestions.isNotEmpty()) {
+                Spacer(Modifier.height(22.dp))
+                val rows = packSuggestions.chunked(2)
+                Column(
+                    Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    rows.forEachIndexed { rowIdx, rowItems ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            rowItems.forEachIndexed { colIdx, text ->
+                                val idx = rowIdx * 2 + colIdx
+                                val (icon, tint) = cardIcons[idx % cardIcons.size]
+                                StaggeredReveal(
+                                    index = idx + 2,
+                                    riseDp = 12.dp,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    GlassSurface(
+                                        tier = GlassTier.Card,
+                                        shape = RoundedCornerShape(16.dp),
+                                        elevation = 0.dp,
+                                        onClick = { onSuggestion(text) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Row(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 66.dp)
+                                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Box(
+                                                Modifier
+                                                    .size(30.dp)
+                                                    .clip(RoundedCornerShape(9.dp))
+                                                    .background(tint.copy(alpha = 0.16f)),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    icon,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp),
+                                                    tint = tint,
+                                                )
+                                            }
+                                            Spacer(Modifier.width(10.dp))
+                                            Text(
+                                                text,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Medium,
+                                                color = scheme.onSurface,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (rowItems.size == 1) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -6215,13 +6348,39 @@ private fun EmptyState(onSuggestion: (String) -> Unit, avatarSize: Int) {
 
 @Composable
 private fun CopyButton(onClick: () -> Unit) {
-    IconButton(onClick = onClick, modifier = Modifier.size(26.dp)) {
-        Icon(
-            packIcon("copy", "copy"),
-            contentDescription = packText("a11y.copy", "复制"),
-            modifier = Modifier.size(14.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+    val scheme = MaterialTheme.colorScheme
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_200)
+            copied = false
+        }
+    }
+    Box(
+        Modifier
+            .size(28.dp)
+            .clip(CircleShape)
+            .pigPressable(onClick = {
+                onClick()
+                copied = true
+            }),
+        contentAlignment = Alignment.Center,
+    ) {
+        AnimatedContent(
+            targetState = copied,
+            transitionSpec = {
+                (fadeIn(tween(140)) + scaleIn(initialScale = 0.72f)) togetherWith
+                    (fadeOut(tween(110)) + scaleOut(targetScale = 0.72f))
+            },
+            label = "copyFeedback",
+        ) { isCopied ->
+            Icon(
+                packIcon(if (isCopied) "check" else "copy", if (isCopied) "check" else "copy"),
+                contentDescription = packText("a11y.copy", "复制"),
+                modifier = Modifier.size(14.dp),
+                tint = if (isCopied) scheme.tertiary else scheme.onSurfaceVariant.copy(alpha = 0.78f),
+            )
+        }
     }
 }
 
@@ -6417,27 +6576,33 @@ private fun ThinkingPart(
             runCatching { bring.bringIntoView() }
         }
     }
-    val radius = if (style.radius >= 0) style.radius else 10
+    val surfaces = LocalPigSurfaces.current
+    val radius = if (style.radius >= 0) style.radius else 12
     val background = when (style.background) {
-        "surface" -> scheme.surface
-        "background" -> scheme.background
+        "surface" -> surfaces.cardFill
+        "background" -> scheme.background.copy(alpha = 0.7f)
         "transparent" -> Color.Transparent
-        else -> scheme.surfaceVariant
+        else -> surfaces.pillFill
     }
     val textStyle = if (style.fontSize > 0) {
         MaterialTheme.typography.bodySmall.copy(fontSize = style.fontSize.sp)
     } else {
         MaterialTheme.typography.bodySmall
     }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (open) 180f else 0f,
+        animationSpec = tween(PigMotion.CollapseMs, easing = PigMotion.collapseEasing),
+        label = "thinkingChevron",
+    )
     Column(
         Modifier
             .fillMaxWidth()
             .bringIntoViewRequester(bring)
             .clip(RoundedCornerShape(radius.dp))
-            .background(background.copy(alpha = style.backgroundAlpha))
+            .background(background)
             .then(
                 if (background != Color.Transparent) {
-                    Modifier.border(1.dp, scheme.outline.copy(alpha = 0.85f), RoundedCornerShape(radius.dp))
+                    Modifier.border(0.75.dp, surfaces.hairline, RoundedCornerShape(radius.dp))
                 } else {
                     Modifier
                 },
@@ -6446,31 +6611,36 @@ private fun ThinkingPart(
         Row(
             Modifier
                 .fillMaxWidth()
-                .clickable {
+                .pigPressable(onClick = {
                     onOpen()
                     userChoice = true
                     open = !open
-                }
+                })
                 .padding(horizontal = style.paddingH.dp, vertical = style.paddingV.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (streaming) {
-                RaySpinner(
-                    color = packColor(style.titleColor),
-                    modifier = Modifier.size(11.dp),
-                    diameter = 11.dp,
-                    strokeWidth = 1.4.dp,
+                ThinkingOrb(
+                    color = scheme.primary,
+                    size = 15.dp,
                 )
-                Spacer(Modifier.width(5.dp))
+                Spacer(Modifier.width(7.dp))
                 ShimmerText(
                     text = title,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelMedium,
                     color = packColor(style.titleColor),
                 )
             } else {
+                Icon(
+                    Icons.Default.AutoAwesome,
+                    contentDescription = null,
+                    modifier = Modifier.size(13.dp),
+                    tint = scheme.tertiary.copy(alpha = 0.85f),
+                )
+                Spacer(Modifier.width(6.dp))
                 Text(
                     title,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelMedium,
                     color = packColor(style.titleColor),
                 )
             }
@@ -6480,38 +6650,52 @@ private fun ThinkingPart(
                     packText("chat.thinkingSize", "{count} 字")
                         .replace("{count}", text.length.toString()),
                     style = MaterialTheme.typography.labelSmall,
-                    color = packColor(style.textColor).copy(alpha = 0.8f),
+                    color = packColor(style.textColor).copy(alpha = 0.78f),
                 )
             }
             Spacer(Modifier.weight(1f))
-            Text(
-                if (open) style.expandedGlyph else style.collapsedGlyph,
-                style = MaterialTheme.typography.labelSmall,
-                color = packColor(style.textColor),
+            Icon(
+                packIcon("chevronDown", "down"),
+                contentDescription = null,
+                modifier = Modifier
+                    .size(15.dp)
+                    .rotate(chevronRotation),
+                tint = packColor(style.textColor).copy(alpha = 0.8f),
             )
         }
-        AnimatedVisibility(visible = open) {
-            // The card has its own tint, so a translucent keyword wash all but
-            // disappears. A solid mark with the on-primary ink stays readable.
+        AnimatedExpand(visible = open) {
             val mark = SearchMark
             val markInk = SearchInk
-            Text(
-                remember(text, query, mark, markInk) {
-                    highlightedTextOf(text, query, mark, markInk)
-                },
-                modifier = Modifier
+            Row(
+                Modifier
                     .fillMaxWidth()
-                    .heightIn(max = style.maxHeight.dp)
-                    .verticalScroll(rememberScrollState())
                     .padding(
                         start = style.paddingH.dp,
                         end = style.paddingH.dp,
-                        bottom = style.paddingV.dp,
+                        bottom = (style.paddingV + 2).dp,
                     ),
-                style = textStyle,
-                fontStyle = if (style.italic) FontStyle.Italic else null,
-                color = packColor(style.textColor),
-            )
+            ) {
+                Box(
+                    Modifier
+                        .width(2.dp)
+                        .heightIn(min = 18.dp)
+                        .clip(CircleShape)
+                        .background(scheme.tertiary.copy(alpha = 0.45f)),
+                )
+                Spacer(Modifier.width(9.dp))
+                Text(
+                    remember(text, query, mark, markInk) {
+                        highlightedTextOf(text, query, mark, markInk)
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(max = style.maxHeight.dp)
+                        .verticalScroll(rememberScrollState()),
+                    style = textStyle,
+                    fontStyle = if (style.italic) FontStyle.Italic else null,
+                    color = packColor(style.textColor),
+                )
+            }
         }
     }
 }
@@ -6575,10 +6759,10 @@ private fun MessageRow(
     when (message.role) {
         Role.USER -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             val scheme = MaterialTheme.colorScheme
+            val surfaces = LocalPigSurfaces.current
             val bubbleAppearance = LocalUiPack.current.layout.bubble
-            val baseRadius = theme.bubbleRadius?.dp ?: (cornerRadius + 4).dp
-            val inheritedBottomEnd =
-                if (theme.bubbleRadius == null && cornerRadius > 0) 5.dp else baseRadius
+            val baseRadius = (theme.bubbleRadius ?: 20).coerceAtLeast(14).dp
+            val inheritedBottomEnd = 6.dp
             fun corner(value: Int, fallback: Dp): Dp =
                 if (value >= 0) value.dp else fallback
             val shape = if (
@@ -6592,11 +6776,11 @@ private fun MessageRow(
                     bottomStart = corner(bubbleAppearance.radiusBL, baseRadius),
                 )
             } else {
-                theme.bubbleRadius?.let { RoundedCornerShape(it.dp) } ?: RoundedCornerShape(
-                    topStart = (cornerRadius + 4).dp,
-                    topEnd = (cornerRadius + 4).dp,
-                    bottomEnd = if (cornerRadius == 0) 0.dp else 5.dp,
-                    bottomStart = (cornerRadius + 4).dp,
+                RoundedCornerShape(
+                    topStart = baseRadius,
+                    topEnd = baseRadius,
+                    bottomEnd = inheritedBottomEnd,
+                    bottomStart = baseRadius,
                 )
             }
             val bubble: @Composable () -> Unit = {
@@ -6608,8 +6792,8 @@ private fun MessageRow(
                                 Modifier.shadow(
                                     theme.bubbleElevation.dp,
                                     shape,
-                                    ambientColor = scheme.primary,
-                                    spotColor = scheme.primary,
+                                    ambientColor = surfaces.coolShadow.copy(alpha = 0.25f),
+                                    spotColor = surfaces.coolShadow.copy(alpha = 0.3f),
                                 )
                             } else {
                                 Modifier
@@ -6618,14 +6802,7 @@ private fun MessageRow(
                         .clip(shape)
                         .background(
                             if (bubbleAppearance.userBackground == "brand") {
-                                Brush.linearGradient(
-                                    listOf(
-                                        (theme.bubbleStart ?: scheme.primary)
-                                            .copy(alpha = theme.bubbleStartAlpha),
-                                        (theme.bubbleEnd ?: scheme.tertiary)
-                                            .copy(alpha = theme.bubbleEndAlpha),
-                                    ),
-                                )
+                                SolidColor(surfaces.userBubble)
                             } else {
                                 SolidColor(
                                     packColor(bubbleAppearance.userBackground)
@@ -6634,21 +6811,14 @@ private fun MessageRow(
                             },
                             shape,
                         )
-                        .then(
-                            if (bubbleAppearance.borderWidth > 0) {
-                                Modifier.border(
-                                    bubbleAppearance.borderWidth.dp,
-                                    packColor(bubbleAppearance.borderColor)
-                                        .copy(alpha = theme.bubbleBorderAlpha),
-                                    shape,
-                                )
-                            } else {
-                                Modifier
-                            },
+                        .border(
+                            0.75.dp,
+                            surfaces.userBubbleBorder,
+                            shape,
                         )
                         .padding(
-                            horizontal = bubbleAppearance.paddingH.dp,
-                            vertical = bubbleAppearance.paddingV.dp,
+                            horizontal = bubbleAppearance.paddingH.coerceAtLeast(14).dp,
+                            vertical = bubbleAppearance.paddingV.coerceAtLeast(10).dp,
                         ),
                 ) {
                     Column {
@@ -6727,180 +6897,168 @@ private fun MessageRow(
             }
         }
 
-        Role.ASSISTANT -> Row(Modifier.fillMaxWidth()) {
+        Role.ASSISTANT -> Column(Modifier.fillMaxWidth()) {
             val bubbleAppearance = LocalUiPack.current.layout.bubble
             val scheme = MaterialTheme.colorScheme
-            if (components.assistantAvatar) {
-                BrandAvatar(components.messageAvatarSize.dp, shadow = avatarShadow)
-                Spacer(Modifier.width(9.dp))
-            }
-            Column(Modifier.weight(1f)) {
-                // Hoisted out of AssistantMarkdown: toggling selection mode swaps
-                // the wrapper composable and remounts the body, which used to
-                // reset every code block to collapsed on long-press.
-                val codeToggles = remember(message.id) { mutableStateMapOf<Int, Boolean>() }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        assistantLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f),
+            // Full-width transcript layout: compact header row on top, body spans 100% width.
+            val codeToggles = remember(message.id) { mutableStateMapOf<Int, Boolean>() }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (components.assistantAvatar) {
+                    BrandAvatar(
+                        components.messageAvatarSize.coerceIn(18, 22).dp,
+                        shadow = avatarShadow,
                     )
-                    if (showTimestamps) {
-                        val time = formatChatTime(message.at)
-                        if (time.isNotBlank()) {
-                            Text(
-                                time,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                        }
-                    }
-                    if (selecting && components.showSelection) {
-                        TextButton(onClick = { onSelectingChange(false) }) {
-                            Text(packText("chat.done", "完成"))
-                        }
-                    }
-                    if (components.showCopy && message.text.isNotBlank()) {
-                        CopyButton { onCopy(message.text) }
-                    }
+                    Spacer(Modifier.width(7.dp))
                 }
-                Spacer(Modifier.height(4.dp))
-                val thinkingParts = message.thinkingParts.ifEmpty { listOf(message.thinking) }
-                val thinkingReveal = reveal && hitKind != "tool"
-                if ((!hideThinking || thinkingReveal) && thinkingParts.any { it.isNotBlank() }) {
-                    // Freeze the reasoning while a selection is open, otherwise
-                    // every new token reflows the text under the drag handles.
-                    val frozenParts = if (selecting) {
-                        remember(message.id) { thinkingParts }
-                    } else {
-                        thinkingParts
-                    }
-                    val thinkingStreaming =
-                        if (selecting) remember(message.id) { streaming } else streaming
-                    ThinkingBlock(
-                        onOpen = onUserRead,
-                        id = message.id,
-                        parts = frozenParts,
-                        query = if (thinkingReveal) hitQuery else "",
-                        streaming = thinkingStreaming,
-                        reveal = thinkingReveal,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                }
-                val content: @Composable () -> Unit = {
-                    Column(Modifier.fillMaxWidth()) {
-                        // While a selection is open the body is frozen: a new
-                        // token, or the switch from raw streaming text to
-                        // Markdown, reflows the text and drops the drag.
-                        val bodyStreaming = if (selecting) remember(message.id) { streaming } else streaming
-                        val liveText = message.text.ifBlank { "…" }
-                        val bodyText = if (selecting) remember(message.id) { liveText } else liveText
-                        if (bodyStreaming) {
-                            // Parsing a growing Markdown document on every delta is
-                            // O(n²); show the raw text while it streams and render
-                            // Markdown once the message is complete.
-                            Text(
-                                bodyText,
-                                modifier = Modifier.fillMaxWidth(),
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
-                        } else {
-                            AssistantMarkdown(
-                                text = bodyText,
-                                modifier = Modifier.fillMaxWidth(),
-                                types = types,
-                                cornerRadius = cornerRadius,
-                                codeBlockRadius = codeBlockRadius,
-                                codeBlockBorderAlpha = codeBlockBorderAlpha,
-                                codeToggleState = codeToggles,
-                                selectionMode = selecting,
-                                onCopy = onCopy,
-                                // Every hit on screen is marked, not only the
-                                // one the reader is on: the others are found
-                                // by scanning, and a pale tint is not enough
-                                // to see the word.
-                                highlightQuery = if (reveal || matched) hitQuery else "",
-                            )
-                        }
-                        if (message.images.isNotEmpty() || message.imagesOmitted > 0 ||
-                            message.imageRefs.isNotEmpty()
-                        ) {
-                            ChatImageStrip(
-                                images = message.images,
-                                omitted = message.imagesOmitted,
-                                imageRefs = message.imageRefs,
-                                failedRefs = message.failedRefs,
-                                onNeedImages = onNeedImages,
-                                modifier = Modifier.padding(top = 6.dp),
-                                cornerRadius = cornerRadius,
-                            )
-                        }
-                    }
-                }
-                val contentBlock: @Composable () -> Unit = {
-                    if (bubbleAppearance.assistantBubble) {
-                        val bubbleShape = RoundedCornerShape(
-                            (theme.bubbleRadius ?: (cornerRadius + 4)).dp,
+                Text(
+                    assistantLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                if (showTimestamps) {
+                    val time = formatChatTime(message.at)
+                    if (time.isNotBlank()) {
+                        Text(
+                            time,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                         )
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(bubbleShape)
-                                .background(
-                                    scheme.surfaceVariant.copy(
-                                        alpha = bubbleAppearance.assistantBackgroundAlpha,
-                                    ),
-                                )
-                                .then(
-                                    if (bubbleAppearance.borderWidth > 0) {
-                                        Modifier.border(
-                                            bubbleAppearance.borderWidth.dp,
-                                            packColor(bubbleAppearance.assistantBorderColor)
-                                                .copy(alpha = bubbleAppearance.assistantBorderAlpha),
-                                            bubbleShape,
-                                        )
-                                    } else {
-                                        Modifier
-                                    },
-                                )
-                                .padding(
-                                    horizontal = bubbleAppearance.paddingH.dp,
-                                    vertical = bubbleAppearance.paddingV.dp,
-                                ),
-                        ) {
-                            CompositionLocalProvider(
-                                LocalContentColor provides packColor(bubbleAppearance.assistantTextColor),
-                            ) {
-                                content()
-                            }
-                        }
-                    } else {
-                        content()
+                        Spacer(Modifier.width(6.dp))
                     }
                 }
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .pointerInput(message.id) {
-                            detectTapGestures(
-                                onLongPress = {
-                                    if (components.showSelection) onSelectingChange(true)
+                if (selecting && components.showSelection) {
+                    TextButton(onClick = { onSelectingChange(false) }) {
+                        Text(packText("chat.done", "完成"))
+                    }
+                }
+                if (components.showCopy && message.text.isNotBlank()) {
+                    CopyButton { onCopy(message.text) }
+                }
+            }
+            Spacer(Modifier.height(5.dp))
+            val thinkingParts = message.thinkingParts.ifEmpty { listOf(message.thinking) }
+            val thinkingReveal = reveal && hitKind != "tool"
+            if ((!hideThinking || thinkingReveal) && thinkingParts.any { it.isNotBlank() }) {
+                val frozenParts = if (selecting) {
+                    remember(message.id) { thinkingParts }
+                } else {
+                    thinkingParts
+                }
+                val thinkingStreaming =
+                    if (selecting) remember(message.id) { streaming } else streaming
+                ThinkingBlock(
+                    onOpen = onUserRead,
+                    id = message.id,
+                    parts = frozenParts,
+                    query = if (thinkingReveal) hitQuery else "",
+                    streaming = thinkingStreaming,
+                    reveal = thinkingReveal,
+                )
+                Spacer(Modifier.height(6.dp))
+            }
+            val content: @Composable () -> Unit = {
+                Column(Modifier.fillMaxWidth()) {
+                    val bodyStreaming = if (selecting) remember(message.id) { streaming } else streaming
+                    val liveText = message.text.ifBlank { "…" }
+                    val bodyText = if (selecting) remember(message.id) { liveText } else liveText
+                    if (bodyStreaming) {
+                        Text(
+                            bodyText,
+                            modifier = Modifier.fillMaxWidth(),
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                    } else {
+                        AssistantMarkdown(
+                            text = bodyText,
+                            modifier = Modifier.fillMaxWidth(),
+                            types = types,
+                            cornerRadius = cornerRadius,
+                            codeBlockRadius = codeBlockRadius,
+                            codeBlockBorderAlpha = codeBlockBorderAlpha,
+                            codeToggleState = codeToggles,
+                            selectionMode = selecting,
+                            onCopy = onCopy,
+                            highlightQuery = if (reveal || matched) hitQuery else "",
+                        )
+                    }
+                    if (message.images.isNotEmpty() || message.imagesOmitted > 0 ||
+                        message.imageRefs.isNotEmpty()
+                    ) {
+                        ChatImageStrip(
+                            images = message.images,
+                            omitted = message.imagesOmitted,
+                            imageRefs = message.imageRefs,
+                            failedRefs = message.failedRefs,
+                            onNeedImages = onNeedImages,
+                            modifier = Modifier.padding(top = 6.dp),
+                            cornerRadius = cornerRadius,
+                        )
+                    }
+                }
+            }
+            val contentBlock: @Composable () -> Unit = {
+                if (bubbleAppearance.assistantBubble) {
+                    val bubbleShape = RoundedCornerShape(
+                        (theme.bubbleRadius ?: (cornerRadius + 4)).dp,
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(bubbleShape)
+                            .background(
+                                scheme.surfaceVariant.copy(
+                                    alpha = bubbleAppearance.assistantBackgroundAlpha,
+                                ),
+                            )
+                            .then(
+                                if (bubbleAppearance.borderWidth > 0) {
+                                    Modifier.border(
+                                        bubbleAppearance.borderWidth.dp,
+                                        packColor(bubbleAppearance.assistantBorderColor)
+                                            .copy(alpha = bubbleAppearance.assistantBorderAlpha),
+                                        bubbleShape,
+                                    )
+                                } else {
+                                    Modifier
                                 },
                             )
-                        },
-                ) {
-                    if (selecting && components.showSelection) {
-                        PackSelectionContainer { contentBlock() }
-                    } else {
-                        contentBlock()
+                            .padding(
+                                horizontal = bubbleAppearance.paddingH.dp,
+                                vertical = bubbleAppearance.paddingV.dp,
+                            ),
+                    ) {
+                        CompositionLocalProvider(
+                            LocalContentColor provides packColor(bubbleAppearance.assistantTextColor),
+                        ) {
+                            content()
+                        }
                     }
+                } else {
+                    content()
+                }
+            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .pointerInput(message.id) {
+                        detectTapGestures(
+                            onLongPress = {
+                                if (components.showSelection) onSelectingChange(true)
+                            },
+                        )
+                    },
+            ) {
+                if (selecting && components.showSelection) {
+                    PackSelectionContainer { contentBlock() }
+                } else {
+                    contentBlock()
                 }
             }
         }
 
-        Role.TOOL -> Column(Modifier.fillMaxWidth().padding(start = 33.dp)) {
+        Role.TOOL -> Column(Modifier.fillMaxWidth()) {
             ToolCard(
                 message,
                 toolMode,
@@ -6923,13 +7081,13 @@ private fun MessageRow(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .padding(start = 33.dp, top = 2.dp, bottom = 2.dp),
+                            .padding(top = 2.dp, bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                         )
                     }
                 }
@@ -7137,41 +7295,26 @@ private fun ToolCardBody(
     val scheme = MaterialTheme.colorScheme
     val components = packComponents()
     val theme = packTheme()
+    val surfaces = LocalPigSurfaces.current
     val appearance = LocalUiPack.current.layout.toolCard
-    val toolRadius = if (appearance.radius >= 0) appearance.radius else cornerRadius
+    val toolRadius = if (appearance.radius >= 0) appearance.radius else 12
     val toolShape = RoundedCornerShape(toolRadius.dp)
-    val toolColor = toolSurfaceColor(appearance)
+    val toolColor = surfaces.cardFill
     val toolStyle = appearance.styleFor(message.toolName)
-    val toolBorder = if (appearance.borderWidth > 0) {
-        BorderStroke(
-            appearance.borderWidth.dp,
-            packColor(
-                if (message.isError) {
-                    appearance.errorBorderColor
-                } else {
-                    toolStyle.borderColor.ifBlank { appearance.borderColor }
-                },
-            ).copy(
-                alpha = if (appearance.borderAlpha >= 0f) {
-                    appearance.borderAlpha
-                } else {
-                    theme.cardBorderAlpha
-                },
-            ),
-        )
-    } else {
-        null
-    }
+    val toolBorder = BorderStroke(
+        0.75.dp,
+        if (message.isError) scheme.error.copy(alpha = 0.45f) else surfaces.hairline,
+    )
     val titleStyle = if (appearance.titleSize > 0) {
         MaterialTheme.typography.titleSmall.copy(fontSize = appearance.titleSize.sp)
     } else {
         MaterialTheme.typography.titleSmall
     }
     val metricsColor = packColor(appearance.metricsColor)
-    val collapsedBox = (appearance.iconBoxSize - 4).coerceAtLeast(16)
+    val collapsedBox = (appearance.iconBoxSize - 4).coerceAtLeast(18)
 
     if (viewMode == ToolMode.COLLAPSED) {
-        // Collapsed is deliberately minimal: tool name only, tap to see details.
+        // Low-noise mist-glass timeline row: icon tile + tool name + short headline + status/timing.
         Surface(
             color = toolColor,
             shape = toolShape,
@@ -7181,7 +7324,7 @@ private fun ToolCardBody(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .clickable { viewMode = ToolMode.SUMMARY }
+                    .pigPressable(onClick = { viewMode = ToolMode.SUMMARY })
                     .padding(
                         horizontal = appearance.collapsedPaddingH.dp,
                         vertical = appearance.collapsedPaddingV.dp,
@@ -7195,35 +7338,53 @@ private fun ToolCardBody(
                         .background(packColor(toolStyle.iconBackground.ifBlank { appearance.iconBackground }).copy(alpha = appearance.iconAlpha)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        packIcon("tool", "build"),
-                        contentDescription = null,
-                        modifier = Modifier.size(
-                            (appearance.iconSize - 1).coerceAtLeast(8).dp,
-                        ),
-                        tint = packColor(toolStyle.iconTint.ifBlank { appearance.iconTint }),
-                    )
+                    if (message.running) {
+                        ThinkingOrb(
+                            color = packColor(toolStyle.iconTint.ifBlank { appearance.iconTint }),
+                            size = 13.dp,
+                        )
+                    } else {
+                        Icon(
+                            packIcon("tool", "build"),
+                            contentDescription = null,
+                            modifier = Modifier.size(
+                                (appearance.iconSize - 1).coerceAtLeast(8).dp,
+                            ),
+                            tint = packColor(toolStyle.iconTint.ifBlank { appearance.iconTint }),
+                        )
+                    }
                 }
                 Spacer(Modifier.width(8.dp))
-                Text(
-                    message.toolName ?: "tool",
-                    style = titleStyle,
-                    color = packColor(toolStyle.titleColor.ifBlank { appearance.titleColor }),
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                when {
-                    message.running -> RaySpinner(
+                if (message.running) {
+                    ShimmerText(
+                        text = message.toolName ?: "tool",
+                        style = titleStyle,
                         color = packColor(toolStyle.titleColor.ifBlank { appearance.titleColor }),
-                        modifier = Modifier.size(14.dp),
-                        diameter = 14.dp,
+                        modifier = Modifier.weight(1f),
                     )
+                } else {
+                    Text(
+                        buildString {
+                            append(message.toolName ?: "tool")
+                            if (view.headline.isNotBlank()) {
+                                append(" · ")
+                                append(view.headline)
+                            }
+                        },
+                        style = titleStyle,
+                        color = scheme.onSurface.copy(alpha = 0.9f),
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                when {
+                    message.running -> Unit
                     message.isError -> InfoPill(text = packText("tool.failed", "失败"), color = scheme.error)
                     else -> Icon(
                         packIcon("check", "check"),
                         contentDescription = null,
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(13.dp),
                         tint = scheme.tertiary,
                     )
                 }
@@ -7236,17 +7397,12 @@ private fun ToolCardBody(
                         maxLines = 1,
                     )
                 }
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    packText("tool.expand", "展开"),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.primary,
-                )
+                Spacer(Modifier.width(4.dp))
                 Icon(
                     packIcon("chevronDown", "down"),
                     contentDescription = null,
                     modifier = Modifier.size(14.dp),
-                    tint = scheme.primary,
+                    tint = scheme.onSurfaceVariant,
                 )
             }
         }
@@ -7263,7 +7419,9 @@ private fun ToolCardBody(
         color = toolColor,
         shape = toolShape,
         border = toolBorder,
-        modifier = toolCardWidth(appearance).animateContentSize(),
+        modifier = toolCardWidth(appearance).animateContentSize(
+            animationSpec = tween(PigMotion.CollapseMs, easing = PigMotion.collapseEasing),
+        ),
     ) {
         Column(Modifier.padding(appearance.padding.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -7274,20 +7432,35 @@ private fun ToolCardBody(
                         .background(packColor(toolStyle.iconBackground.ifBlank { appearance.iconBackground }).copy(alpha = appearance.iconAlpha)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        packIcon("tool", "build"),
-                        contentDescription = null,
-                        modifier = Modifier.size(appearance.iconSize.dp),
-                        tint = packColor(toolStyle.iconTint.ifBlank { appearance.iconTint }),
-                    )
+                    if (message.running) {
+                        ThinkingOrb(
+                            color = packColor(toolStyle.iconTint.ifBlank { appearance.iconTint }),
+                            size = 15.dp,
+                        )
+                    } else {
+                        Icon(
+                            packIcon("tool", "build"),
+                            contentDescription = null,
+                            modifier = Modifier.size(appearance.iconSize.dp),
+                            tint = packColor(toolStyle.iconTint.ifBlank { appearance.iconTint }),
+                        )
+                    }
                 }
                 Spacer(Modifier.width(9.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        message.toolName ?: "tool",
-                        style = titleStyle,
-                        color = packColor(toolStyle.titleColor.ifBlank { appearance.titleColor }),
-                    )
+                    if (message.running) {
+                        ShimmerText(
+                            text = message.toolName ?: "tool",
+                            style = titleStyle,
+                            color = packColor(toolStyle.titleColor.ifBlank { appearance.titleColor }),
+                        )
+                    } else {
+                        Text(
+                            message.toolName ?: "tool",
+                            style = titleStyle,
+                            color = packColor(toolStyle.titleColor.ifBlank { appearance.titleColor }),
+                        )
+                    }
                     Text(
                         view.headline,
                         style = MaterialTheme.typography.labelSmall,
@@ -7297,11 +7470,7 @@ private fun ToolCardBody(
                     )
                 }
                 when {
-                    message.running -> RaySpinner(
-                        color = packColor(toolStyle.titleColor.ifBlank { appearance.titleColor }),
-                        modifier = Modifier.size(15.dp),
-                        diameter = 15.dp,
-                    )
+                    message.running -> Unit
                     message.isError -> InfoPill(text = packText("tool.failed", "失败"), color = scheme.error)
                     else -> Icon(
                         packIcon("check", "check"),
@@ -8640,36 +8809,46 @@ private fun Composer(
         backgroundColor = packColor(layout.composerSelectionColor)
             .copy(alpha = layout.composerSelectionAlpha),
     )
+    val surfaces = LocalPigSurfaces.current
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val focusRequester = remember { FocusRequester() }
     val canSend = connected && (value.isNotBlank() || attachments.isNotEmpty())
-    val shape = RoundedCornerShape(composerRadius.dp)
-    val chipShape = RoundedCornerShape(6.dp)
+    val effectiveRadius = composerRadius.coerceAtLeast(22)
+    val shape = RoundedCornerShape(effectiveRadius.dp)
+    val chipShape = CircleShape
     val borderColor = if (focused) {
-        scheme.primary.copy(alpha = 0.85f)
+        scheme.primary.copy(alpha = 0.72f)
     } else {
-        scheme.outlineVariant.copy(alpha = 0.9f)
+        surfaces.hairline
     }
-    val placeholderColor = scheme.onSurfaceVariant.copy(alpha = 0.8f)
-    val sendSize = 30.dp
+    val placeholderColor = scheme.onSurfaceVariant.copy(alpha = 0.75f)
+    val sendSize = 34.dp
 
-    Surface(
-        color = scheme.surface,
-        shape = shape,
-        border = BorderStroke(1.dp, borderColor),
-        shadowElevation = 2.dp,
+    BorderBeam(
+        active = busy,
+        cornerRadius = effectiveRadius.dp,
+        primaryColor = scheme.primary,
+        secondaryColor = scheme.tertiary,
         modifier = Modifier
             .fillMaxWidth()
             .padding(
-                horizontal = layout.composerMarginH.dp,
-                vertical = layout.composerMarginV.dp,
+                horizontal = layout.composerMarginH.coerceAtLeast(10).dp,
+                vertical = layout.composerMarginV.coerceAtLeast(8).dp,
             ),
     ) {
+        GlassSurface(
+            tier = GlassTier.Chrome,
+            shape = shape,
+            elevation = 6.dp,
+            borderColor = borderColor,
+            borderWidth = if (focused) 1.2.dp else 0.75.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 11.dp, vertical = 8.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
             if (attachments.isNotEmpty()) {
                 AttachmentStrip(
@@ -8679,7 +8858,7 @@ private fun Composer(
                     thumbRadius = layout.composerThumbRadius.dp,
                     gap = layout.composerThumbGap.dp,
                     modifier = Modifier
-                        .padding(bottom = 6.dp)
+                        .padding(bottom = 8.dp)
                         .horizontalScroll(rememberScrollState()),
                 )
             }
@@ -8688,7 +8867,7 @@ private fun Composer(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(
-                            min = (layout.composerMinHeight - 28).coerceAtLeast(22).dp,
+                            min = (layout.composerMinHeight - 24).coerceAtLeast(24).dp,
                             max = if (layout.composerMaxHeight > 0) {
                                 layout.composerMaxHeight.dp
                             } else {
@@ -8729,17 +8908,19 @@ private fun Composer(
                     )
                 }
             }
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Attachment button, styled like the Prompt Bar's leading chips.
+                // Soft mist-glass pill actions on the left.
                 Row(
                     Modifier
+                        .pigPressable(enabled = connected, onClick = onPickImages)
                         .clip(chipShape)
-                        .clickable(enabled = connected) { onPickImages() }
-                        .padding(horizontal = 5.dp, vertical = 4.dp),
+                        .background(surfaces.pillFill, chipShape)
+                        .border(0.5.dp, surfaces.hairline, chipShape)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
@@ -8748,32 +8929,33 @@ private fun Composer(
                         modifier = Modifier.size(14.dp),
                         tint = scheme.onSurfaceVariant,
                     )
-                    Spacer(Modifier.width(4.dp))
+                    Spacer(Modifier.width(5.dp))
                     Text(
                         packText("composer.image", "图片"),
                         style = MaterialTheme.typography.labelSmall,
                         color = scheme.onSurfaceVariant,
                     )
                 }
-                Spacer(Modifier.width(2.dp))
-                // Slash-command chip: prefixes the draft with "/" and focuses
-                // the field so the command palette opens right away.
+                Spacer(Modifier.width(6.dp))
                 Row(
                     Modifier
-                        .clip(chipShape)
-                        .clickable(enabled = connected) {
+                        .pigPressable(enabled = connected, onClick = {
                             if (!value.startsWith("/")) onValueChange("/" + value)
                             runCatching { focusRequester.requestFocus() }
-                        }
-                        .padding(horizontal = 5.dp, vertical = 4.dp),
+                        })
+                        .clip(chipShape)
+                        .background(surfaces.pillFill, chipShape)
+                        .border(0.5.dp, surfaces.hairline, chipShape)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         "/",
                         style = MaterialTheme.typography.labelSmall,
-                        color = scheme.onSurfaceVariant,
+                        fontWeight = FontWeight.Bold,
+                        color = scheme.primary,
                     )
-                    Spacer(Modifier.width(3.dp))
+                    Spacer(Modifier.width(4.dp))
                     Text(
                         packText("composer.command", "命令"),
                         style = MaterialTheme.typography.labelSmall,
@@ -8782,60 +8964,69 @@ private fun Composer(
                 }
                 Spacer(Modifier.weight(1f))
                 Spacer(Modifier.width(6.dp))
-                if (busy) {
-                    Box(
-                        Modifier
-                            .size(sendSize)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(scheme.error.copy(alpha = 0.16f))
-                            .clickable { onStop() },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            packIcon("stop", "stop"),
-                            contentDescription = packText("a11y.stop", "停止"),
-                            modifier = Modifier.size(14.dp),
-                            tint = scheme.error,
-                        )
-                    }
-                    if (canSend) {
-                        Spacer(Modifier.width(5.dp))
-                        Box(
-                            Modifier
-                                .size(sendSize)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(scheme.primary)
-                                .combinedClickable(
-                                    onClick = onSteer,
-                                    onLongClick = onFollowUp,
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                packIcon("send", "send"),
-                                contentDescription = packText("a11y.steer", "插队"),
-                                modifier = Modifier.size(15.dp),
-                                tint = scheme.onPrimary,
-                            )
+                AnimatedContent(
+                    targetState = Triple(busy, canSend, connected),
+                    transitionSpec = {
+                        (fadeIn(tween(160)) + scaleIn(tween(180), initialScale = 0.82f)) togetherWith
+                            (fadeOut(tween(120)) + scaleOut(tween(140), targetScale = 0.82f))
+                    },
+                    label = "composerAction",
+                ) { (isBusy, sendReady, _) ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (isBusy) {
+                            Box(
+                                Modifier
+                                    .size(sendSize)
+                                    .pigPressable(onClick = onStop)
+                                    .clip(CircleShape)
+                                    .background(scheme.error.copy(alpha = 0.16f))
+                                    .border(0.75.dp, scheme.error.copy(alpha = 0.35f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    packIcon("stop", "stop"),
+                                    contentDescription = packText("a11y.stop", "停止"),
+                                    modifier = Modifier.size(15.dp),
+                                    tint = scheme.error,
+                                )
+                            }
+                            if (sendReady) {
+                                Spacer(Modifier.width(6.dp))
+                                Box(
+                                    Modifier
+                                        .size(sendSize)
+                                        .pigPressable(onClick = onSteer, onLongClick = onFollowUp)
+                                        .clip(CircleShape)
+                                        .background(scheme.primary),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        packIcon("send", "send"),
+                                        contentDescription = packText("a11y.steer", "插队"),
+                                        modifier = Modifier.size(16.dp),
+                                        tint = scheme.onPrimary,
+                                    )
+                                }
+                            }
+                        } else {
+                            Box(
+                                Modifier
+                                    .size(sendSize)
+                                    .pigPressable(enabled = sendReady, onClick = onSubmit)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (sendReady) scheme.primary else surfaces.pillFill,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    packIcon("send", "send"),
+                                    contentDescription = packText("a11y.send", "发送"),
+                                    modifier = Modifier.size(16.dp),
+                                    tint = if (sendReady) scheme.onPrimary else scheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                )
+                            }
                         }
-                    }
-                } else {
-                    Box(
-                        Modifier
-                            .size(sendSize)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(
-                                if (canSend) scheme.primary else scheme.surfaceVariant,
-                            )
-                            .clickable(enabled = canSend) { onSubmit() },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            packIcon("send", "send"),
-                            contentDescription = packText("a11y.send", "发送"),
-                            modifier = Modifier.size(15.dp),
-                            tint = if (canSend) scheme.onPrimary else scheme.onSurfaceVariant.copy(alpha = 0.5f),
-                        )
                     }
                 }
             }
@@ -8856,14 +9047,13 @@ private fun Composer(
                 )
             }
         }
+        }
     }
 }
 
 @Composable
 private fun TypingRow(label: String, avatarShadow: Boolean = false, startedAt: Long = 0L) {
     val scheme = MaterialTheme.colorScheme
-    // Tick the pill once a second so the wait shows how long it has been going
-    // (affectUI's ThinkingLoader shows the same elapsed clock in its label).
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -8877,51 +9067,45 @@ private fun TypingRow(label: String, avatarShadow: Boolean = false, startedAt: L
         0L
     }
     val caption = packText("status.thinking", "思考中")
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-        BrandAvatar(24.dp, shadow = avatarShadow)
-        Spacer(Modifier.width(9.dp))
-        Surface(
-            color = scheme.surface,
-            shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(1.dp, scheme.outline.copy(alpha = 0.9f)),
-            modifier = Modifier.weight(1f),
+    GlassSurface(
+        tier = GlassTier.Card,
+        shape = RoundedCornerShape(14.dp),
+        elevation = 0.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RaySpinner(
-                    color = scheme.primary,
-                    modifier = Modifier.size(16.dp),
-                    diameter = 16.dp,
-                    strokeWidth = 1.7.dp,
+            ThinkingOrb(
+                color = scheme.primary,
+                size = 20.dp,
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    packText("chat.workingNow", "{label} 正在工作")
+                        .replace("{label}", label),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.width(9.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        packText("chat.workingNow", "{label} 正在工作")
-                            .replace("{label}", label),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = scheme.onSurfaceVariant.copy(alpha = 0.8f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(1.dp))
-                    ShimmerText(
-                        text = caption,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = scheme.onSurfaceVariant,
-                    )
-                }
-                if (seconds > 0L) {
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "${seconds}s",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = scheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        maxLines = 1,
-                    )
-                }
+                Spacer(Modifier.height(1.dp))
+                ShimmerText(
+                    text = caption,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = scheme.onSurface,
+                )
+            }
+            if (seconds > 0L) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "${seconds}s",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant.copy(alpha = 0.78f),
+                    maxLines = 1,
+                )
             }
         }
     }
@@ -9250,39 +9434,48 @@ private fun StatusBar(status: String, extensionStatuses: Map<String, String>) {
     val extras = extensionStatuses.values.filter { it.isNotBlank() && it != activity }
     val label = (listOf(activity) + extras).filter { it.isNotBlank() }.joinToString(" · ")
     val chrome = LocalUiPack.current.layout.chrome
-    val pillColor = packColor(chrome.statusBackground)
-    Row(
-        Modifier
-            .padding(horizontal = 14.dp, vertical = 5.dp)
-            .clip(CircleShape)
-            .background(pillColor.copy(alpha = chrome.statusBackgroundAlpha))
-            .padding(
-                horizontal = chrome.statusPaddingH.dp,
-                vertical = chrome.statusPaddingV.dp,
-            ),
-        verticalAlignment = Alignment.CenterVertically,
+    GlassSurface(
+        tier = GlassTier.Pill,
+        shape = CircleShape,
+        elevation = 2.dp,
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
     ) {
-        if (activity.isNotBlank()) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(
-                    (if (chrome.statusSpinnerSize > 0) chrome.statusSpinnerSize else 11).dp,
-                ),
-                strokeWidth = 1.5.dp,
-                color = packColor(chrome.statusSpinnerColor),
-            )
-            Spacer(Modifier.width(9.dp))
-        }
-        Text(
-            label,
-            style = if (chrome.statusSize > 0) {
-                MaterialTheme.typography.labelSmall.copy(fontSize = chrome.statusSize.sp)
+        Row(
+            Modifier.padding(
+                horizontal = chrome.statusPaddingH.coerceAtLeast(12).dp,
+                vertical = chrome.statusPaddingV.coerceAtLeast(5).dp,
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (activity.isNotBlank()) {
+                ThinkingOrb(
+                    color = packColor(chrome.statusSpinnerColor),
+                    size = 14.dp,
+                )
+                Spacer(Modifier.width(8.dp))
+                ShimmerText(
+                    text = label,
+                    style = if (chrome.statusSize > 0) {
+                        MaterialTheme.typography.labelSmall.copy(fontSize = chrome.statusSize.sp)
+                    } else {
+                        MaterialTheme.typography.labelSmall
+                    },
+                    color = packColor(chrome.statusColor),
+                )
             } else {
-                MaterialTheme.typography.labelSmall
-            },
-            color = packColor(chrome.statusColor),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+                Text(
+                    label,
+                    style = if (chrome.statusSize > 0) {
+                        MaterialTheme.typography.labelSmall.copy(fontSize = chrome.statusSize.sp)
+                    } else {
+                        MaterialTheme.typography.labelSmall
+                    },
+                    color = packColor(chrome.statusColor),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 

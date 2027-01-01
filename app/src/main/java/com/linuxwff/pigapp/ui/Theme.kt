@@ -3,8 +3,10 @@ package com.linuxwff.pigapp.ui
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
@@ -112,7 +114,7 @@ private fun pigTypography(pack: UiPack): Typography {
     )
 }
 
-/** Theme comes from the hot-reloaded UI pack; defaults match examples/ui-pack. */
+/** Theme comes from the hot-reloaded UI pack; defaults match Mist Glass. */
 @Composable
 fun PigTheme(
     pack: UiPack,
@@ -120,15 +122,59 @@ fun PigTheme(
     content: @Composable () -> Unit,
 ) {
     val t = pack.theme
+    val isLight = t.background.luminance() > 0.5f
     val onPrimary = t.onPrimary
-        ?: if (t.primary.luminance() > 0.55f) Color(0xFF0B0A12) else Color.White
+        ?: if (t.primary.luminance() > 0.55f) Color(0xFF121C34) else Color.White
     val onSecondary = t.onSecondary
-        ?: if (t.secondary.luminance() > 0.55f) Color(0xFF00202A) else Color.White
+        ?: if (t.secondary.luminance() > 0.55f) Color(0xFF1A1610) else Color.White
     val onAccent = t.onAccent
-        ?: if (t.accent.luminance() > 0.55f) Color(0xFF04131A) else Color.White
-    CompositionLocalProvider(LocalUiPack provides pack, LocalLang provides lang) {
-    MaterialTheme(
-        colorScheme = darkColorScheme(
+        ?: if (t.accent.luminance() > 0.55f) Color(0xFF0A1D15) else Color.White
+    val resolvedOutline = t.outline ?: t.textMuted.copy(alpha = if (isLight) 0.35f else 0.4f)
+    val resolvedOutlineVariant = t.outlineVariant ?: t.textMuted.copy(alpha = 0.18f)
+    val surfaces = remember(t.background, t.surface, t.surfaceVariant, t.primary, t.accent, resolvedOutline) {
+        PigSurfaceTokens.derive(
+            background = t.background,
+            surface = t.surface,
+            surfaceVariant = t.surfaceVariant,
+            primary = t.primary,
+            tertiary = t.accent,
+            outline = resolvedOutline,
+        )
+    }
+    val colorScheme = if (isLight) {
+        lightColorScheme(
+            primary = t.primary,
+            onPrimary = onPrimary,
+            primaryContainer = t.primary.copy(alpha = 0.16f).compositeOver(t.background),
+            onPrimaryContainer = t.text,
+            secondary = t.secondary,
+            onSecondary = onSecondary,
+            secondaryContainer = t.secondary.copy(alpha = 0.14f).compositeOver(t.background),
+            onSecondaryContainer = t.text,
+            tertiary = t.accent,
+            onTertiary = onAccent,
+            tertiaryContainer = t.accent.copy(alpha = 0.14f).compositeOver(t.background),
+            onTertiaryContainer = t.text,
+            background = t.background,
+            onBackground = t.text,
+            surface = t.surface,
+            onSurface = t.text,
+            surfaceVariant = t.surfaceVariant,
+            onSurfaceVariant = t.textMuted,
+            surfaceContainer = t.surface,
+            surfaceContainerHigh = t.surfaceVariant,
+            surfaceContainerHighest = t.surfaceVariant,
+            surfaceBright = t.surface,
+            surfaceDim = t.background,
+            outline = resolvedOutline,
+            outlineVariant = resolvedOutlineVariant,
+            error = t.danger,
+            errorContainer = t.danger.copy(alpha = 0.14f).compositeOver(t.background),
+            onErrorContainer = t.text,
+            scrim = t.scrim,
+        )
+    } else {
+        darkColorScheme(
             primary = t.primary,
             onPrimary = onPrimary,
             primaryContainer = t.primary.copy(alpha = 0.22f).compositeOver(t.background),
@@ -152,15 +198,23 @@ fun PigTheme(
             surfaceContainerHighest = t.surfaceVariant,
             surfaceBright = t.surfaceVariant,
             surfaceDim = t.background,
-            outline = t.outline ?: t.textMuted.copy(alpha = 0.4f),
-            outlineVariant = t.outlineVariant ?: t.textMuted.copy(alpha = 0.18f),
+            outline = resolvedOutline,
+            outlineVariant = resolvedOutlineVariant,
             error = t.danger,
             errorContainer = t.danger.copy(alpha = 0.16f).compositeOver(t.background),
             onErrorContainer = t.text,
             scrim = t.scrim,
-        ),
-        typography = pigTypography(pack),
-        content = content,
-    )
+        )
+    }
+    CompositionLocalProvider(
+        LocalUiPack provides pack,
+        LocalLang provides lang,
+        LocalPigSurfaces provides surfaces,
+    ) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = pigTypography(pack),
+            content = content,
+        )
     }
 }
