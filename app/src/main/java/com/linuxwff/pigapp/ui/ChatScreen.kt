@@ -593,14 +593,6 @@ fun PigApp(vm: AppViewModel) {
                             onStop = vm::abort,
                             onPickImages = { imagePicker.launch("image/*") },
                             onRemoveAttachment = vm::removeAttachment,
-                            modelLabel = ui.model.substringAfterLast('/').ifBlank {
-                                if (ui.model.isBlank()) {
-                                    packText("header.modelEmpty", "点击选择模型")
-                                } else {
-                                    ui.model
-                                }
-                            },
-                            onModelClick = vm::openModelPicker,
                         )
                         WidgetPane(ui.widgets, "belowEditor", vm)
                         InlineWindows(ui.windows, "belowComposer", vm)
@@ -8607,8 +8599,6 @@ private fun Composer(
     onStop: () -> Unit,
     onPickImages: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
-    modelLabel: String = "",
-    onModelClick: () -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
     val components = packComponents()
@@ -8791,33 +8781,6 @@ private fun Composer(
                     )
                 }
                 Spacer(Modifier.weight(1f))
-                // Model chip.
-                Row(
-                    Modifier
-                        .clip(chipShape)
-                        .border(1.dp, scheme.outline.copy(alpha = 0.9f), chipShape)
-                        .clickable { onModelClick() }
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        modelLabel.ifBlank {
-                            packText("header.modelEmpty", "点击选择模型")
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = scheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 112.dp),
-                    )
-                    Spacer(Modifier.width(2.dp))
-                    Icon(
-                        packIcon("chevronDown", "down"),
-                        contentDescription = null,
-                        modifier = Modifier.size(12.dp),
-                        tint = scheme.onSurfaceVariant,
-                    )
-                }
                 Spacer(Modifier.width(6.dp))
                 if (busy) {
                     Box(
