@@ -126,7 +126,7 @@ class UiPackEditorSchemaTest {
         // warnings are expected there and are covered by the Robolectric suite.
         val structural = parsed.warnings.filterNot { "不是有效颜色" in it }
         assertTrue("unexpected warnings: $structural", structural.isEmpty())
-        assertEquals(18, pack?.theme?.cornerRadius)
+        assertEquals(UiTheme().cornerRadius, pack?.theme?.cornerRadius)
         assertEquals(15, pack?.types?.body)
         assertEquals("collapsed", pack?.layout?.toolCards)
         assertEquals(6, pack?.layout?.composerMaxLines)
