@@ -408,7 +408,10 @@
     "failedCount": "{count} 失败",
     "done": "完成",
     "running": "进行中",
-    "failed": "失败"
+    "failed": "失败",
+    "expand": "展开任务",
+    "collapse": "收起任务",
+    "dismiss": "隐藏任务"
   },
   "rec": {
     "confidence": "置信度",

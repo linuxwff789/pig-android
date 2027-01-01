@@ -966,8 +966,11 @@
     "failed": "插件市场操作失败"
   },
   "task": {
+    "collapse": "收起任务",
+    "dismiss": "隐藏任务",
     "done": "完成",
     "doneCount": "{count} 完成",
+    "expand": "展开任务",
     "failed": "失败",
     "failedCount": "{count} 失败",
     "header": "任务 · {count} 项",

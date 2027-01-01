@@ -1,10 +1,12 @@
 package com.linuxwff.pigapp.ui
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -52,7 +54,13 @@ data class TaskRowState(
  * a fake: every row maps to something the agent really did.
  */
 @Composable
-fun TaskRowsCard(rows: List<TaskRowState>, modifier: Modifier = Modifier) {
+fun TaskRowsCard(
+    rows: List<TaskRowState>,
+    modifier: Modifier = Modifier,
+    collapsed: Boolean = false,
+    onToggle: () -> Unit = {},
+    onDismiss: () -> Unit = {},
+) {
     if (rows.isEmpty()) return
     val scheme = MaterialTheme.colorScheme
     val theme = packTheme()
@@ -60,16 +68,24 @@ fun TaskRowsCard(rows: List<TaskRowState>, modifier: Modifier = Modifier) {
     val done = rows.count { it.state == "done" }
     val running = rows.count { it.state == "running" }
     val failed = rows.count { it.state == "failed" }
+    val collapseLabel = if (collapsed) {
+        packText("task.expand", "展开任务")
+    } else {
+        packText("task.collapse", "收起任务")
+    }
     Surface(
         color = scheme.surface,
         shape = RoundedCornerShape(radius.dp),
         border = androidx.compose.foundation.BorderStroke(1.dp, scheme.outline.copy(alpha = 0.9f)),
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize(),
     ) {
         Column {
             Row(
                 Modifier
                     .fillMaxWidth()
+                    .clickable(onClickLabel = collapseLabel) { onToggle() }
                     .padding(horizontal = 11.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -104,7 +120,42 @@ fun TaskRowsCard(rows: List<TaskRowState>, modifier: Modifier = Modifier) {
                         style = MaterialTheme.typography.labelSmall,
                         color = scheme.tertiary,
                     )
+                    Spacer(Modifier.width(4.dp))
                 }
+                Icon(
+                    packIcon(if (collapsed) "chevronDown" else "chevronUp", if (collapsed) "down" else "up"),
+                    contentDescription = collapseLabel,
+                    modifier = Modifier.size(15.dp),
+                    tint = scheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(2.dp))
+                Icon(
+                    packIcon("close", "close"),
+                    contentDescription = packText("task.dismiss", "隐藏任务"),
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .clickable(onClickLabel = packText("task.dismiss", "隐藏任务")) { onDismiss() }
+                        .padding(3.dp),
+                    tint = scheme.onSurfaceVariant,
+                )
+            }
+            if (collapsed) {
+                val current = rows.firstOrNull { it.state == "running" }
+                    ?: rows.firstOrNull { it.state != "done" }
+                if (current != null) {
+                    Text(
+                        current.title,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 11.dp, end = 11.dp, bottom = 8.dp),
+                    )
+                }
+                return@Column
             }
             rows.forEach { row ->
                 Box(

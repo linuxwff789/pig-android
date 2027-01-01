@@ -966,8 +966,11 @@
     "failed": "Plugin market request failed"
   },
   "task": {
+    "collapse": "Collapse tasks",
+    "dismiss": "Hide tasks",
     "done": "Done",
     "doneCount": "{count} done",
+    "expand": "Expand tasks",
     "failed": "Failed",
     "failedCount": "{count} failed",
     "header": "Tasks · {count}",

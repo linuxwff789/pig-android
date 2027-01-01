@@ -5522,6 +5522,15 @@ private fun MessageList(
             taskRowsFrom(messages)
         }
     }
+    // The card can be collapsed and closed like any other card. A close is
+    // remembered as a signature of the rows it was closed on, so new work
+    // (a different plan / new tool call) brings the card back instead of
+    // staying hidden for the rest of the session.
+    var taskRowsCollapsed by rememberSaveable { mutableStateOf(false) }
+    val lastTaskRowsSignature = remember(taskRows) {
+        taskRows.joinToString("|") { it.title + ":" + it.state }
+    }
+    var taskRowsDismissed by rememberSaveable { mutableStateOf("") }
 
     // Follow new output only while the reader is parked at the bottom. Only a
     // real drag from the user pauses following. Watching isScrollInProgress
@@ -6010,10 +6019,13 @@ private fun MessageList(
                 }
                 }
             }
-            if (taskRows.isNotEmpty()) {
+            if (taskRows.isNotEmpty() && taskRowsDismissed != lastTaskRowsSignature) {
                 item(key = "taskRows") {
                     TaskRowsCard(
                         rows = taskRows,
+                        collapsed = taskRowsCollapsed,
+                        onToggle = { taskRowsCollapsed = !taskRowsCollapsed },
+                        onDismiss = { taskRowsDismissed = lastTaskRowsSignature },
                         modifier = Modifier.padding(horizontal = 0.dp, vertical = 2.dp),
                     )
                 }
