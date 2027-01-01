@@ -1,5 +1,6 @@
 package com.linuxwff.pigapp.ui
 
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -214,7 +215,10 @@ fun PigTheme(
         MaterialTheme(
             colorScheme = colorScheme,
             typography = pigTypography(pack),
-            content = content,
-        )
+        ) {
+            CompositionLocalProvider(LocalContentColor provides colorScheme.onBackground) {
+                content()
+            }
+        }
     }
 }

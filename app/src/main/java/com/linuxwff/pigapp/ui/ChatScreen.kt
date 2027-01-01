@@ -210,6 +210,7 @@ fun PigApp(vm: AppViewModel) {
                     modifier = Modifier.width(ui.uiPack.layout.sidebarWidthDp.dp),
                     drawerShape = RoundedCornerShape(drawerCorner.dp),
                     drawerContainerColor = Color.Transparent,
+                    drawerContentColor = MaterialTheme.colorScheme.onBackground,
                 ) {
                     Box(
                         Modifier
@@ -251,6 +252,7 @@ fun PigApp(vm: AppViewModel) {
             PigBackdrop(busy = ui.busy) {
             Scaffold(
                 containerColor = Color.Transparent,
+                contentColor = MaterialTheme.colorScheme.onBackground,
                 snackbarHost = {
                     SnackbarHost(snackbar) { data ->
                         val chrome = LocalUiPack.current.layout.chrome

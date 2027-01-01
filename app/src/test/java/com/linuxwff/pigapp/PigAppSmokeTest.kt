@@ -1,6 +1,9 @@
 package com.linuxwff.pigapp
 
 import android.app.Application
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -200,5 +203,36 @@ class PigAppSmokeTest {
         val reply = compose.onNodeWithText("assistant reply").fetchSemanticsNode().boundsInRoot.top
         assertTrue("notice should follow its question", question < notice)
         assertTrue("notice should precede the answer", notice < reply)
+    }
+
+    @Test
+    fun darkAndLightThemesProvideReadableContentColor() {
+        var darkInk = Color.Unspecified
+        var lightInk = Color.Unspecified
+        val darkPack = UiPack(
+            theme = UiTheme(
+                background = Color(0xFF1C1F28),
+                surface = Color(0xFF232730),
+                text = Color(0xFFE6E9F0),
+            ),
+        )
+        val lightPack = UiPack(
+            theme = UiTheme(
+                background = Color(0xFFF0F4FD),
+                surface = Color(0xFFFBFCFF),
+                text = Color(0xFF1E232E),
+            ),
+        )
+        compose.setContent {
+            PigTheme(darkPack, I18n.ZH) {
+                darkInk = LocalContentColor.current
+            }
+            PigTheme(lightPack, I18n.ZH) {
+                lightInk = LocalContentColor.current
+            }
+        }
+        compose.waitForIdle()
+        assertTrue("dark theme content color must be light, got $darkInk", darkInk.luminance() > 0.6f)
+        assertTrue("light theme content color must be dark, got $lightInk", lightInk.luminance() < 0.2f)
     }
 }

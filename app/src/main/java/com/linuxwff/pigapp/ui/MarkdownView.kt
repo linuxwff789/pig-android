@@ -275,6 +275,7 @@ private fun CollapsibleCode(
                         remember(shown, highlightQuery) {
                             buildAnnotatedString { appendHighlighted(shown, highlightQuery) }
                         },
+                        color = scheme.onSurface,
                         fontFamily = packCodeFont(),
                         fontSize = 12.sp,
                         lineHeight = 18.sp,

@@ -15,7 +15,10 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -200,7 +203,11 @@ fun PigBackdrop(
                 center = Offset(size.width * 0.08f, size.height * 0.88f),
             )
         }
-        content()
+        CompositionLocalProvider(
+            LocalContentColor provides MaterialTheme.colorScheme.onBackground,
+        ) {
+            content()
+        }
     }
 }
 
@@ -220,6 +227,7 @@ fun GlassSurface(
         GlassTier.Pill -> 2.dp
     },
     fillOverride: Color? = null,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
     borderColor: Color? = null,
     borderWidth: Dp = 0.75.dp,
     onClick: (() -> Unit)? = null,
@@ -259,8 +267,11 @@ fun GlassSurface(
                 )
             }
             .border(borderWidth, hairline, shape),
-        content = content,
-    )
+    ) {
+        CompositionLocalProvider(LocalContentColor provides contentColor) {
+            content()
+        }
+    }
 }
 
 /**

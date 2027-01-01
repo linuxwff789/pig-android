@@ -1631,6 +1631,7 @@ private fun MessageRow(
                             bodyText,
                             modifier = Modifier.fillMaxWidth(),
                             style = MaterialTheme.typography.bodyLarge,
+                            color = scheme.onBackground,
                         )
                     } else {
                         AssistantMarkdown(
