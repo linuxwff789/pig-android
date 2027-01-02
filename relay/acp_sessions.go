@@ -20,7 +20,7 @@ import (
 const (
 	acpSyncTTL              = 15 * time.Second
 	dshInlineHydrateMaxSize = 512 * 1024
-	currentACPMirrorRev     = 2
+	currentACPMirrorRev     = 3
 )
 
 type acpSessionHeader struct {
@@ -1099,11 +1099,12 @@ func (s *session) hydrateDSHFromZstd(mirrorPath, sessionID, zstdPath, fallbackCW
 // into metadata + PiG-compatible message frames.
 func convertDSHV4Stream(r io.Reader) (dshMeta, []frame, error) {
 	var (
-		meta      dshMeta
-		msgs      []frame
-		seenUsers = map[string]bool{}
-		toolNames = map[string]string{}
-		toolArgs  = map[string]json.RawMessage{}
+		meta        dshMeta
+		msgs        []frame
+		seenUsers   = map[string]bool{}
+		toolNames   = map[string]string{}
+		toolArgs    = map[string]json.RawMessage{}
+		stepStartMs int64
 	)
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 32*1024*1024)
@@ -1147,6 +1148,10 @@ func convertDSHV4Stream(r io.Reader) (dshMeta, []frame, error) {
 				if d.ReasoningEffort != "" {
 					meta.Thinking = d.ReasoningEffort
 				}
+			}
+		case "step/start":
+			if rec.Time > 0 {
+				stepStartMs = rec.Time
 			}
 		case "request/context":
 			var d struct {
@@ -1237,6 +1242,9 @@ func convertDSHV4Stream(r io.Reader) (dshMeta, []frame, error) {
 					"stopReason": "stop",
 					"timestamp":  ts,
 					"content":    blocks,
+				}
+				if stepStartMs > 0 && rec.Time > stepStartMs {
+					msg["durationMs"] = rec.Time - stepStartMs
 				}
 				if d.Usage != nil && (d.Usage.InputTokens > 0 || d.Usage.OutputTokens > 0 || d.Usage.TotalTokens > 0 || d.Usage.CacheReadTokens > 0) {
 					totalTok := d.Usage.TotalTokens

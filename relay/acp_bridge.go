@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,6 +101,10 @@ type acpBridge struct {
 	turnSeq              int
 	turnStartAt          time.Time
 	stepStartAt          time.Time
+	firstTokAt           time.Time
+	lastSpeedEmitAt      time.Time
+	turnEstOutTokens     float64
+	turnUsageApplied     bool
 	turnInputTokens      int64
 	turnOutputTokens     int64
 	turnCacheReadTokens  int64
@@ -186,15 +191,17 @@ func (s *session) startACPAgent(backend, path string, load bool) (*agentProc, er
 	b.canFork = client.initCaps.CanFork
 	b.canClose = client.initCaps.CanClose
 
-	client.SetHandlers(
-		b.onNotify,
-		b.onRequest,
-		func(line string) {
-			a.rememberStderr(line)
-			s.emitLog(backend, logLevel(line), line)
-			log.Printf("%s stderr: %s", backend, line)
-		},
-	)
+	if !s.hasBusyBackendAgent(backend) {
+		client.SetHandlers(
+			b.onNotify,
+			b.onRequest,
+			func(line string) {
+				a.rememberStderr(line)
+				s.emitLog(backend, logLevel(line), line)
+				log.Printf("%s stderr: %s", backend, line)
+			},
+		)
+	}
 
 	if err := b.initialize(ctx, path, load); err != nil {
 		return nil, err
@@ -229,6 +236,8 @@ func (b *acpBridge) openOrResumeSession(ctx context.Context, path string) error 
 	b.mu.Unlock()
 
 	if savedID != "" && b.canResume {
+		b.client.RegisterSessionListener(savedID, b.onNotify)
+		b.client.RegisterSessionRequestListener(savedID, b.onRequest)
 		raw, err := b.client.Call(ctx, "session/resume", map[string]any{
 			"sessionId":  savedID,
 			"cwd":        sessionCwd,
@@ -255,6 +264,8 @@ func (b *acpBridge) openOrResumeSession(ctx context.Context, path string) error 
 			}
 			return nil
 		}
+		b.client.UnregisterSessionListener(savedID)
+		b.client.UnregisterSessionRequestListener(savedID)
 		logf("%s session/resume(%s) fallback to new: %v", b.backend, savedID, err)
 	}
 	// Backend could not resume the old remote id; open a fresh ACP session
@@ -317,7 +328,16 @@ func (b *acpBridge) applySessionMetadata(raw json.RawMessage) {
 	}
 	b.mu.Lock()
 	if resp.SessionID != "" {
+		oldSID := b.acpSessionID
 		b.acpSessionID = resp.SessionID
+		if b.client != nil {
+			if oldSID != "" && oldSID != resp.SessionID {
+				b.client.UnregisterSessionListener(oldSID)
+				b.client.UnregisterSessionRequestListener(oldSID)
+			}
+			b.client.RegisterSessionListener(resp.SessionID, b.onNotify)
+			b.client.RegisterSessionRequestListener(resp.SessionID, b.onRequest)
+		}
 	}
 	if resp.Modes != nil && len(resp.Modes.AvailableModes) > 0 {
 		b.modes = append([]acpModeInfo(nil), resp.Modes.AvailableModes...)
@@ -537,6 +557,9 @@ func (b *acpBridge) applyConfigOptionsLocked(opts []acpConfigOption) {
 }
 
 func (b *acpBridge) emit(v any) {
+	if b == nil || b.session == nil || b.agent == nil {
+		return
+	}
 	payload, err := json.Marshal(v)
 	if err != nil {
 		return
@@ -560,6 +583,10 @@ func (b *acpBridge) closeCurrentACPSession() {
 	canClose := b.canClose
 	client := b.client
 	b.mu.Unlock()
+	if client != nil && sid != "" {
+		client.UnregisterSessionListener(sid)
+		client.UnregisterSessionRequestListener(sid)
+	}
 	if !canClose || sid == "" || client == nil || client.stopping.Load() {
 		return
 	}
@@ -580,10 +607,8 @@ func (b *acpBridge) stop() {
 	}
 	b.closeCurrentACPSession()
 	// Keep the shared per-backend warm acpClient alive in the pool so switching
-	// sessions or backends never spawns redundant child processes.
-	if b.client != nil {
-		b.client.SetHandlers(nil, nil, nil)
-	}
+	// sessions or backends never spawns redundant child processes. Do not wipe
+	// the client's default handlers if another session is actively using it.
 }
 
 func (b *acpBridge) isStopping() bool {
@@ -1167,6 +1192,10 @@ func (b *acpBridge) runOnePromptTurn(text string, images []acpPromptImage) (abor
 	b.turnSeq++
 	b.turnStartAt = time.Now()
 	b.stepStartAt = b.turnStartAt
+	b.firstTokAt = time.Time{}
+	b.lastSpeedEmitAt = time.Time{}
+	b.turnEstOutTokens = 0
+	b.turnUsageApplied = false
 	b.turnInputTokens = 0
 	b.turnOutputTokens = 0
 	b.turnCacheReadTokens = 0
@@ -1255,7 +1284,12 @@ func (b *acpBridge) runOnePromptTurn(text string, images []acpPromptImage) (abor
 		"prompt":    acpBlocks,
 	})
 	if len(rawResp) > 0 {
-		b.applyUsagePayload(rawResp)
+		b.mu.Lock()
+		alreadyApplied := b.turnUsageApplied
+		b.mu.Unlock()
+		if !alreadyApplied {
+			b.applyUsagePayload(rawResp)
+		}
 	}
 
 	b.mu.Lock()
@@ -1327,6 +1361,9 @@ func (b *acpBridge) finalizeAssistantIfOpen(promptErr error, cancelled bool) {
 	if startAt.IsZero() {
 		startAt = b.turnStartAt
 	}
+	firstTok := b.firstTokAt
+	turnStart := b.turnStartAt
+	estOut := b.turnEstOutTokens
 	inTok := b.turnInputTokens
 	outTok := b.turnOutputTokens
 	cacheR := b.turnCacheReadTokens
@@ -1355,12 +1392,27 @@ func (b *acpBridge) finalizeAssistantIfOpen(promptErr error, cancelled bool) {
 	if text != "" {
 		content = append(content, frame{"type": "text", "text": text})
 	}
+	genStart := firstTok
+	if genStart.IsZero() {
+		genStart = startAt
+	}
 	durMs := int64(0)
-	if !startAt.IsZero() {
-		durMs = time.Since(startAt).Milliseconds()
+	if !genStart.IsZero() {
+		durMs = time.Since(genStart).Milliseconds()
 		if durMs < 1 {
 			durMs = 1
 		}
+	}
+	// If the ACP backend did not report outputTokens (e.g. DSH ACP), fall back
+	// to the streaming token estimate so per-turn TPS & tok counters still work.
+	reportedOut := outTok
+	estimated := false
+	if reportedOut <= 0 && estOut > 0 {
+		reportedOut = int64(math.Round(estOut))
+		if reportedOut < 1 {
+			reportedOut = 1
+		}
+		estimated = true
 	}
 	msg := frame{
 		"id":         aid,
@@ -1369,14 +1421,14 @@ func (b *acpBridge) finalizeAssistantIfOpen(promptErr error, cancelled bool) {
 		"content":    content,
 		"durationMs": durMs,
 	}
-	if inTok > 0 || outTok > 0 || cacheR > 0 || cacheW > 0 || ctxTok > 0 || turnCost > 0 {
+	if inTok > 0 || reportedOut > 0 || cacheR > 0 || cacheW > 0 || ctxTok > 0 || turnCost > 0 {
 		totalTok := int64(ctxTok)
 		if totalTok == 0 {
-			totalTok = inTok + outTok + cacheR + cacheW
+			totalTok = inTok + reportedOut + cacheR + cacheW
 		}
 		u := frame{
 			"input":       inTok,
-			"output":      outTok,
+			"output":      reportedOut,
 			"cacheRead":   cacheR,
 			"cacheWrite":  cacheW,
 			"totalTokens": totalTok,
@@ -1385,6 +1437,27 @@ func (b *acpBridge) finalizeAssistantIfOpen(promptErr error, cancelled bool) {
 			u["cost"] = frame{"total": turnCost}
 		}
 		msg["usage"] = u
+	}
+	if reportedOut > 0 && durMs > 0 {
+		tps := float64(reportedOut) * 1000.0 / float64(durMs)
+		prefix := ""
+		if estimated {
+			prefix = "~"
+		}
+		ttftPart := ""
+		if !turnStart.IsZero() && !firstTok.IsZero() && firstTok.After(turnStart) {
+			ttftMs := firstTok.Sub(turnStart).Milliseconds()
+			if ttftMs > 0 {
+				ttftPart = fmt.Sprintf(" · TTFT %s", formatSpeedMs(ttftMs))
+			}
+		}
+		statusText := fmt.Sprintf("⏱ %s%s tok/s · %d tok%s", prefix, formatSpeedRate(tps), reportedOut, ttftPart)
+		b.emit(frame{
+			"type":       "extension_ui_request",
+			"method":     "setStatus",
+			"statusKey":  "model-speed",
+			"statusText": statusText,
+		})
 	}
 	if errMsg != "" {
 		msg["stopReason"] = "error"
@@ -1422,7 +1495,7 @@ func (b *acpBridge) applyUsagePayload(raw json.RawMessage) {
 		}
 	}
 
-	var inTok, outTok, cacheR, cacheW int64
+	var inTok, outTok, thoughtTok, cacheR, cacheW int64
 	var ctxUsed, ctxWin int
 	var cost float64
 	for _, m := range candidates {
@@ -1432,10 +1505,13 @@ func (b *acpBridge) applyUsagePayload(raw json.RawMessage) {
 		if v := jsonInt64(m, "outputTokens", "output_tokens", "output", "completionTokens", "completion_tokens"); v > 0 && outTok == 0 {
 			outTok = v
 		}
-		if v := jsonInt64(m, "cacheReadTokens", "cache_read_tokens", "cacheRead", "cachedInputTokens", "cached_input_tokens"); v > 0 && cacheR == 0 {
+		if v := jsonInt64(m, "thoughtTokens", "thought_tokens", "reasoningTokens", "reasoning_tokens"); v > 0 && thoughtTok == 0 {
+			thoughtTok = v
+		}
+		if v := jsonInt64(m, "cacheReadTokens", "cachedReadTokens", "cache_read_tokens", "cacheRead", "cachedInputTokens", "cached_input_tokens"); v > 0 && cacheR == 0 {
 			cacheR = v
 		}
-		if v := jsonInt64(m, "cacheWriteTokens", "cache_write_tokens", "cacheWrite"); v > 0 && cacheW == 0 {
+		if v := jsonInt64(m, "cacheWriteTokens", "cachedWriteTokens", "cache_write_tokens", "cacheWrite"); v > 0 && cacheW == 0 {
 			cacheW = v
 		}
 		if v := jsonInt64(m, "used", "contextTokens", "context_tokens"); v > 0 && ctxUsed == 0 {
@@ -1453,10 +1529,16 @@ func (b *acpBridge) applyUsagePayload(raw json.RawMessage) {
 			}
 		}
 	}
+	if thoughtTok > 0 && outTok < thoughtTok {
+		outTok += thoughtTok
+	}
 	if inTok == 0 && outTok == 0 && cacheR == 0 && cacheW == 0 && ctxUsed == 0 && ctxWin == 0 && cost == 0 {
 		return
 	}
 	b.mu.Lock()
+	if inTok > 0 || outTok > 0 || cacheR > 0 || cacheW > 0 {
+		b.turnUsageApplied = true
+	}
 	b.stats.inputTokens += inTok
 	b.stats.outputTokens += outTok
 	b.stats.cacheReadTokens += cacheR
@@ -1548,6 +1630,61 @@ func splitNonEmptyLines(s string) []string {
 	}
 	s = strings.TrimSuffix(s, "\n")
 	return strings.Split(s, "\n")
+}
+
+// estimateStreamTokens mirrors pigkit/model-speed's lightweight token counter:
+// CJK/full-width runes ~1 token, ASCII/Latin ~0.25 token.
+func estimateStreamTokens(text string) float64 {
+	var tok float64
+	for _, r := range text {
+		if r > 0x2e80 {
+			tok += 1.0
+		} else {
+			tok += 0.25
+		}
+	}
+	return tok
+}
+
+func formatSpeedRate(tps float64) string {
+	if math.IsNaN(tps) || math.IsInf(tps, 0) || tps <= 0 {
+		return "0"
+	}
+	if tps >= 100 {
+		return fmt.Sprintf("%.0f", tps)
+	}
+	return fmt.Sprintf("%.1f", tps)
+}
+
+func formatSpeedMs(ms int64) string {
+	if ms >= 1000 {
+		return fmt.Sprintf("%.1fs", float64(ms)/1000.0)
+	}
+	return fmt.Sprintf("%dms", ms)
+}
+
+// recordStreamTokensLocked updates live TPS tracking and returns a formatted
+// `model-speed` status line at most once every 250ms while streaming.
+func (b *acpBridge) recordStreamTokensLocked(delta string) string {
+	now := time.Now()
+	if b.firstTokAt.IsZero() {
+		b.firstTokAt = now
+	}
+	b.turnEstOutTokens += estimateStreamTokens(delta)
+	if !b.lastSpeedEmitAt.IsZero() && now.Sub(b.lastSpeedEmitAt) < 250*time.Millisecond {
+		return ""
+	}
+	genMs := now.Sub(b.firstTokAt).Milliseconds()
+	if genMs < 80 {
+		return ""
+	}
+	b.lastSpeedEmitAt = now
+	tps := b.turnEstOutTokens * 1000.0 / float64(genMs)
+	tokCount := int64(math.Round(b.turnEstOutTokens))
+	if tokCount < 1 {
+		tokCount = 1
+	}
+	return fmt.Sprintf("⏱ ~%s tok/s · %d tok", formatSpeedRate(tps), tokCount)
 }
 
 func (b *acpBridge) finishActiveTool(toolCallID, title string, isErr bool) {
@@ -1646,6 +1783,15 @@ func (b *acpBridge) onNotify(method string, params json.RawMessage) {
 	if json.Unmarshal(params, &env) != nil || len(env.Update) == 0 {
 		return
 	}
+	// Strictly isolate notifications by sessionId so a parked/background ACP
+	// session's chunks can never leak into a newly opened session on the same
+	// shared acpClient.
+	b.mu.Lock()
+	mySID := b.acpSessionID
+	b.mu.Unlock()
+	if env.SessionID != "" && mySID != "" && env.SessionID != mySID {
+		return
+	}
 	var kind struct {
 		SessionUpdate string `json:"sessionUpdate"`
 	}
@@ -1665,6 +1811,7 @@ func (b *acpBridge) onNotify(method string, params json.RawMessage) {
 			b.mu.Lock()
 			b.ensureAssistantOpenLocked()
 			b.assistantText.WriteString(u.Content.Text)
+			speedLine := b.recordStreamTokensLocked(u.Content.Text)
 			b.mu.Unlock()
 			b.emit(frame{
 				"type": "message_update",
@@ -1673,6 +1820,14 @@ func (b *acpBridge) onNotify(method string, params json.RawMessage) {
 					"delta": u.Content.Text,
 				},
 			})
+			if speedLine != "" {
+				b.emit(frame{
+					"type":       "extension_ui_request",
+					"method":     "setStatus",
+					"statusKey":  "model-speed",
+					"statusText": speedLine,
+				})
+			}
 		}
 
 	case "agent_thought_chunk":
@@ -1686,6 +1841,7 @@ func (b *acpBridge) onNotify(method string, params json.RawMessage) {
 			b.mu.Lock()
 			b.ensureAssistantOpenLocked()
 			b.assistantThink.WriteString(u.Content.Text)
+			speedLine := b.recordStreamTokensLocked(u.Content.Text)
 			b.mu.Unlock()
 			b.emit(frame{
 				"type": "message_update",
@@ -1694,6 +1850,14 @@ func (b *acpBridge) onNotify(method string, params json.RawMessage) {
 					"delta": u.Content.Text,
 				},
 			})
+			if speedLine != "" {
+				b.emit(frame{
+					"type":       "extension_ui_request",
+					"method":     "setStatus",
+					"statusKey":  "model-speed",
+					"statusText": speedLine,
+				})
+			}
 		}
 
 	case "tool_call":

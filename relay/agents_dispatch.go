@@ -85,6 +85,13 @@ func (s *session) handleAgentFrame(line []byte, typ string, id any, sessionPath 
 					"success": true, "sessionPath": activePath,
 					"data": buildACPStatsFrame(acpSessionStats{}, fallbackWin),
 				})
+			} else if activePath != "" {
+				st := scanACPSessionStats(activePath)
+				_ = s.send(frame{
+					"type": "response", "id": id, "command": "get_session_stats",
+					"success": true, "sessionPath": activePath,
+					"data": buildACPStatsFrame(st, 0),
+				})
 			} else {
 				_ = s.send(frame{
 					"type": "response", "id": id, "command": "get_session_stats",

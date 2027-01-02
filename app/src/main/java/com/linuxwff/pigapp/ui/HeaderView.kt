@@ -558,12 +558,19 @@ private fun headerTextStyle(style: String) = when (style) {
 @Composable
 private fun defaultUsage(ui: AppUiState): String {
     if (ui.contextCompacted) return packText("header.compacted", "已压缩")
-    val percent = ui.contextPercent ?: return ""
-    return if (ui.contextWindow > 0) {
-        "${"%.0f".format(percent)}% · ${headerTokens(ui.contextTokens)}/${headerTokens(ui.contextWindow)}"
-    } else {
-        "${"%.0f".format(percent)}%"
+    val percent = ui.contextPercent
+    if (percent != null) {
+        return if (ui.contextWindow > 0) {
+            "${"%.0f".format(percent)}% · ${headerTokens(ui.contextTokens)}/${headerTokens(ui.contextWindow)}"
+        } else {
+            "${"%.0f".format(percent)}%"
+        }
     }
+    if (ui.contextWindow > 0) {
+        val pct = if (ui.contextTokens > 0) ui.contextTokens * 100.0 / ui.contextWindow else 0.0
+        return "${"%.0f".format(pct)}% · ${headerTokens(ui.contextTokens)}/${headerTokens(ui.contextWindow)}"
+    }
+    return ""
 }
 
 @Composable

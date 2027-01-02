@@ -958,6 +958,7 @@ internal fun AppViewModel.handle(event: JSONObject) {
             )
         }
         "agent_start" -> {
+            if (awaitingNewSession) return
             beginTurnIfNeeded()
             ui = ui.copy(busy = true, status = "thinking")
             // A just-started pig is when the model list becomes readable
@@ -970,8 +971,12 @@ internal fun AppViewModel.handle(event: JSONObject) {
                 requestViewAttach(80)
             }
         }
-        "turn_start" -> ui = ui.copy(status = "working")
+        "turn_start" -> {
+            if (awaitingNewSession) return
+            ui = ui.copy(status = "working")
+        }
         "agent_end", "agent_settled" -> {
+            if (awaitingNewSession) return
             // One line per turn: it says whether the bubble was still marked
             // streaming when the turn closed, which is what tells a dropped
             // message_end apart from a lost agent_end.
@@ -1010,12 +1015,12 @@ internal fun AppViewModel.handle(event: JSONObject) {
                 }
             }
         }
-        "message_start" -> handleMessageStart(event.optJSONObject("message"))
-        "message_update" -> handleMessageUpdate(event)
-        "message_end" -> handleMessageEnd(event.optJSONObject("message"))
-        "tool_execution_start" -> handleToolStart(event)
-        "tool_execution_update" -> handleToolUpdate(event)
-        "tool_execution_end" -> handleToolEnd(event)
+        "message_start" -> if (!awaitingNewSession) handleMessageStart(event.optJSONObject("message"))
+        "message_update" -> if (!awaitingNewSession) handleMessageUpdate(event)
+        "message_end" -> if (!awaitingNewSession) handleMessageEnd(event.optJSONObject("message"))
+        "tool_execution_start" -> if (!awaitingNewSession) handleToolStart(event)
+        "tool_execution_update" -> if (!awaitingNewSession) handleToolUpdate(event)
+        "tool_execution_end" -> if (!awaitingNewSession) handleToolEnd(event)
         "extension_ui_request" -> handleUiRequest(event)
         "thinking_level_changed" -> {
             // pig also changes the level on its own (cycle_thinking_level,
@@ -1544,6 +1549,17 @@ internal fun AppViewModel.handleResponse(event: JSONObject) {
             val reportedBackend = data.optString("backend").trim()
             val reportedModes = parseAgentModes(data.optJSONArray("availableModes"))
             val reportedMode = data.optString("mode").trim()
+            val reportedWin = model?.optInt("contextWindow", 0)?.takeIf { it > 0 }
+                ?: ui.contextWindow
+            val resolvedWindow = effectiveContextWindow(reportedWin, label)
+            val resolvedPercent = when {
+                label.isNotBlank() && ui.contextOverrides[label] != null &&
+                    ui.contextTokens > 0 && effectiveContextWindow(0, label) > 0 ->
+                    ui.contextTokens * 100.0 / effectiveContextWindow(0, label)
+                ui.contextPercent != null -> ui.contextPercent
+                resolvedWindow > 0 -> ui.contextTokens * 100.0 / resolvedWindow
+                else -> null
+            }
             ui = ui.copy(
                 activeBackend = if (reportedBackend.isNotBlank()) reportedBackend else ui.activeBackend,
                 agentMode = if (reportedMode.isNotBlank() || data.has("availableModes")) {
@@ -1565,22 +1581,8 @@ internal fun AppViewModel.handleResponse(event: JSONObject) {
                 // A new session already cleared the list when it opened;
                 // anything on screen here was typed into it.
 
-                contextWindow = effectiveContextWindow(
-                    model?.optInt("contextWindow", ui.contextWindow) ?: ui.contextWindow,
-                    label,
-                ),
-                // A relay without an attached pig still describes the same
-                // session; keep the last known usage instead of showing 0.
-                contextPercent = if (
-                    label.isNotBlank() && ui.contextOverrides[label] != null &&
-                    ui.contextTokens > 0 && effectiveContextWindow(0, label) > 0
-                ) {
-                    // A pinned window must also drive the percentage, even
-                    // when get_session_stats arrived before we knew the model.
-                    ui.contextTokens * 100.0 / effectiveContextWindow(0, label)
-                } else {
-                    ui.contextPercent
-                },
+                contextWindow = resolvedWindow,
+                contextPercent = resolvedPercent,
                 contextTokens = ui.contextTokens,
                 thinkingLevel = data.optString("thinkingLevel", ui.thinkingLevel),
                 pendingMessages = pendingQueued,
@@ -1797,7 +1799,7 @@ internal fun AppViewModel.handleResponse(event: JSONObject) {
             ui = ui.copy(
                 model = "$provider/$id",
                 contextWindow = effectiveContextWindow(
-                    data.optInt("contextWindow", ui.contextWindow),
+                    data.optInt("contextWindow", 0).takeIf { it > 0 } ?: ui.contextWindow,
                     "$provider/$id",
                 ),
             )
@@ -1831,7 +1833,9 @@ internal fun AppViewModel.applySessionStats(data: JSONObject) {
         usage.opt("tokens") != null && usage.opt("tokens") != JSONObject.NULL
     ui = if (hasContext) {
         val tokens = usage!!.optInt("tokens")
-        val actual = usage.optInt("contextWindow", ui.contextWindowActual)
+        val actual = usage.optInt("contextWindow", 0).takeIf { it > 0 }
+            ?: ui.contextWindowActual.takeIf { it > 0 }
+            ?: ui.contextWindow
         val window = effectiveContextWindow(actual, ui.model)
         val override = ui.contextOverrides[ui.model]?.takeIf { it > 0 }
         ui.copy(

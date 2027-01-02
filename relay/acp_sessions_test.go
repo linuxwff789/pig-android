@@ -548,3 +548,134 @@ for line in sys.stdin:
 		t.Fatalf("expected ZERO ACP subprocess spawns on backend switches with cached metadata, got:\n%s", string(raw))
 	}
 }
+
+func TestACPTPSStatusAndDSHDurationMs(t *testing.T) {
+	// Verify AGY cachedReadTokens + thoughtTokens parsing without double-counting.
+	b := &acpBridge{backend: backendAGY}
+	b.turnStartAt = time.Now().Add(-500 * time.Millisecond)
+	b.stepStartAt = b.turnStartAt
+	b.firstTokAt = time.Now().Add(-400 * time.Millisecond)
+	b.applyUsagePayload(json.RawMessage(`{"used":10087,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":10064,"outputTokens":23,"cachedReadTokens":512,"thoughtTokens":21}}}}`))
+	if !b.turnUsageApplied || b.stats.cacheReadTokens != 512 || b.stats.contextWindow != 1048576 || b.turnOutputTokens != 23 {
+		t.Fatalf("unexpected AGY usage state: applied=%v cacheR=%d ctxWin=%d out=%d", b.turnUsageApplied, b.stats.cacheReadTokens, b.stats.contextWindow, b.turnOutputTokens)
+	}
+	if tok := estimateStreamTokens("你好世界 hello world"); tok < 6 {
+		t.Fatalf("expected estimated tokens >= 6, got %v", tok)
+	}
+
+	// Verify DSH v4 step/start -> assistant/message computes durationMs for history TPS.
+	input := strings.Join([]string{
+		`{"type":"session","version":4,"id":"dsh-dur","createdAt":1797907580000,"cwd":"/tmp/ws"}`,
+		`{"type":"step/start","time":1797907581000,"data":{"turn":1,"step":1}}`,
+		`{"type":"assistant/message","time":1797907583500,"data":{"usage":{"inputTokens":200,"outputTokens":250,"totalTokens":450},"message":{"role":"assistant","content":[{"type":"text","text":"fast reply"}]}}}`,
+	}, "\n")
+	_, msgs, err := convertDSHV4Stream(strings.NewReader(input))
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("convertDSHV4Stream: err=%v msgs=%d", err, len(msgs))
+	}
+	if msgs[0]["durationMs"] != int64(2500) {
+		t.Fatalf("expected durationMs=2500, got %+v", msgs[0]["durationMs"])
+	}
+}
+
+func TestACPConcurrentNewSessionWhileBusyNoCrosstalk(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not available")
+	}
+	tmp := t.TempDir()
+	mockBin := filepath.Join(tmp, "mock-acp-concurrent")
+	script := "#!" + py + `
+import json, sys, threading, time
+
+lock = threading.Lock()
+def send(obj):
+    with lock:
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
+
+seq = 0
+def handle_prompt(rid, sid, text):
+    if sid == "s-1":
+        time.sleep(0.15)
+        send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":sid,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"OLD_SESSION_OUTPUT"}}}})
+        time.sleep(0.05)
+        send({"jsonrpc":"2.0","id":rid,"result":{"stopReason":"end_turn"}})
+    else:
+        send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":sid,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"NEW_SESSION_OUTPUT"}}}})
+        send({"jsonrpc":"2.0","id":rid,"result":{"stopReason":"end_turn"}})
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req.get("id")
+    method = req.get("method")
+    if method == "initialize":
+        send({"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{},"close":{}}}}})
+    elif method == "session/new":
+        seq += 1
+        send({"jsonrpc":"2.0","id":rid,"result":{"sessionId":f"s-{seq}","models":{"currentModelId":"m1","availableModels":[{"modelId":"m1","name":"M1"}]}}})
+    elif method == "session/prompt":
+        sid = req["params"]["sessionId"]
+        text = req["params"]["prompt"][0].get("text", "")
+        threading.Thread(target=handle_prompt, args=(rid, sid, text), daemon=True).start()
+    elif method == "session/close":
+        send({"jsonrpc":"2.0","id":rid,"result":{}})
+`
+	if err := os.WriteFile(mockBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	sessionsDir := filepath.Join(tmp, "agent", "sessions")
+	s := newSession("tok", tmp, filepath.Join(tmp, "ui"), sessionsDir, "pig")
+	defer s.stop()
+	s.install.finish()
+	s.backends.mu.Lock()
+	s.backends.cfg.Commands[backendAGY] = mockBin
+	s.backends.mu.Unlock()
+	_ = s.backends.setActiveBackend(backendAGY)
+
+	// Start session 1 and kick off a slow turn.
+	a1, err := s.ensureAgent("", false)
+	if err != nil {
+		t.Fatalf("ensureAgent #1: %v", err)
+	}
+	done1 := make(chan struct{})
+	go func() {
+		a1.acp.handlePrompt("p1", "prompt", "", "slow task", nil)
+		close(done1)
+	}()
+	time.Sleep(30 * time.Millisecond)
+
+	// While session 1 is busy, click "+" (new_session) and run a prompt in session 2!
+	s.handleClientLine([]byte(`{"type":"new_session","id":"n1","backend":"agy"}`))
+	a2, err := s.ensureAgent("", false)
+	if err != nil {
+		t.Fatalf("ensureAgent #2: %v", err)
+	}
+	if a1 == a2 {
+		t.Fatalf("expected distinct agentProc for new session while old is busy")
+	}
+	a2.acp.handlePrompt("p2", "prompt", "", "quick task", nil)
+	<-done1
+
+	// Verify session 1 persisted ONLY OLD_SESSION_OUTPUT and session 2 persisted ONLY NEW_SESSION_OUTPUT!
+	m1, err := scanMessages(a1.acp.sessionFile, 0)
+	if err != nil {
+		t.Fatalf("scanMessages s1: %v", err)
+	}
+	m2, err := scanMessages(a2.acp.sessionFile, 0)
+	if err != nil {
+		t.Fatalf("scanMessages s2: %v", err)
+	}
+	s1Text := fmt.Sprintf("%s", m1)
+	s2Text := fmt.Sprintf("%s", m2)
+	if !strings.Contains(s1Text, "OLD_SESSION_OUTPUT") || strings.Contains(s1Text, "NEW_SESSION_OUTPUT") {
+		t.Fatalf("session 1 crosstalk or missing output: %s", s1Text)
+	}
+	if !strings.Contains(s2Text, "NEW_SESSION_OUTPUT") || strings.Contains(s2Text, "OLD_SESSION_OUTPUT") {
+		t.Fatalf("session 2 crosstalk or missing output: %s", s2Text)
+	}
+}

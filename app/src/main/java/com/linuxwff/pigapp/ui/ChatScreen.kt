@@ -814,7 +814,12 @@ private fun PigHeader(
                                     color = scheme.secondary,
                                 )
                             } else {
-                                contextPercent?.let { percent ->
+                                val effectivePercent = contextPercent ?: if (contextWindow > 0) {
+                                    contextTokens * 100.0 / contextWindow
+                                } else {
+                                    null
+                                }
+                                effectivePercent?.let { percent ->
                                     val usage = if (contextWindow > 0) {
                                         packText(
                                             "header.usage",

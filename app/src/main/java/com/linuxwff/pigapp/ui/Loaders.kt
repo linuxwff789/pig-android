@@ -15,22 +15,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import kotlin.math.cos
-import kotlin.math.sin
 
 /**
- * Eight-ray working spinner, modelled after affectUI's ThinkingLoader.
- *
- * A highlight travels clockwise around the ring; the rays behind it fade out,
- * so the eye reads motion even in a 12 dp icon. Used by the typing pill, the
- * running tool cards and the thinking header so every "still working" surface
- * shares one visual language.
+ * Calm static indicator dot replacing the continuously spinning 8-ray wheel.
  */
 @Composable
 fun RaySpinner(
@@ -39,36 +31,18 @@ fun RaySpinner(
     diameter: Dp = 14.dp,
     strokeWidth: Dp = 1.6.dp,
 ) {
-    val transition = rememberInfiniteTransition(label = "raySpinner")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 800, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "phase",
-    )
     Canvas(modifier.size(diameter)) {
-        val radius = this.size.minDimension / 2f
-        val inner = radius * 0.42f
-        val outer = radius * 0.92f
-        val stroke = strokeWidth.toPx()
-        val head = phase * 8f
-        for (i in 0 until 8) {
-            val angle = Math.toRadians((i * 45).toDouble())
-            val dx = sin(angle).toFloat()
-            val dy = -cos(angle).toFloat()
-            val behind = ((head - i) % 8f + 8f) % 8f
-            val alpha = (1f - behind / 8f).coerceIn(0.18f, 1f)
-            drawLine(
-                color = color.copy(alpha = alpha),
-                start = Offset(center.x + dx * inner, center.y + dy * inner),
-                end = Offset(center.x + dx * outer, center.y + dy * outer),
-                strokeWidth = stroke,
-                cap = StrokeCap.Round,
-            )
-        }
+        val core = (this.size.minDimension * 0.26f).coerceAtLeast(2.2f)
+        drawCircle(
+            color = color.copy(alpha = 0.24f),
+            radius = core * 1.85f,
+            center = center,
+        )
+        drawCircle(
+            color = color.copy(alpha = 0.92f),
+            radius = core,
+            center = center,
+        )
     }
 }
 
