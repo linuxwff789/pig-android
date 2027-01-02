@@ -476,4 +476,89 @@ class BackendSwitchTest {
         )
         assertEquals(listOf("Plan", "⏱ 62.5 tok/s · 210 tok", "GPU"), items)
     }
+
+    @Test
+    fun dshConfigRequestAndResponseUpdateUiState() {
+        val relay = FakeRelay()
+        val vm = AppViewModel(app, relay)
+
+        vm.syncDshFromWeb()
+        assertTrue(vm.ui.dshConfigBusy)
+        val req = relay.last("relay_dsh_config")
+        assertNotNull(req)
+        assertEquals("sync_from_web", req!!.optString("action"))
+
+        relay.emit(
+            JSONObject()
+                .put("type", "relay_dsh_config")
+                .put("id", req.optString("id"))
+                .put("action", "sync_from_web")
+                .put("ok", true)
+                .put("message", "已同步")
+                .put(
+                    "config",
+                    JSONObject()
+                        .put("installed", true)
+                        .put("version", "0.3.0-rc.4")
+                        .put("webProviderCount", 1)
+                        .put("acpProviderCount", 1)
+                        .put("profilesInSync", true)
+                        .put("defaultProvider", "eu")
+                        .put("defaultModel", "wb2api/cn:deepseek-v4.1-flash")
+                        .put("defaultReasoning", "high")
+                        .put(
+                            "providers",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("id", "eu")
+                                    .put("displayName", "eu")
+                                    .put("api", "openai-completions")
+                                    .put("baseUrl", "https://linuxwff.eu.cc/gproxy/v1")
+                                    .put("apiKeyEnv", "EU_API_KEY")
+                                    .put("hasApiKey", true)
+                                    .put("models", JSONArray().put("wb2api/cn:deepseek-v4.1-flash")),
+                            ),
+                        )
+                        .put(
+                            "plugins",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("name", "dsh-infinite-gen-n")
+                                    .put("source", "local")
+                                    .put("enabledInAcp", true)
+                                    .put("enabledInWeb", true),
+                            ),
+                        )
+                        .put(
+                            "mcpServers",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("name", "docs")
+                                    .put("transport", "streamable-http")
+                                    .put("url", "https://docs.example/mcp")
+                                    .put("enabled", true),
+                            ),
+                        )
+                        .put(
+                            "engineParams",
+                            JSONObject()
+                                .put("subagentMaxDepth", 3)
+                                .put("maxParallelToolCalls", 10)
+                                .put("shellTimeoutMs", 90000),
+                        )
+                        .put("agentsMd", "# DSH rules"),
+                ),
+        )
+        idleUntil { !vm.ui.dshConfigBusy && vm.ui.dshConfig != null }
+        val cfg = vm.ui.dshConfig!!
+        assertEquals("0.3.0-rc.4", cfg.version)
+        assertTrue(cfg.profilesInSync)
+        assertEquals(1, cfg.providers.size)
+        assertEquals("eu", cfg.providers.first().id)
+        assertEquals(1, cfg.plugins.size)
+        assertTrue(cfg.plugins.first().enabledInAcp)
+        assertEquals(1, cfg.mcpServers.size)
+        assertEquals(3, cfg.engineParams.subagentMaxDepth)
+        assertEquals("# DSH rules", cfg.agentsMd)
+    }
 }

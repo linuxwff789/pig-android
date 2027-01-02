@@ -1477,3 +1477,110 @@ func TestLogLevelIgnoresBenignGlogInitInfo(t *testing.T) {
 		t.Fatalf("expected real glog E-level error to stay error, got %q", got)
 	}
 }
+
+func TestDSHConfigCRUDProfileSyncAndImport(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	dshHome := filepath.Join(tmp, ".dsh")
+	t.Setenv("DSH_HOME", dshHome)
+
+	// Prepare fake dsh wrapper script
+	binDir := filepath.Join(tmp, "bin")
+	_ = os.MkdirAll(binDir, 0o755)
+	fakeDSH := filepath.Join(binDir, "dsh-termux")
+	_ = os.WriteFile(fakeDSH, []byte("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"0.3.0-rc.4\"; exit 0; fi\nexport EU_API_KEY='secret-eu'\nexec true \"$@\"\n"), 0o755)
+
+	// Seed web profile with eu provider + local plugin
+	webDir := filepath.Join(dshHome, "profiles", "web")
+	acpDir := filepath.Join(dshHome, "profiles", "acp")
+	plDir := filepath.Join(dshHome, "plugins", "my-dsh-plugin")
+	_ = os.MkdirAll(webDir, 0o755)
+	_ = os.MkdirAll(acpDir, 0o755)
+	_ = os.MkdirAll(plDir, 0o755)
+	_ = os.WriteFile(filepath.Join(plDir, "package.json"), []byte(`{"name":"my-dsh-plugin","version":"1.2.3"}`), 0o600)
+	_ = os.WriteFile(filepath.Join(webDir, "package.json"), []byte(`{"name":"dsh-profile-web","private":true,"dependencies":{"my-dsh-plugin":"link:`+plDir+`"},"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-web-app","my-dsh-plugin"]}}}`), 0o600)
+	_ = os.WriteFile(filepath.Join(acpDir, "package.json"), []byte(`{"name":"dsh-profile-acp","private":true,"dependencies":{},"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-acp-app"]}}}`), 0o600)
+	_ = os.WriteFile(filepath.Join(webDir, "cordis.patch.yml"), []byte(`[{"id":"ui-settings-general","config":{"welcomeNoticeVersion":"1"}},{"id":"llm-pi-ai","config":{"providers":{"eu":{"displayName":"eu","api":"openai-completions","baseURL":"https://eu.example/v1","apiKeyEnv":"EU_API_KEY","models":[{"id":"deepseek-v4.1-flash","name":"deepseek-v4.1-flash"}]}}}},{"id":"agent-default-model","config":{"provider":"eu","model":"deepseek-v4.1-flash","reasoningEffort":"high"}}]`), 0o600)
+	_ = os.WriteFile(filepath.Join(acpDir, "cordis.patch.yml"), []byte("[]\n"), 0o600)
+
+	// Seed PiG custom-endpoints.json for import test
+	pigAgentDir := filepath.Join(tmp, ".pig", "agent")
+	_ = os.MkdirAll(pigAgentDir, 0o755)
+	_ = os.WriteFile(filepath.Join(pigAgentDir, "custom-endpoints.json"), []byte(`{"providers":{"custom1":{"baseUrl":"https://api.custom.dev/v1","api":"openai-completions","apiKey":"sk-custom-123","models":["m-a","m-b"]}}}`), 0o600)
+
+	s := newSession("tok", tmp, filepath.Join(tmp, "ui"), filepath.Join(tmp, "sessions"), filepath.Join(tmp, "missing-pig"))
+	defer s.stop()
+	close(s.extReady)
+	s.install.finish()
+	s.backends.mu.Lock()
+	s.backends.cfg.Commands[backendDSH] = fakeDSH
+	s.backends.mu.Unlock()
+
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	s.conn, s.out, s.connGen = server, &connWriter{conn: server}, 1
+	reader := bufio.NewReader(client)
+
+	callDSH := func(action string, payload any) map[string]any {
+		t.Helper()
+		req := map[string]any{"type": "relay_dsh_config", "id": "id-" + action, "action": action}
+		if payload != nil {
+			req["payload"] = payload
+		}
+		raw, _ := json.Marshal(req)
+		go s.handleClientLine(raw)
+		_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
+		line, err := reader.ReadBytes('\n')
+		if err != nil {
+			t.Fatalf("read %s: %v", action, err)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(line, &out); err != nil {
+			t.Fatalf("unmarshal %s: %v", action, err)
+		}
+		if out["ok"] != true {
+			t.Fatalf("action %s failed: %+v", action, out)
+		}
+		return out
+	}
+
+	// 1) Initial status: out of sync, web has eu & plugin, acp has 0.
+	r1 := callDSH("status", nil)
+	cfg1 := r1["config"].(map[string]any)
+	if cfg1["version"] != "0.3.0-rc.4" || cfg1["profilesInSync"] != false || cfg1["acpProviderCount"].(float64) != 0 || cfg1["webProviderCount"].(float64) != 1 {
+		t.Fatalf("unexpected initial dsh status: %+v", cfg1)
+	}
+
+	// 2) sync_from_web brings eu provider & plugin to acp.
+	r2 := callDSH("sync_from_web", nil)
+	cfg2 := r2["config"].(map[string]any)
+	if cfg2["profilesInSync"] != true || cfg2["acpProviderCount"].(float64) != 1 || cfg2["acpPluginCount"].(float64) != 1 || cfg2["defaultModel"] != "deepseek-v4.1-flash" {
+		t.Fatalf("unexpected post-sync status: %+v", cfg2)
+	}
+
+	// 3) import_from_pig imports custom1 and updates wrapper env.
+	r3 := callDSH("import_from_pig", map[string]any{"providerId": "custom1", "syncWeb": true})
+	cfg3 := r3["config"].(map[string]any)
+	if cfg3["acpProviderCount"].(float64) != 2 || cfg3["webProviderCount"].(float64) != 2 {
+		t.Fatalf("expected 2 providers after PiG import: %+v", cfg3)
+	}
+
+	// 4) import_mcp_json + save_engine_params + save_agents_md.
+	r4 := callDSH("import_mcp_json", map[string]any{"rawJson": `{"mcpServers":{"docs":{"url":"https://docs.example/mcp"}}}`, "syncWeb": true})
+	mcps := r4["config"].(map[string]any)["mcpServers"].([]any)
+	if len(mcps) != 1 {
+		t.Fatalf("expected 1 mcp server, got %+v", mcps)
+	}
+
+	r5 := callDSH("save_engine_params", map[string]any{"subagentMaxDepth": 4, "maxParallelToolCalls": 12, "shellTimeoutMs": 90000, "searchProvider": "deepseek-official", "syncWeb": true})
+	ep := r5["config"].(map[string]any)["engineParams"].(map[string]any)
+	if ep["subagentMaxDepth"].(float64) != 4 || ep["maxParallelToolCalls"].(float64) != 12 || ep["shellTimeoutMs"].(float64) != 90000 {
+		t.Fatalf("unexpected engine params: %+v", ep)
+	}
+
+	r6 := callDSH("save_agents_md", map[string]any{"content": "# Always respond in Chinese\n"})
+	if r6["config"].(map[string]any)["agentsMd"] != "# Always respond in Chinese\n" {
+		t.Fatalf("unexpected agentsMd: %+v", r6["config"])
+	}
+}

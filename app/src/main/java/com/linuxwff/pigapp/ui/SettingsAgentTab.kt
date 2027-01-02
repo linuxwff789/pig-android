@@ -732,13 +732,19 @@ private fun ACPAgentSettingsPane(
     val sessionCount = remember(ui.sessions, info.id) {
         ui.sessions.count { it.backend == info.id }
     }
-    LaunchedEffect(isAgy, info.available, ui.connected) {
-        if (isAgy && ui.connected) {
-            if (ui.agyInit == null && !ui.agyInitBusy) {
-                vm.requestAgyInitStatus()
-            }
-            if (info.available && ui.agyUsage == null && !ui.agyUsageLoading) {
-                vm.requestAgyUsage(force = false)
+    LaunchedEffect(isAgy, info.id, info.available, ui.connected) {
+        if (ui.connected) {
+            if (isAgy) {
+                if (ui.agyInit == null && !ui.agyInitBusy) {
+                    vm.requestAgyInitStatus()
+                }
+                if (info.available && ui.agyUsage == null && !ui.agyUsageLoading) {
+                    vm.requestAgyUsage(force = false)
+                }
+            } else if (info.id == "dsh") {
+                if (ui.dshConfig == null && !ui.dshConfigBusy) {
+                    vm.requestDshConfig()
+                }
             }
         }
     }
@@ -768,10 +774,12 @@ private fun ACPAgentSettingsPane(
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            if (isAgy && !ui.agyInit?.version.isNullOrBlank()) {
-                                "${info.name} v${ui.agyInit!!.version}"
-                            } else {
-                                info.name
+                            when {
+                                isAgy && !ui.agyInit?.version.isNullOrBlank() ->
+                                    "${info.name} v${ui.agyInit!!.version}"
+                                info.id == "dsh" && !ui.dshConfig?.version.isNullOrBlank() ->
+                                    "${info.name} v${ui.dshConfig!!.version}"
+                                else -> info.name
                             },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
@@ -859,6 +867,15 @@ private fun ACPAgentSettingsPane(
                 connected = ui.connected,
                 onRefresh = { vm.requestAgyUsage(force = true) },
                 onOpenSessionStats = onOpenStats,
+            )
+        }
+
+        // DSH full settings section (profile sync, providers, plugins, MCP, engine params, AGENTS.md)
+        if (info.id == "dsh") {
+            DshSettingsSection(
+                vm = vm,
+                ui = ui,
+                available = info.available,
             )
         }
 

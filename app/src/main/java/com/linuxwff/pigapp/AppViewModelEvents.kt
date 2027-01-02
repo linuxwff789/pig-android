@@ -393,6 +393,39 @@ internal fun AppViewModel.handle(event: JSONObject) {
                 }
             }
         }
+        "relay_dsh_config" -> {
+            val action = event.optString("action", "status")
+            val ok = event.optBoolean("ok", true)
+            val msg = event.optString("message").trim()
+            val err = event.optString("error").trim()
+            val parsed = event.optJSONObject("config")?.let { parseDshConfigState(it) }
+            val fetched = mutableListOf<String>()
+            event.optJSONArray("models")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val m = arr.optString(i).trim()
+                    if (m.isNotEmpty()) fetched += m
+                }
+            }
+            val updatedFetch = action == "fetch_models" && ok
+            ui = ui.copy(
+                dshConfig = parsed ?: ui.dshConfig,
+                dshConfigBusy = false,
+                dshConfigError = if (!ok && err.isNotBlank()) err else null,
+                dshFetchedModels = if (updatedFetch) fetched else ui.dshFetchedModels,
+                dshFetchedModelsEpoch = if (updatedFetch) ui.dshFetchedModelsEpoch + 1 else ui.dshFetchedModelsEpoch,
+                toast = when {
+                    !ok && err.isNotBlank() -> err
+                    action != "status" && msg.isNotBlank() -> msg
+                    else -> ui.toast
+                },
+            )
+            if (ok && action !in setOf("status", "fetch_models", "save_agents_md")) {
+                refreshBackends()
+                if (ui.activeBackend == "dsh") {
+                    requestModels()
+                }
+            }
+        }
         "relay_backend_usage" -> {
             val backend = event.optString("backend", "agy").lowercase()
             if (backend == "agy") {
@@ -535,6 +568,14 @@ internal fun AppViewModel.handle(event: JSONObject) {
                     agyInitError = str(
                         "backend.initNeedRelay",
                         "需要新版 relay 才能执行 AGY 初始化，请更新并重启 relay",
+                    ),
+                )
+            } else if (message.contains("relay_dsh_config")) {
+                ui = ui.copy(
+                    dshConfigBusy = false,
+                    dshConfigError = str(
+                        "backend.dshConfigNeedRelay",
+                        "需要新版 relay 才能管理 DSH 配置，请更新并重启 relay",
                     ),
                 )
             } else if (message.contains("relay_backend_usage")) {
@@ -2133,5 +2174,103 @@ internal fun parseAgyInitStatus(obj: JSONObject): AgyInitState {
         metadataReady = obj.optBoolean("metadataReady", false),
         modelCount = obj.optInt("modelCount", 0),
         steps = steps,
+    )
+}
+
+internal fun parseDshConfigState(obj: JSONObject): DshConfigState {
+    val providers = mutableListOf<DshProviderInfo>()
+    obj.optJSONArray("providers")?.let { arr ->
+        for (i in 0 until arr.length()) {
+            val p = arr.optJSONObject(i) ?: continue
+            val models = mutableListOf<String>()
+            p.optJSONArray("models")?.let { mArr ->
+                for (j in 0 until mArr.length()) {
+                    val m = mArr.optString(j).trim()
+                    if (m.isNotEmpty()) models += m
+                }
+            }
+            providers += DshProviderInfo(
+                id = p.optString("id"),
+                displayName = p.optString("displayName").ifBlank { p.optString("id") },
+                api = p.optString("api", "openai-completions"),
+                baseUrl = p.optString("baseUrl"),
+                apiKeyEnv = p.optString("apiKeyEnv"),
+                hasApiKey = p.optBoolean("hasApiKey", false),
+                models = models,
+            )
+        }
+    }
+    val plugins = mutableListOf<DshPluginInfo>()
+    obj.optJSONArray("plugins")?.let { arr ->
+        for (i in 0 until arr.length()) {
+            val pl = arr.optJSONObject(i) ?: continue
+            plugins += DshPluginInfo(
+                name = pl.optString("name"),
+                version = pl.optString("version"),
+                source = pl.optString("source", "local"),
+                path = pl.optString("path"),
+                enabledInAcp = pl.optBoolean("enabledInAcp", false),
+                enabledInWeb = pl.optBoolean("enabledInWeb", false),
+            )
+        }
+    }
+    val mcpServers = mutableListOf<DshMcpServerInfo>()
+    obj.optJSONArray("mcpServers")?.let { arr ->
+        for (i in 0 until arr.length()) {
+            val s = arr.optJSONObject(i) ?: continue
+            val args = mutableListOf<String>()
+            s.optJSONArray("args")?.let { aArr ->
+                for (j in 0 until aArr.length()) {
+                    args += aArr.optString(j)
+                }
+            }
+            mcpServers += DshMcpServerInfo(
+                name = s.optString("name"),
+                transport = s.optString("transport", "streamable-http"),
+                url = s.optString("url"),
+                command = s.optString("command"),
+                args = args,
+                enabled = s.optBoolean("enabled", true),
+            )
+        }
+    }
+    val epObj = obj.optJSONObject("engineParams")
+    val engineParams = DshEngineParams(
+        subagentMaxDepth = epObj?.optInt("subagentMaxDepth", 2) ?: 2,
+        maxParallelToolCalls = epObj?.optInt("maxParallelToolCalls", 8) ?: 8,
+        shellTimeoutMs = epObj?.optInt("shellTimeoutMs", 60000) ?: 60000,
+        searchProvider = epObj?.optString("searchProvider").orEmpty(),
+    )
+    val pigProviders = mutableListOf<DshPigProviderOption>()
+    obj.optJSONArray("pigProviders")?.let { arr ->
+        for (i in 0 until arr.length()) {
+            val p = arr.optJSONObject(i) ?: continue
+            pigProviders += DshPigProviderOption(
+                id = p.optString("id"),
+                baseUrl = p.optString("baseUrl"),
+                api = p.optString("api", "openai-completions"),
+                modelCount = p.optInt("modelCount", 0),
+            )
+        }
+    }
+    return DshConfigState(
+        installed = obj.optBoolean("installed", false),
+        command = obj.optString("command"),
+        version = obj.optString("version"),
+        dshHome = obj.optString("dshHome"),
+        webProviderCount = obj.optInt("webProviderCount", 0),
+        acpProviderCount = obj.optInt("acpProviderCount", 0),
+        webPluginCount = obj.optInt("webPluginCount", 0),
+        acpPluginCount = obj.optInt("acpPluginCount", 0),
+        profilesInSync = obj.optBoolean("profilesInSync", true),
+        defaultProvider = obj.optString("defaultProvider"),
+        defaultModel = obj.optString("defaultModel"),
+        defaultReasoning = obj.optString("defaultReasoning"),
+        providers = providers,
+        plugins = plugins,
+        mcpServers = mcpServers,
+        engineParams = engineParams,
+        agentsMd = obj.optString("agentsMd"),
+        pigProviders = pigProviders,
     )
 }

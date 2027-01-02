@@ -21,34 +21,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Every doc has an English + 简体中文 twin, both carry the language
-      # switcher, and no relative link or in-page anchor is dead.
       - name: "Docs: EN/ZH twins, switchers, links"
         run: python3 scripts/check-docs-i18n.py
 
-      # The in-app editor can only expose keys that are in this asset; a
-      # parser change without regenerating it silently loses fields.
       - name: "UI pack editor schema is up to date"
         run: python3 tools/gen_uipack_schema.py --check
 
-      # windows/ inside a pack is rendered at runtime (provider-ui writes the
-      # provider list from the user's own config); a committed copy leaks it
-      # into every APK. This happened once with ~/.pig/android-ui.
       - name: "UI packs: no generated windows committed"
         run: sh scripts/check-ui-packs.sh
-
-  build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - uses: gradle/actions/setup-gradle@v4
 
       - name: Check embedded extensions are in sync
         run: |
@@ -59,41 +39,63 @@ jobs:
             exit 1
           fi
 
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
 
       - uses: actions/setup-go@v5
         with:
           go-version: "stable"
-          cache: false
+          cache-dependency-path: relay/go.mod
 
-      # The relay ships with every release; catch a broken build (or a failing
-      # history/page test) on the PR instead of at tag time.
-      # extensions/plan cannot resolve the PiG SDK in CI; run the pure policy
-      # tests in their own module so that safety test is not dead code.
       - name: "Plan extension: command policy"
         run: sh scripts/test-plan-policy.sh
 
       - name: "Embedded extensions: Go syntax"
         run: sh scripts/check-embedded-go.sh
 
-      - name: "Relay: vet, test, cross-compile"
+      - name: "Relay: vet, race test, cross-compile"
         run: |
           cd relay
           go vet ./...
-          go test ./...
           go test -race ./...
           CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build \
             -trimpath -ldflags="-s -w -X main.buildVersion=dev-${GITHUB_SHA::7}" \
             -o "$RUNNER_TEMP/pig-relay-android-arm64" .
 
-      - name: Build debug APK
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # Cache Robolectric's android-all jars so unit tests never stall or flake
+      # re-downloading ~150MB from Maven Central on every run.
+      - name: Cache Robolectric Maven artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: robolectric-m2-${{ hashFiles('app/build.gradle.kts', 'gradle/libs.versions.toml') }}
+          restore-keys: |
+            robolectric-m2-
+
+      - name: Unit tests & debug APK
         run: |
           chmod +x gradlew
           set +e
-          ./gradlew :app:assembleDebug --no-daemon --stacktrace > "$RUNNER_TEMP/gradle.log" 2>&1
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug \
+            --build-cache --parallel --stacktrace > "$RUNNER_TEMP/gradle.log" 2>&1
           status=$?
           if [ "$status" -ne 0 ]; then
-            # Surface compiler errors as check-run annotations: the job log is
-            # not readable without admin rights, annotations are.
             grep -E "^e: " "$RUNNER_TEMP/gradle.log" | head -40 | while IFS= read -r line; do
               echo "::error::${line#e: }"
             done
@@ -101,25 +103,5 @@ jobs:
               echo "::error::${line}"
             done
           fi
-          tail -40 "$RUNNER_TEMP/gradle.log"
+          tail -60 "$RUNNER_TEMP/gradle.log"
           exit "$status"
-
-      - name: Unit tests (versions, pure helpers)
-        run: ./gradlew :app:testDebugUnitTest --no-daemon
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: pig-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-
-      - name: Build release APK
-        run: |
-          ./gradlew :app:assembleRelease -PversionCode=100 -PversionName=1.0.0 \
-            -PallowCiSigning=true --no-daemon --stacktrace
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: pig-release-apk
-          path: app/build/outputs/apk/release/*.apk
-          if-no-files-found: error

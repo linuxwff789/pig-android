@@ -3850,6 +3850,158 @@ class AppViewModel @JvmOverloads constructor(
     /** Run `agy update` via relay and re-check status. */
     fun runAgyUpdate() = sendAgyInitAction("update")
 
+    /** Query DSH profile, providers, plugins, MCP servers, engine params & AGENTS.md. */
+    fun requestDshConfig() = sendDshConfigAction("status", null)
+
+    fun syncDshFromWeb() = sendDshConfigAction("sync_from_web", null)
+
+    fun syncDshToWeb() = sendDshConfigAction("sync_to_web", null)
+
+    fun importDshFromPig(providerId: String = "", syncWeb: Boolean = true) =
+        sendDshConfigAction(
+            "import_from_pig",
+            JSONObject()
+                .put("providerId", providerId)
+                .put("syncWeb", syncWeb),
+        )
+
+    fun saveDshProvider(
+        id: String,
+        displayName: String,
+        api: String,
+        baseUrl: String,
+        apiKeyEnv: String,
+        apiKey: String,
+        models: List<String>,
+        syncWeb: Boolean,
+    ) = sendDshConfigAction(
+        "save_provider",
+        JSONObject()
+            .put("id", id.trim())
+            .put("displayName", displayName.trim())
+            .put("api", api.trim())
+            .put("baseUrl", baseUrl.trim())
+            .put("apiKeyEnv", apiKeyEnv.trim())
+            .put("apiKey", apiKey.trim())
+            .put("models", JSONArray(models.map { it.trim() }.filter { it.isNotEmpty() }))
+            .put("syncWeb", syncWeb),
+    )
+
+    fun deleteDshProvider(id: String, syncWeb: Boolean = true) =
+        sendDshConfigAction(
+            "delete_provider",
+            JSONObject().put("id", id.trim()).put("syncWeb", syncWeb),
+        )
+
+    fun fetchDshProviderModels(baseUrl: String, apiKey: String, apiKeyEnv: String) =
+        sendDshConfigAction(
+            "fetch_models",
+            JSONObject()
+                .put("baseUrl", baseUrl.trim())
+                .put("apiKey", apiKey.trim())
+                .put("apiKeyEnv", apiKeyEnv.trim()),
+        )
+
+    fun setDshDefaultModel(
+        provider: String,
+        model: String,
+        reasoningEffort: String,
+        syncWeb: Boolean = true,
+    ) = sendDshConfigAction(
+        "set_default_model",
+        JSONObject()
+            .put("provider", provider.trim())
+            .put("model", model.trim())
+            .put("reasoningEffort", reasoningEffort.trim())
+            .put("syncWeb", syncWeb),
+    )
+
+    fun toggleDshPlugin(name: String, enabled: Boolean, syncWeb: Boolean = true) =
+        sendDshConfigAction(
+            "toggle_plugin",
+            JSONObject()
+                .put("name", name.trim())
+                .put("enabled", enabled)
+                .put("syncWeb", syncWeb),
+        )
+
+    fun installDshPlugin(spec: String) =
+        sendDshConfigAction("install_plugin", JSONObject().put("spec", spec.trim()))
+
+    fun removeDshPlugin(name: String, syncWeb: Boolean = true) =
+        sendDshConfigAction(
+            "remove_plugin",
+            JSONObject().put("name", name.trim()).put("syncWeb", syncWeb),
+        )
+
+    fun saveDshMcpServer(
+        name: String,
+        transport: String,
+        url: String,
+        command: String,
+        args: List<String>,
+        enabled: Boolean,
+        syncWeb: Boolean = true,
+    ) = sendDshConfigAction(
+        "save_mcp",
+        JSONObject()
+            .put("name", name.trim())
+            .put("transport", transport.trim())
+            .put("url", url.trim())
+            .put("command", command.trim())
+            .put("args", JSONArray(args))
+            .put("enabled", enabled)
+            .put("syncWeb", syncWeb),
+    )
+
+    fun deleteDshMcpServer(name: String, syncWeb: Boolean = true) =
+        sendDshConfigAction(
+            "delete_mcp",
+            JSONObject().put("name", name.trim()).put("syncWeb", syncWeb),
+        )
+
+    fun importDshMcpJson(rawJson: String, syncWeb: Boolean = true) =
+        sendDshConfigAction(
+            "import_mcp_json",
+            JSONObject().put("rawJson", rawJson).put("syncWeb", syncWeb),
+        )
+
+    fun saveDshEngineParams(
+        subagentMaxDepth: Int,
+        maxParallelToolCalls: Int,
+        shellTimeoutMs: Int,
+        searchProvider: String,
+        syncWeb: Boolean = true,
+    ) = sendDshConfigAction(
+        "save_engine_params",
+        JSONObject()
+            .put("subagentMaxDepth", subagentMaxDepth)
+            .put("maxParallelToolCalls", maxParallelToolCalls)
+            .put("shellTimeoutMs", shellTimeoutMs)
+            .put("searchProvider", searchProvider.trim())
+            .put("syncWeb", syncWeb),
+    )
+
+    fun saveDshAgentsMd(content: String) =
+        sendDshConfigAction("save_agents_md", JSONObject().put("content", content))
+
+    private fun sendDshConfigAction(action: String, payload: JSONObject?) {
+        if (client is RelayClient && !client.connected.value) {
+            ui = ui.copy(
+                dshConfigBusy = false,
+                dshConfigError = str("backend.dshConfigOffline", "未连接 relay，无法读写 DSH 配置"),
+            )
+            return
+        }
+        ui = ui.copy(dshConfigBusy = true, dshConfigError = null)
+        val frame = JSONObject()
+            .put("type", "relay_dsh_config")
+            .put("id", "dsh-cfg-${nextId++}")
+            .put("action", action)
+        if (payload != null) frame.put("payload", payload)
+        client.send(frame)
+    }
+
     private fun sendAgyInitAction(action: String) {
         if (client is RelayClient && !client.connected.value) {
             ui = ui.copy(

@@ -13,9 +13,64 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  relay:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "stable"
+          cache-dependency-path: relay/go.mod
+
+      - name: Check embedded extensions are in sync
+        run: |
+          sh scripts/sync-embedded-extensions.sh
+          if [ -n "$(git status --porcelain -- relay/embedded)" ]; then
+            echo "relay/embedded is stale; run scripts/sync-embedded-extensions.sh and commit" >&2
+            git --no-pager diff --stat -- relay/embedded >&2
+            exit 1
+          fi
+
+      - name: "UI packs & Docs checks"
+        run: |
+          sh scripts/check-ui-packs.sh
+          python3 scripts/check-docs-i18n.py
+
+      - name: "Plan extension & embedded Go checks"
+        run: |
+          sh scripts/test-plan-policy.sh
+          sh scripts/check-embedded-go.sh
+
+      - name: Build relay (android/arm64)
+        run: |
+          cd relay
+          go vet ./...
+          go test -race ./...
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION_NAME="dev-${GITHUB_SHA::7}"
+          else
+            VERSION_NAME="${GITHUB_REF_NAME#v}"
+          fi
+          echo "relay buildVersion=$VERSION_NAME"
+          CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build \
+            -trimpath -ldflags="-s -w -X main.buildVersion=$VERSION_NAME" \
+            -o "$GITHUB_WORKSPACE/pig-relay-android-arm64" .
+          cd "$GITHUB_WORKSPACE"
+          sha256sum pig-relay-android-arm64 > pig-relay-android-arm64.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pig-relay-android-arm64
+          path: |
+            pig-relay-android-arm64
+            pig-relay-android-arm64.sha256
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,50 +83,13 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Check embedded extensions are in sync
-        run: |
-          sh scripts/sync-embedded-extensions.sh
-          if [ -n "$(git status --porcelain -- relay/embedded)" ]; then
-            echo "relay/embedded is stale; run scripts/sync-embedded-extensions.sh and commit" >&2
-            git --no-pager diff --stat -- relay/embedded >&2
-            exit 1
-          fi
-
-
-      - uses: actions/setup-go@v5
+      - name: Cache Robolectric Maven artifacts
+        uses: actions/cache@v4
         with:
-          go-version: "stable"
-
-      - name: "UI packs: no generated windows committed"
-        run: sh scripts/check-ui-packs.sh
-
-      - name: "Docs: EN/ZH twins, switchers, links"
-        run: python3 scripts/check-docs-i18n.py
-
-      - name: "Plan extension: command policy"
-        run: sh scripts/test-plan-policy.sh
-
-      - name: "Embedded extensions: Go syntax"
-        run: sh scripts/check-embedded-go.sh
-
-      - name: Unit tests (versions, pure helpers)
-        run: ./gradlew :app:testDebugUnitTest --no-daemon
-
-      - name: Build relay (android/arm64)
-        run: |
-          cd relay
-          go vet ./...
-          go test ./...
-          go test -race ./...
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VERSION_NAME="dev-${GITHUB_SHA::7}"
-          else
-            VERSION_NAME="${GITHUB_REF_NAME#v}"
-          fi
-          echo "relay buildVersion=$VERSION_NAME"
-          CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build \
-            -trimpath -ldflags="-s -w -X main.buildVersion=$VERSION_NAME" \
-            -o "$GITHUB_WORKSPACE/pig-relay-android-arm64" .
+          path: ~/.m2/repository
+          key: robolectric-m2-${{ hashFiles('app/build.gradle.kts', 'gradle/libs.versions.toml') }}
+          restore-keys: |
+            robolectric-m2-
 
       - name: Decode keystore
         env:
@@ -79,7 +97,7 @@ jobs:
         run: |
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/pig-release.p12"
 
-      - name: Build signed release
+      - name: Unit tests & build signed release APK
         env:
           PIG_RELEASE_STORE_FILE: ${{ runner.temp }}/pig-release.p12
           PIG_RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
@@ -88,17 +106,15 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             VERSION_NAME="dev-${GITHUB_SHA::7}"
-          else
-            VERSION_NAME="${GITHUB_REF_NAME#v}"
-          fi
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             VERSION_CODE=$(git rev-list --count HEAD)
           else
+            VERSION_NAME="${GITHUB_REF_NAME#v}"
             VERSION_CODE=$(sh scripts/version-code.sh "$GITHUB_REF_NAME")
           fi
           echo "versionName=$VERSION_NAME versionCode=$VERSION_CODE"
           chmod +x gradlew
-          ./gradlew :app:assembleRelease --no-daemon \
+          ./gradlew :app:testDebugUnitTest :app:assembleRelease \
+            --build-cache --parallel \
             -PversionName="$VERSION_NAME" -PversionCode="$VERSION_CODE"
 
       - name: Verify APK signer and version
@@ -115,29 +131,37 @@ jobs:
               exit 1
             }
           fi
-          sha256sum "$APK" > "$APK.sha256"
-          sha256sum pig-relay-android-arm64 > pig-relay-android-arm64.sha256
+          mkdir -p "$GITHUB_WORKSPACE/dist-apk"
+          cp "$APK" "$GITHUB_WORKSPACE/dist-apk/app-release.apk"
+          (cd "$GITHUB_WORKSPACE/dist-apk" && sha256sum app-release.apk > app-release.apk.sha256)
 
       - uses: actions/upload-artifact@v4
         with:
           name: pig-release-apk
           path: |
-            app/build/outputs/apk/release/*.apk
-            app/build/outputs/apk/release/*.apk.sha256
+            dist-apk/app-release.apk
+            dist-apk/app-release.apk.sha256
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@v4
+  publish:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [relay, android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: pig-release-apk
+          path: dist/apk
+
+      - uses: actions/download-artifact@v4
         with:
           name: pig-relay-android-arm64
-          path: |
-            pig-relay-android-arm64
-            pig-relay-android-arm64.sha256
-          if-no-files-found: error
+          path: dist/relay
 
-      # A curated summary per release: release-notes/<tag>.md is prepended to
-      # the generated "What's Changed" list. The file is optional.
       - name: Compose release notes
-        if: startsWith(github.ref, 'refs/tags/')
         run: |
           body="$RUNNER_TEMP/release-body.md"
           if [ -f "release-notes/$GITHUB_REF_NAME.md" ]; then
@@ -149,18 +173,15 @@ jobs:
           fi
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          # Every tag build is a preview: the project ships often, and the
-          # "latest" slot stays on the last release the user deemed stable.
           prerelease: true
           body_path: ${{ runner.temp }}/release-body.md
           files: |
-            app/build/outputs/apk/release/*.apk
-            app/build/outputs/apk/release/*.apk.sha256
-            pig-relay-android-arm64
-            pig-relay-android-arm64.sha256
+            dist/apk/*.apk
+            dist/apk/*.apk.sha256
+            dist/relay/pig-relay-android-arm64
+            dist/relay/pig-relay-android-arm64.sha256
             scripts/install-termux.sh
             scripts/enable-external-apps.sh
           generate_release_notes: true

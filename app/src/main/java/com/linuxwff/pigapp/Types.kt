@@ -757,6 +757,12 @@ data class AppUiState(
     val agyInit: AgyInitState? = null,
     val agyInitBusy: Boolean = false,
     val agyInitError: String? = null,
+    /** DSH profile/provider/plugin/MCP/engine configuration via `relay_dsh_config`. */
+    val dshConfig: DshConfigState? = null,
+    val dshConfigBusy: Boolean = false,
+    val dshConfigError: String? = null,
+    val dshFetchedModels: List<String> = emptyList(),
+    val dshFetchedModelsEpoch: Int = 0,
     val marketPlugins: List<MarketPlugin> = emptyList(),
     val marketLoaded: Boolean = false,
     val marketLoading: Boolean = false,
@@ -941,4 +947,67 @@ data class AgyInitState(
     val metadataReady: Boolean = false,
     val modelCount: Int = 0,
     val steps: List<String> = emptyList(),
+)
+
+data class DshProviderInfo(
+    val id: String,
+    val displayName: String = id,
+    val api: String = "openai-completions",
+    val baseUrl: String = "",
+    val apiKeyEnv: String = "",
+    val hasApiKey: Boolean = false,
+    val models: List<String> = emptyList(),
+)
+
+data class DshPluginInfo(
+    val name: String,
+    val version: String = "",
+    val source: String = "local",
+    val path: String = "",
+    val enabledInAcp: Boolean = false,
+    val enabledInWeb: Boolean = false,
+)
+
+data class DshMcpServerInfo(
+    val name: String,
+    val transport: String = "streamable-http",
+    val url: String = "",
+    val command: String = "",
+    val args: List<String> = emptyList(),
+    val enabled: Boolean = true,
+)
+
+data class DshEngineParams(
+    val subagentMaxDepth: Int = 2,
+    val maxParallelToolCalls: Int = 8,
+    val shellTimeoutMs: Int = 60000,
+    val searchProvider: String = "",
+)
+
+data class DshPigProviderOption(
+    val id: String,
+    val baseUrl: String = "",
+    val api: String = "openai-completions",
+    val modelCount: Int = 0,
+)
+
+data class DshConfigState(
+    val installed: Boolean = false,
+    val command: String = "",
+    val version: String = "",
+    val dshHome: String = "",
+    val webProviderCount: Int = 0,
+    val acpProviderCount: Int = 0,
+    val webPluginCount: Int = 0,
+    val acpPluginCount: Int = 0,
+    val profilesInSync: Boolean = true,
+    val defaultProvider: String = "",
+    val defaultModel: String = "",
+    val defaultReasoning: String = "",
+    val providers: List<DshProviderInfo> = emptyList(),
+    val plugins: List<DshPluginInfo> = emptyList(),
+    val mcpServers: List<DshMcpServerInfo> = emptyList(),
+    val engineParams: DshEngineParams = DshEngineParams(),
+    val agentsMd: String = "",
+    val pigProviders: List<DshPigProviderOption> = emptyList(),
 )

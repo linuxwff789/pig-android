@@ -445,9 +445,10 @@ func (s *session) handleClientLine(line []byte) {
 		ImageMode        string   `json:"imageMode"`
 		Before           *int     `json:"before"`
 		Refs             []string `json:"refs"`
-		Mode             string   `json:"mode"`
-		Query            string   `json:"query"`
-		Offset           int      `json:"offset"`
+		Mode             string          `json:"mode"`
+		Query            string          `json:"query"`
+		Offset           int             `json:"offset"`
+		Payload          json.RawMessage `json:"payload"`
 	}
 	if err := json.Unmarshal(line, &head); err != nil {
 		_ = s.send(frame{"type": "relay_error", "message": "invalid json: " + err.Error()})
@@ -510,6 +511,8 @@ func (s *session) handleClientLine(line []byte) {
 		go s.sendBackendUsage(head.ID, head.Backend, head.Force)
 	case "relay_backend_init":
 		go s.sendBackendInit(head.ID, head.Backend, head.Action)
+	case "relay_dsh_config":
+		go s.handleDSHConfig(head.ID, head.Action, head.Payload)
 	case "relay_backend_select":
 		if !isValidBackendID(head.Backend) {
 			_ = s.send(frame{"type": "relay_error", "id": head.ID, "message": "unknown backend: " + head.Backend})
