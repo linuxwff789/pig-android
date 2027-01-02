@@ -1457,26 +1457,56 @@ func (s *session) handleDSHConfig(id any, action string, payload json.RawMessage
 
 func fetchRemoteOpenAIModels(baseURL, apiKey string) ([]string, error) {
 	url := strings.TrimRight(baseURL, "/") + "/models"
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
+	var body []byte
+	var err error
+
+	// On Android Termux, CGO_ENABLED=0 Go binaries lack /etc/resolv.conf and
+	// pure-Go DNS falls back to [::1]:53 (connection refused). Prefer curl
+	// (which uses Android Bionic DNS) when available, falling back to Go HTTP.
+	if curlBin, cerr := exec.LookPath("curl"); cerr == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		args := []string{"-fsSL", "--max-time", "12"}
+		if apiKey != "" {
+			args = append(args, "-H", "Authorization: Bearer "+apiKey)
+		}
+		args = append(args, url)
+		cmd := exec.CommandContext(ctx, curlBin, args...)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		if runErr := cmd.Run(); runErr == nil && stdout.Len() > 0 {
+			body = stdout.Bytes()
+		} else {
+			err = fmt.Errorf("%v (%s)", runErr, strings.TrimSpace(stderr.String()))
+		}
 	}
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+
+	if len(body) == 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		if apiKey != "" {
+			req.Header.Set("Authorization", "Bearer "+apiKey)
+		}
+		resp, doErr := http.DefaultClient.Do(req)
+		if doErr != nil {
+			if err != nil {
+				return nil, err
+			}
+			return nil, doErr
+		}
+		defer resp.Body.Close()
+		body, err = io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode >= 400 {
+			return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		}
 	}
 	var doc struct {
 		Data []struct {

@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -52,6 +54,14 @@ import com.linuxwff.pigapp.DshMcpServerInfo
 import com.linuxwff.pigapp.DshPigProviderOption
 import com.linuxwff.pigapp.DshProviderInfo
 
+private enum class DshSubSheet {
+    PROVIDERS,
+    PLUGINS,
+    MCP,
+    ENGINE,
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DshSettingsSection(
     vm: AppViewModel,
@@ -61,7 +71,9 @@ internal fun DshSettingsSection(
     val cfg = ui.dshConfig
     val busy = ui.dshConfigBusy
     val connected = ui.connected
+    val scheme = MaterialTheme.colorScheme
 
+    var activeSheet by remember { mutableStateOf<DshSubSheet?>(null) }
     var editingProvider by remember { mutableStateOf<DshProviderInfo?>(null) }
     var addingProvider by remember { mutableStateOf(false) }
     var showPigImportDialog by remember { mutableStateOf(false) }
@@ -70,12 +82,10 @@ internal fun DshSettingsSection(
     var editingMcp by remember { mutableStateOf<DshMcpServerInfo?>(null) }
     var addingMcp by remember { mutableStateOf(false) }
     var showImportMcpJsonDialog by remember { mutableStateOf(false) }
-    var showEngineParamsDialog by remember { mutableStateOf(false) }
-    var showAgentsMdDialog by remember { mutableStateOf(false) }
     var showReinstallConfirm by remember { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        // 1. DSH Environment, Install & Profile Sync Card
+        // 1. Compact DSH Environment, Install & Profile Card
         DshEnvironmentCard(
             cfg = cfg,
             busy = busy,
@@ -90,11 +100,86 @@ internal fun DshSettingsSection(
             onSyncToWeb = vm::syncDshToWeb,
         )
 
-        // 2. DSH Providers & Default Model Card
-        DshProvidersCard(
+        // 2. Clean dsh-Go style Hub Card: 4 navigation rows opening spacious sub-sheets
+        SettingsGroupCard(title = packText("backend.dshHubTitle", "DSH 配置中心")) {
+            val providerSummary = when {
+                cfg == null -> "管理自定义供应商、模型拉取与默认模型"
+                cfg.providers.isEmpty() -> "未配置自定义供应商（可添加或从 PiG 一键导入）"
+                else -> buildString {
+                    append(cfg.providers.joinToString("、") { it.displayName.ifBlank { it.id } })
+                    if (cfg.defaultModel.isNotBlank()) {
+                        append(" · 默认 ")
+                        append(cfg.defaultModel)
+                    }
+                }
+            }
+            SettingsNavRow(
+                icon = Icons.Default.Star,
+                iconTint = scheme.primary,
+                title = "模型供应商与默认模型",
+                subtitle = providerSummary,
+                badge = cfg?.let { "${it.providers.size} 渠道" }.orEmpty(),
+                enabled = connected,
+                onClick = { activeSheet = DshSubSheet.PROVIDERS },
+            )
+            SettingsInlineDivider()
+
+            val enabledPlugins = cfg?.plugins?.count { it.enabledInAcp } ?: 0
+            val totalPlugins = cfg?.plugins?.size ?: 0
+            val pluginSummary = when {
+                cfg == null -> "管理本地与 npm 插件的启用状态"
+                totalPlugins == 0 -> "未安装自定义插件，点击安装或同步"
+                else -> cfg.plugins.joinToString("、") { it.name }
+            }
+            SettingsNavRow(
+                icon = Icons.Default.Build,
+                iconTint = scheme.secondary,
+                title = "插件管理",
+                subtitle = pluginSummary,
+                badge = if (cfg != null) "$enabledPlugins/$totalPlugins" else "",
+                enabled = connected,
+                onClick = { activeSheet = DshSubSheet.PLUGINS },
+            )
+            SettingsInlineDivider()
+
+            val mcpCount = cfg?.mcpServers?.size ?: 0
+            val mcpSummary = when {
+                cfg == null -> "管理 HTTP 与 stdio MCP 工具服务"
+                mcpCount == 0 -> "尚未配置 MCP 服务器（支持 JSON 一键导入）"
+                else -> cfg.mcpServers.joinToString("、") { it.name }
+            }
+            SettingsNavRow(
+                icon = Icons.Default.Code,
+                iconTint = scheme.tertiary,
+                title = "MCP 服务器",
+                subtitle = mcpSummary,
+                badge = if (cfg != null) "$mcpCount 个" else "",
+                enabled = connected,
+                onClick = { activeSheet = DshSubSheet.MCP },
+            )
+            SettingsInlineDivider()
+
+            val ep = cfg?.engineParams ?: DshEngineParams()
+            SettingsNavRow(
+                icon = Icons.Default.Settings,
+                iconTint = scheme.primary,
+                title = "引擎参数与全局指令",
+                subtitle = "子代理 ${ep.subagentMaxDepth} 层 · 并行 ${ep.maxParallelToolCalls} · Shell ${ep.shellTimeoutMs / 1000}s" +
+                    if (!cfg?.agentsMd.isNullOrBlank()) " · 已配 AGENTS.md" else "",
+                enabled = connected,
+                onClick = { activeSheet = DshSubSheet.ENGINE },
+            )
+        }
+    }
+
+    // ── Secondary Sub-Sheets ──────────────────────────────────────────────────
+
+    when (activeSheet) {
+        DshSubSheet.PROVIDERS -> DshProvidersSubSheet(
             cfg = cfg,
             busy = busy,
             connected = connected,
+            onDismiss = { activeSheet = null },
             onAdd = { addingProvider = true },
             onEdit = { editingProvider = it },
             onDelete = { vm.deleteDshProvider(it.id, syncWeb = true) },
@@ -102,29 +187,42 @@ internal fun DshSettingsSection(
             onEditDefault = { showDefaultModelDialog = true },
         )
 
-        // 3. DSH Plugins & MCP Card
-        DshPluginsAndMcpCard(
+        DshSubSheet.PLUGINS -> DshPluginsSubSheet(
             cfg = cfg,
             busy = busy,
             connected = connected,
+            onDismiss = { activeSheet = null },
             onTogglePlugin = { name, enabled -> vm.toggleDshPlugin(name, enabled, syncWeb = true) },
             onRemovePlugin = { name -> vm.removeDshPlugin(name, syncWeb = true) },
             onInstallPlugin = { showInstallPluginDialog = true },
+        )
+
+        DshSubSheet.MCP -> DshMcpSubSheet(
+            cfg = cfg,
+            busy = busy,
+            connected = connected,
+            onDismiss = { activeSheet = null },
             onAddMcp = { addingMcp = true },
             onEditMcp = { editingMcp = it },
             onDeleteMcp = { vm.deleteDshMcpServer(it.name, syncWeb = true) },
             onImportMcpJson = { showImportMcpJsonDialog = true },
         )
 
-        // 4. DSH Engine Parameters & Global Instructions (AGENTS.md)
-        DshEngineAndAgentsCard(
+        DshSubSheet.ENGINE -> DshEngineSubSheet(
             cfg = cfg,
             busy = busy,
             connected = connected,
-            onEditParams = { showEngineParamsDialog = true },
-            onEditAgentsMd = { showAgentsMdDialog = true },
+            onDismiss = { activeSheet = null },
+            onSaveParams = { depth, parallel, timeoutMs, search, syncWeb ->
+                vm.saveDshEngineParams(depth, parallel, timeoutMs, search, syncWeb)
+            },
+            onSaveAgentsMd = vm::saveDshAgentsMd,
         )
+
+        null -> Unit
     }
+
+    // ── Editor Dialogs ────────────────────────────────────────────────────────
 
     if (addingProvider || editingProvider != null) {
         DshProviderEditorDialog(
@@ -202,28 +300,6 @@ internal fun DshSettingsSection(
         )
     }
 
-    if (showEngineParamsDialog && cfg != null) {
-        DshEngineParamsDialog(
-            initial = cfg.engineParams,
-            onSave = { depth, parallel, timeoutMs, search, syncWeb ->
-                vm.saveDshEngineParams(depth, parallel, timeoutMs, search, syncWeb)
-                showEngineParamsDialog = false
-            },
-            onDismiss = { showEngineParamsDialog = false },
-        )
-    }
-
-    if (showAgentsMdDialog && cfg != null) {
-        DshAgentsMdDialog(
-            initial = cfg.agentsMd,
-            onSave = { content ->
-                vm.saveDshAgentsMd(content)
-                showAgentsMdDialog = false
-            },
-            onDismiss = { showAgentsMdDialog = false },
-        )
-    }
-
     if (showReinstallConfirm) {
         AlertDialog(
             onDismissRequest = { showReinstallConfirm = false },
@@ -246,6 +322,7 @@ internal fun DshSettingsSection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DshEnvironmentCard(
     cfg: DshConfigState?,
@@ -262,21 +339,23 @@ private fun DshEnvironmentCard(
 ) {
     val scheme = MaterialTheme.colorScheme
     val installed = cfg?.installed ?: available
-    SettingsGroupCard(title = packText("backend.dshEnvTitle", "DSH 安装初始化与 Profile")) {
+    var showSteps by remember(cfg?.initSteps) { mutableStateOf(!cfg?.initSteps.isNullOrEmpty()) }
+
+    SettingsGroupCard(title = packText("backend.dshEnvTitle", "DSH 安装与环境")) {
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SettingsIconBadge(icon = Icons.Default.Terminal, tint = scheme.secondary)
+            SettingsIconBadge(icon = Icons.Default.Terminal, tint = scheme.secondary, size = 32.dp)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     when {
                         busy -> "正在执行 DSH 安装 / 配置操作…"
-                        cfg == null -> if (available) "读取 DSH 配置中…" else "尚未安装 DSH（可一键从官方源安装）"
-                        !cfg.installed -> "尚未安装 DSH（官方源 + 预编译原生依赖）"
-                        cfg.profilesInSync -> "DSH 环境就绪 · Profile 已同步"
-                        else -> "DSH 环境就绪 · ACP/Web 待同步"
+                        cfg == null -> if (available) "读取 DSH 环境中…" else "尚未安装 DSH"
+                        !cfg.installed -> "尚未安装 DSH（支持一键安装）"
+                        cfg.profilesInSync -> "DSH 环境就绪"
+                        else -> "DSH 就绪 · ACP / Web 配置待同步"
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
@@ -284,9 +363,9 @@ private fun DshEnvironmentCard(
                 )
                 Text(
                     if (cfg != null && cfg.installed) {
-                        "ACP: ${cfg.acpProviderCount} 供应商 / ${cfg.acpPluginCount} 插件 · Web: ${cfg.webProviderCount} 供应商 / ${cfg.webPluginCount} 插件"
+                        "官方 npm 本体 + GitHub ARM64 预编译依赖"
                     } else {
-                        "本体从 npm 官方源拉取，原生依赖从 GitHub 自动校验安装，无需 C++ 编译"
+                        "本体从 npm 官方源拉取，原生依赖免编译自动安装"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.onSurfaceVariant,
@@ -303,9 +382,9 @@ private fun DshEnvironmentCard(
         }
 
         if (cfg != null) {
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (cfg.nodeVersion.isNotBlank()) {
                     SettingsStatusPill(label = "Node ${cfg.nodeVersion}", color = scheme.tertiary)
@@ -313,26 +392,18 @@ private fun DshEnvironmentCard(
                 if (cfg.version.isNotBlank()) {
                     SettingsStatusPill(label = "DSH v${cfg.version}", color = scheme.secondary)
                 } else {
-                    SettingsStatusPill(label = "DSH 未安装", color = scheme.error)
+                    SettingsStatusPill(label = "未安装", color = scheme.error)
                 }
-                if (cfg.installed) {
+                if (cfg.installed && cfg.webProviderCount > 0) {
                     SettingsStatusPill(
-                        label = if (cfg.profilesInSync) "✓ Profile 同步" else "⚠ 待同步",
+                        label = if (cfg.profilesInSync) "✓ Web/ACP 同步" else "⚠ Web/ACP 差异",
                         color = if (cfg.profilesInSync) scheme.tertiary else scheme.error,
-                    )
-                    SettingsStatusPill(
-                        label = "${cfg.providers.size} 供应商",
-                        color = scheme.primary,
-                    )
-                    SettingsStatusPill(
-                        label = "${cfg.plugins.count { it.enabledInAcp }}/${cfg.plugins.size} 插件",
-                        color = scheme.secondary,
                     )
                 }
             }
         }
 
-        if (cfg != null && cfg.initSteps.isNotEmpty()) {
+        if (cfg != null && cfg.initSteps.isNotEmpty() && showSteps) {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -341,6 +412,19 @@ private fun DshEnvironmentCard(
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        "执行日志",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface,
+                    )
+                    TextButton(onClick = { showSteps = false }) { Text("收起") }
+                }
                 cfg.initSteps.forEach { step ->
                     Text(
                         step,
@@ -367,11 +451,10 @@ private fun DshEnvironmentCard(
         }
 
         SettingsInlineDivider()
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (!installed) {
                 SettingsPillButton(
@@ -412,11 +495,13 @@ private fun DshEnvironmentCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DshProvidersCard(
+private fun DshProvidersSubSheet(
     cfg: DshConfigState?,
     busy: Boolean,
     connected: Boolean,
+    onDismiss: () -> Unit,
     onAdd: () -> Unit,
     onEdit: (DshProviderInfo) -> Unit,
     onDelete: (DshProviderInfo) -> Unit,
@@ -424,105 +509,99 @@ private fun DshProvidersCard(
     onEditDefault: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    SettingsGroupCard(title = packText("backend.dshProvidersTitle", "DSH 模型供应商与默认模型")) {
-        // Default model row
-        SettingsActionRow(
-            icon = Icons.Default.Star,
-            iconTint = scheme.primary,
-            title = "默认模型与思考深度",
-            subtitle = if (cfg != null && cfg.defaultModel.isNotBlank()) {
-                val p = cfg.defaultProvider.takeIf { it.isNotBlank() }?.let { "$it / " }.orEmpty()
-                val r = cfg.defaultReasoning.takeIf { it.isNotBlank() }?.let { " · 思考: $it" }.orEmpty()
-                "$p${cfg.defaultModel}$r"
-            } else {
-                "使用 DSH 内置默认（deepseek-official）"
-            },
-            actionLabel = "设置",
-            enabled = connected && !busy && cfg != null,
-            onClick = onEditDefault,
-        )
-
-        SettingsInlineDivider()
-
-        val providers = cfg?.providers.orEmpty()
-        if (providers.isEmpty()) {
-            Text(
-                "当前 ACP Profile 尚未配置自定义供应商（可点下方「添加供应商」或「从 PiG 导入」）。",
-                style = MaterialTheme.typography.labelSmall,
-                color = scheme.onSurfaceVariant,
-            )
-        } else {
-            providers.forEachIndexed { idx, p ->
-                if (idx > 0) SettingsInlineDivider()
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                p.displayName.ifBlank { p.id },
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = scheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            SettingsStatusPill(
-                                label = "${p.models.size} 模型",
-                                color = scheme.secondary,
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            SettingsStatusPill(
-                                label = if (p.hasApiKey) "Key 就绪" else "未配 Key",
-                                color = if (p.hasApiKey) scheme.tertiary else scheme.error,
-                            )
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            "${p.api} · ${p.baseUrl}",
-                            fontFamily = packCodeFont(),
-                            fontSize = 11.sp,
-                            color = scheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    IconButton(
-                        onClick = { onEdit(p) },
-                        enabled = connected && !busy,
-                    ) {
-                        Icon(Icons.Default.Edit, "编辑", Modifier.size(18.dp), tint = scheme.primary)
-                    }
-                    IconButton(
-                        onClick = { onDelete(p) },
-                        enabled = connected && !busy,
-                    ) {
-                        Icon(Icons.Default.Delete, "删除", Modifier.size(18.dp), tint = scheme.error)
-                    }
-                }
-            }
-        }
-
-        SettingsInlineDivider()
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+    val providers = cfg?.providers.orEmpty()
+    SettingsSubSheetDialog(
+        title = "DSH 模型供应商",
+        subtitle = "${providers.size} 个自定义渠道 · 写入 ~/.dsh/profiles/acp",
+        onDismiss = onDismiss,
+        headerAction = {
             SettingsPillButton(
-                label = "+ 添加供应商",
+                label = "+ 添加",
                 enabled = connected && !busy,
                 filled = true,
                 onClick = onAdd,
             )
+        },
+    ) {
+        SettingsGroupCard(title = "新对话默认模型") {
+            SettingsActionRow(
+                icon = Icons.Default.Star,
+                iconTint = scheme.primary,
+                title = if (cfg != null && cfg.defaultModel.isNotBlank()) cfg.defaultModel else "DSH 内置默认",
+                subtitle = if (cfg != null && cfg.defaultModel.isNotBlank()) {
+                    val p = cfg.defaultProvider.ifBlank { "default" }
+                    val r = cfg.defaultReasoning.ifBlank { "high" }
+                    "供应商: $p · 思考强度: $r"
+                } else {
+                    "deepseek-official / deepseek-v4-flash"
+                },
+                actionLabel = "修改",
+                enabled = connected && !busy && cfg != null,
+                onClick = onEditDefault,
+            )
+        }
+
+        SettingsGroupCard(title = "已配置供应商 (${providers.size})") {
+            if (providers.isEmpty()) {
+                Text(
+                    "还没有自定义供应商。可点右上角「+ 添加」手动填写，或直接从 PiG 一键导入现有渠道。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            } else {
+                providers.forEachIndexed { idx, p ->
+                    if (idx > 0) SettingsInlineDivider()
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    p.displayName.ifBlank { p.id },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = scheme.onSurface,
+                                )
+                                SettingsStatusPill(label = "${p.models.size} 模型", color = scheme.secondary)
+                                SettingsStatusPill(
+                                    label = if (p.hasApiKey) "Key 就绪" else "未配 Key",
+                                    color = if (p.hasApiKey) scheme.tertiary else scheme.error,
+                                )
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                "${p.api} · ${p.baseUrl}",
+                                fontFamily = packCodeFont(),
+                                fontSize = 11.sp,
+                                color = scheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(onClick = { onEdit(p) }, enabled = connected && !busy) {
+                            Icon(Icons.Default.Edit, "编辑", Modifier.size(18.dp), tint = scheme.primary)
+                        }
+                        IconButton(onClick = { onDelete(p) }, enabled = connected && !busy) {
+                            Icon(Icons.Default.Delete, "删除", Modifier.size(18.dp), tint = scheme.error)
+                        }
+                    }
+                }
+            }
+
             if (cfg != null && cfg.pigProviders.isNotEmpty()) {
-                SettingsPillButton(
-                    label = "从 PiG 导入 (${cfg.pigProviders.size})",
+                SettingsInlineDivider()
+                SettingsActionRow(
+                    icon = Icons.Default.Terminal,
+                    iconTint = scheme.tertiary,
+                    title = "从 PiG 一键导入供应商",
+                    subtitle = "发现 ${cfg.pigProviders.size} 个 PiG 供应商（${cfg.pigProviders.joinToString("、") { it.id }}）",
+                    actionLabel = "导入",
                     enabled = connected && !busy,
-                    filled = false,
                     onClick = onImportFromPig,
                 )
             }
@@ -531,184 +610,82 @@ private fun DshProvidersCard(
 }
 
 @Composable
-private fun DshPluginsAndMcpCard(
+private fun DshPluginsSubSheet(
     cfg: DshConfigState?,
     busy: Boolean,
     connected: Boolean,
+    onDismiss: () -> Unit,
     onTogglePlugin: (String, Boolean) -> Unit,
     onRemovePlugin: (String) -> Unit,
     onInstallPlugin: () -> Unit,
-    onAddMcp: () -> Unit,
-    onEditMcp: (DshMcpServerInfo) -> Unit,
-    onDeleteMcp: (DshMcpServerInfo) -> Unit,
-    onImportMcpJson: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    SettingsGroupCard(title = packText("backend.dshPluginsMcpTitle", "DSH 插件与 MCP 管理")) {
-        // Plugins section
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SettingsIconBadge(icon = Icons.Default.Build, tint = scheme.secondary)
-            Spacer(Modifier.width(10.dp))
-            Text(
-                "已发现插件 (${cfg?.plugins?.size ?: 0})",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = scheme.onSurface,
-                modifier = Modifier.weight(1f),
-            )
+    val plugins = cfg?.plugins.orEmpty()
+    SettingsSubSheetDialog(
+        title = "DSH 插件管理",
+        subtitle = "已启用 ${plugins.count { it.enabledInAcp }} / 共 ${plugins.size} 个插件",
+        onDismiss = onDismiss,
+        headerAction = {
             SettingsPillButton(
-                label = "+ 安装插件",
+                label = "+ 安装",
                 enabled = connected && !busy,
-                filled = false,
+                filled = true,
                 onClick = onInstallPlugin,
             )
-        }
-
-        val plugins = cfg?.plugins.orEmpty()
-        if (plugins.isEmpty()) {
-            Text(
-                "未发现自定义插件（~/.dsh/plugins 为空，可点击「安装插件」通过包名或本地路径添加）。",
-                style = MaterialTheme.typography.labelSmall,
-                color = scheme.onSurfaceVariant,
-            )
-        } else {
-            plugins.forEach { pl ->
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(scheme.surfaceVariant.copy(alpha = 0.28f))
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                pl.name,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = scheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            SettingsStatusPill(
-                                label = if (pl.source == "local") "本地" else "npm",
-                                color = scheme.secondary,
-                            )
-                            if (pl.enabledInWeb) {
-                                Spacer(Modifier.width(4.dp))
-                                SettingsStatusPill(label = "Web", color = scheme.tertiary)
-                            }
-                        }
-                        if (pl.version.isNotBlank()) {
-                            Text(
-                                pl.version,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = scheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    Switch(
-                        checked = pl.enabledInAcp,
-                        enabled = connected && !busy,
-                        onCheckedChange = { onTogglePlugin(pl.name, it) },
-                    )
-                    IconButton(
-                        onClick = { onRemovePlugin(pl.name) },
-                        enabled = connected && !busy,
+        },
+    ) {
+        SettingsGroupCard(title = "已发现插件") {
+            if (plugins.isEmpty()) {
+                Text(
+                    "~/.dsh/plugins 为空，且 ACP Profile 未安装自定义插件。可点右上角「+ 安装」通过 npm 包名或本地路径添加。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            } else {
+                plugins.forEachIndexed { idx, pl ->
+                    if (idx > 0) SettingsInlineDivider()
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Default.Delete, "移除", Modifier.size(18.dp), tint = scheme.error)
-                    }
-                }
-            }
-        }
-
-        SettingsInlineDivider()
-
-        // MCP section
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SettingsIconBadge(icon = Icons.Default.Code, tint = scheme.tertiary)
-            Spacer(Modifier.width(10.dp))
-            Text(
-                "MCP 服务器 (${cfg?.mcpServers?.size ?: 0})",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = scheme.onSurface,
-                modifier = Modifier.weight(1f),
-            )
-            SettingsPillButton(
-                label = "导入 JSON",
-                enabled = connected && !busy,
-                filled = false,
-                onClick = onImportMcpJson,
-            )
-            Spacer(Modifier.width(6.dp))
-            SettingsPillButton(
-                label = "+ 添加",
-                enabled = connected && !busy,
-                filled = false,
-                onClick = onAddMcp,
-            )
-        }
-
-        val servers = cfg?.mcpServers.orEmpty()
-        if (servers.isEmpty()) {
-            Text(
-                "尚未配置 MCP 服务器（支持 HTTP 与 stdio，也可直接粘贴标准 mcpServers JSON 导入）。",
-                style = MaterialTheme.typography.labelSmall,
-                color = scheme.onSurfaceVariant,
-            )
-        } else {
-            servers.forEach { s ->
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(scheme.surfaceVariant.copy(alpha = 0.28f))
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                s.name,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = scheme.onSurface,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            SettingsStatusPill(
-                                label = if (s.transport == "streamable-http") "HTTP" else "stdio",
-                                color = scheme.primary,
-                            )
-                            if (!s.enabled) {
-                                Spacer(Modifier.width(4.dp))
-                                SettingsStatusPill(label = "已禁用", color = scheme.error)
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    pl.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = scheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                SettingsStatusPill(
+                                    label = if (pl.source == "local") "本地" else "npm",
+                                    color = scheme.secondary,
+                                )
+                                if (pl.enabledInWeb) {
+                                    Spacer(Modifier.width(4.dp))
+                                    SettingsStatusPill(label = "Web", color = scheme.tertiary)
+                                }
+                            }
+                            if (pl.version.isNotBlank()) {
+                                Text(
+                                    pl.version,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = scheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
-                        Text(
-                            if (s.transport == "streamable-http") s.url else "${s.command} ${s.args.joinToString(" ")}".trim(),
-                            fontFamily = packCodeFont(),
-                            fontSize = 11.sp,
-                            color = scheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        Switch(
+                            checked = pl.enabledInAcp,
+                            enabled = connected && !busy,
+                            onCheckedChange = { onTogglePlugin(pl.name, it) },
                         )
-                    }
-                    IconButton(onClick = { onEditMcp(s) }, enabled = connected && !busy) {
-                        Icon(Icons.Default.Edit, "编辑", Modifier.size(18.dp), tint = scheme.primary)
-                    }
-                    IconButton(onClick = { onDeleteMcp(s) }, enabled = connected && !busy) {
-                        Icon(Icons.Default.Delete, "删除", Modifier.size(18.dp), tint = scheme.error)
+                        IconButton(onClick = { onRemovePlugin(pl.name) }, enabled = connected && !busy) {
+                            Icon(Icons.Default.Delete, "移除", Modifier.size(18.dp), tint = scheme.error)
+                        }
                     }
                 }
             }
@@ -717,43 +694,181 @@ private fun DshPluginsAndMcpCard(
 }
 
 @Composable
-private fun DshEngineAndAgentsCard(
+private fun DshMcpSubSheet(
     cfg: DshConfigState?,
     busy: Boolean,
     connected: Boolean,
-    onEditParams: () -> Unit,
-    onEditAgentsMd: () -> Unit,
+    onDismiss: () -> Unit,
+    onAddMcp: () -> Unit,
+    onEditMcp: (DshMcpServerInfo) -> Unit,
+    onDeleteMcp: (DshMcpServerInfo) -> Unit,
+    onImportMcpJson: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val ep = cfg?.engineParams ?: DshEngineParams()
-    SettingsGroupCard(title = packText("backend.dshEngineTitle", "引擎运行参数与全局指令")) {
-        SettingsActionRow(
-            icon = Icons.Default.Settings,
-            iconTint = scheme.primary,
-            title = "引擎参数（子代理 / 并行工具 / Shell 超时）",
-            subtitle = "子代理深度 ${ep.subagentMaxDepth} · 最大并行 ${ep.maxParallelToolCalls} · Shell 超时 ${ep.shellTimeoutMs / 1000}s" +
-                ep.searchProvider.takeIf { it.isNotBlank() }?.let { " · 搜索 $it" }.orEmpty(),
-            actionLabel = "编辑",
-            enabled = connected && !busy && cfg != null,
-            onClick = onEditParams,
-        )
-        SettingsInlineDivider()
-        SettingsActionRow(
-            icon = Icons.Default.Edit,
-            iconTint = scheme.secondary,
-            title = "全局指令（~/.dsh/AGENTS.md）",
-            subtitle = if (cfg != null && cfg.agentsMd.isNotBlank()) {
-                "已配置 ${cfg.agentsMd.length} 字系统指令与回复偏好"
+    val servers = cfg?.mcpServers.orEmpty()
+    SettingsSubSheetDialog(
+        title = "DSH MCP 服务器",
+        subtitle = "已配置 ${servers.size} 个 MCP（mcp-manager.servers）",
+        onDismiss = onDismiss,
+        headerAction = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SettingsPillButton(
+                    label = "导入 JSON",
+                    enabled = connected && !busy,
+                    filled = false,
+                    onClick = onImportMcpJson,
+                )
+                SettingsPillButton(
+                    label = "+ 添加",
+                    enabled = connected && !busy,
+                    filled = true,
+                    onClick = onAddMcp,
+                )
+            }
+        },
+    ) {
+        SettingsGroupCard(title = "MCP 列表") {
+            if (servers.isEmpty()) {
+                Text(
+                    "尚未配置 MCP 服务器。支持 streamable-http 与 stdio 类型，也可直接点右上角「导入 JSON」粘贴标准 mcpServers 配置。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
             } else {
-                "尚未填写全局指令，点击编写"
-            },
-            actionLabel = "编辑",
-            enabled = connected && !busy && cfg != null,
-            onClick = onEditAgentsMd,
-        )
+                servers.forEachIndexed { idx, s ->
+                    if (idx > 0) SettingsInlineDivider()
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    s.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = scheme.onSurface,
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                SettingsStatusPill(
+                                    label = if (s.transport == "streamable-http") "HTTP" else "stdio",
+                                    color = scheme.primary,
+                                )
+                                if (!s.enabled) {
+                                    Spacer(Modifier.width(4.dp))
+                                    SettingsStatusPill(label = "已禁用", color = scheme.error)
+                                }
+                            }
+                            Text(
+                                if (s.transport == "streamable-http") s.url else "${s.command} ${s.args.joinToString(" ")}".trim(),
+                                fontFamily = packCodeFont(),
+                                fontSize = 11.sp,
+                                color = scheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(onClick = { onEditMcp(s) }, enabled = connected && !busy) {
+                            Icon(Icons.Default.Edit, "编辑", Modifier.size(18.dp), tint = scheme.primary)
+                        }
+                        IconButton(onClick = { onDeleteMcp(s) }, enabled = connected && !busy) {
+                            Icon(Icons.Default.Delete, "删除", Modifier.size(18.dp), tint = scheme.error)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
+@Composable
+private fun DshEngineSubSheet(
+    cfg: DshConfigState?,
+    busy: Boolean,
+    connected: Boolean,
+    onDismiss: () -> Unit,
+    onSaveParams: (depth: Int, parallel: Int, timeoutMs: Int, searchProvider: String, syncWeb: Boolean) -> Unit,
+    onSaveAgentsMd: (String) -> Unit,
+) {
+    val initial = cfg?.engineParams ?: DshEngineParams()
+    var depthText by remember(initial) { mutableStateOf(initial.subagentMaxDepth.toString()) }
+    var parallelText by remember(initial) { mutableStateOf(initial.maxParallelToolCalls.toString()) }
+    var timeoutSecText by remember(initial) { mutableStateOf((initial.shellTimeoutMs / 1000).coerceAtLeast(5).toString()) }
+    var searchProvider by remember(initial) { mutableStateOf(initial.searchProvider) }
+    var syncWeb by remember { mutableStateOf(true) }
+    var agentsMd by remember(cfg?.agentsMd) { mutableStateOf(cfg?.agentsMd.orEmpty()) }
+
+    SettingsSubSheetDialog(
+        title = "DSH 引擎参数与全局指令",
+        subtitle = "运行上限配置与 ~/.dsh/AGENTS.md",
+        onDismiss = onDismiss,
+    ) {
+        SettingsGroupCard(title = "引擎运行参数") {
+            OutlinedTextField(
+                value = depthText,
+                onValueChange = { depthText = it.filter { ch -> ch.isDigit() } },
+                label = { Text("子代理最大递归深度（subagent.maxDepth）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = parallelText,
+                onValueChange = { parallelText = it.filter { ch -> ch.isDigit() } },
+                label = { Text("最大并行工具数（agent-loop.maxParallelToolCalls）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = timeoutSecText,
+                onValueChange = { timeoutSecText = it.filter { ch -> ch.isDigit() } },
+                label = { Text("Shell 命令超时（秒，bash-sandbox.timeoutMs）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = searchProvider,
+                onValueChange = { searchProvider = it },
+                label = { Text("联网搜索源（web.searchProvider，留空默认）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("同时同步到 Web Profile", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                Switch(checked = syncWeb, onCheckedChange = { syncWeb = it })
+            }
+            SettingsPillButton(
+                label = if (busy) "保存中…" else "保存引擎参数",
+                enabled = connected && !busy,
+                filled = true,
+                onClick = {
+                    val d = depthText.toIntOrNull()?.coerceIn(0, 10) ?: 2
+                    val p = parallelText.toIntOrNull()?.coerceIn(1, 32) ?: 8
+                    val ms = (timeoutSecText.toIntOrNull()?.coerceIn(5, 600) ?: 60) * 1000
+                    onSaveParams(d, p, ms, searchProvider, syncWeb)
+                },
+            )
+        }
+
+        SettingsGroupCard(title = "全局指令（~/.dsh/AGENTS.md）") {
+            OutlinedTextField(
+                value = agentsMd,
+                onValueChange = { agentsMd = it },
+                minLines = 6,
+                maxLines = 14,
+                placeholder = { Text("输入希望 DSH 始终遵守的全局中文规则、代码规范或回复偏好…") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            SettingsPillButton(
+                label = if (busy) "保存中…" else "保存 AGENTS.md",
+                enabled = connected && !busy,
+                filled = true,
+                onClick = { onSaveAgentsMd(agentsMd) },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DshProviderEditorDialog(
     initial: DshProviderInfo?,
@@ -815,9 +930,9 @@ private fun DshProviderEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     listOf("openai-completions", "openai-responses", "anthropic-messages").forEach { opt ->
                         SettingsPillButton(
@@ -988,8 +1103,11 @@ private fun DshDefaultModelDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text("思考强度", style = MaterialTheme.typography.labelSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("off", "low", "medium", "high").forEach { lv ->
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf("off", "low", "high", "max").forEach { lv ->
                         SettingsPillButton(
                             label = lv,
                             filled = reasoning == lv,
@@ -1090,7 +1208,10 @@ private fun DshMcpEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     SettingsPillButton(
                         label = "HTTP (streamable-http)",
                         filled = transport == "streamable-http",
@@ -1180,104 +1301,6 @@ private fun DshImportMcpJsonDialog(
         },
         confirmButton = {
             TextButton(enabled = rawJson.isNotBlank(), onClick = { onImport(rawJson, syncWeb) }) { Text("导入") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        },
-    )
-}
-
-@Composable
-private fun DshEngineParamsDialog(
-    initial: DshEngineParams,
-    onSave: (depth: Int, parallel: Int, timeoutMs: Int, searchProvider: String, syncWeb: Boolean) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var depthText by remember(initial) { mutableStateOf(initial.subagentMaxDepth.toString()) }
-    var parallelText by remember(initial) { mutableStateOf(initial.maxParallelToolCalls.toString()) }
-    var timeoutSecText by remember(initial) { mutableStateOf((initial.shellTimeoutMs / 1000).coerceAtLeast(5).toString()) }
-    var searchProvider by remember(initial) { mutableStateOf(initial.searchProvider) }
-    var syncWeb by remember { mutableStateOf(true) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("DSH 引擎运行参数") },
-        text = {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = depthText,
-                    onValueChange = { depthText = it.filter { ch -> ch.isDigit() } },
-                    label = { Text("子代理最大递归深度（subagent.maxDepth）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = parallelText,
-                    onValueChange = { parallelText = it.filter { ch -> ch.isDigit() } },
-                    label = { Text("最大并行工具数（agent-loop.maxParallelToolCalls）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = timeoutSecText,
-                    onValueChange = { timeoutSecText = it.filter { ch -> ch.isDigit() } },
-                    label = { Text("Shell 命令超时（秒，bash-sandbox.timeoutMs）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = searchProvider,
-                    onValueChange = { searchProvider = it },
-                    label = { Text("联网搜索源（web.searchProvider，留空默认）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("同时同步到 Web Profile", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                    Switch(checked = syncWeb, onCheckedChange = { syncWeb = it })
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    val d = depthText.toIntOrNull()?.coerceIn(0, 10) ?: 2
-                    val p = parallelText.toIntOrNull()?.coerceIn(1, 32) ?: 8
-                    val ms = (timeoutSecText.toIntOrNull()?.coerceIn(5, 600) ?: 60) * 1000
-                    onSave(d, p, ms, searchProvider, syncWeb)
-                },
-            ) { Text("保存") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        },
-    )
-}
-
-@Composable
-private fun DshAgentsMdDialog(
-    initial: String,
-    onSave: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var content by remember(initial) { mutableStateOf(initial) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("编辑 ~/.dsh/AGENTS.md") },
-        text = {
-            OutlinedTextField(
-                value = content,
-                onValueChange = { content = it },
-                minLines = 8,
-                maxLines = 16,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = { onSave(content) }) { Text("保存") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }

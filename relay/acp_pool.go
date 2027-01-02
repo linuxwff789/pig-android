@@ -180,7 +180,11 @@ func (s *session) acquireACPClient(ctx context.Context, backend string) (*acpCli
 			}
 			s.acpPoolMu.Unlock()
 			if clientRef != nil && !clientRef.stopping.Load() {
-				logf("%s acp client exited: code=%d err=%v", backend, code, exitErr)
+				if code == 0 && exitErr == nil {
+					s.emitLog(backend, "info", fmt.Sprintf("%s acp client exited cleanly", backend))
+				} else {
+					logf("%s acp client exited: code=%d err=%v", backend, code, exitErr)
+				}
 			}
 		},
 	)

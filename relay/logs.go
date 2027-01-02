@@ -71,6 +71,11 @@ func logLevel(message string) string {
 		trimmed = rest
 	}
 	lower := strings.ToLower(trimmed)
+	// Clean exit lines (code=0 err=<nil>) are normal lifecycle notices, not errors.
+	if strings.Contains(lower, "code=0") &&
+		(strings.Contains(lower, "err=<nil>") || strings.Contains(lower, "exited cleanly")) {
+		return "info"
+	}
 	for _, needle := range []string{
 		"error", "failed", "failure", "cannot", "can't", "refused", "panic",
 		"fatal", "not found", "not registered", "denied", "timeout", "exit code",

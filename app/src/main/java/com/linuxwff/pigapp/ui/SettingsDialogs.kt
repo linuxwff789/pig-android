@@ -45,7 +45,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -781,7 +787,7 @@ internal fun SettingsDialog(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(8.dp),
+                .padding(6.dp),
             contentAlignment = Alignment.Center,
         ) {
             GlassSurface(
@@ -790,8 +796,8 @@ internal fun SettingsDialog(
                 elevation = 12.dp,
                 contentColor = scheme.onSurface,
                 modifier = Modifier
-                    .fillMaxWidth(size.width)
-                    .fillMaxHeight(size.height),
+                    .fillMaxWidth(size.width.coerceAtLeast(0.95f))
+                    .fillMaxHeight(size.height.coerceAtLeast(0.90f)),
             ) {
                 Column(Modifier.fillMaxSize()) {
                     // Compact Mist Glass header
@@ -854,6 +860,12 @@ internal fun SettingsDialog(
                                 packText("settings.tab.appearance", "外观"),
                                 packText("settings.tab.common", "通用"),
                                 packText("settings.tab.about", "关于"),
+                            ),
+                            icons = listOf(
+                                Icons.Default.AutoAwesome,
+                                Icons.Default.Palette,
+                                Icons.Default.Settings,
+                                Icons.Default.Info,
                             ),
                             onSelect = { settingsTab = it },
                         )
@@ -1340,6 +1352,7 @@ internal fun SettingsSegmentedTabs(
     labels: List<String>,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    icons: List<ImageVector> = emptyList(),
 ) {
     val scheme = MaterialTheme.colorScheme
     val surfaces = LocalPigSurfaces.current
@@ -1358,6 +1371,7 @@ internal fun SettingsSegmentedTabs(
         ) {
             labels.forEachIndexed { idx, label ->
                 val selected = idx == selectedIndex
+                val fg = if (selected) scheme.onPrimary else scheme.onSurface
                 Box(
                     Modifier
                         .weight(1f)
@@ -1378,13 +1392,175 @@ internal fun SettingsSegmentedTabs(
                         .padding(horizontal = 6.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        label,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (selected) scheme.onPrimary else scheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        icons.getOrNull(idx)?.let { icon ->
+                            Icon(
+                                icon,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                                tint = fg.copy(alpha = if (selected) 1f else 0.78f),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = fg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SettingsNavRow(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    badge: String = "",
+    badgeColor: Color = iconTint,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .pigPressable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SettingsIconBadge(icon, iconTint, size = 32.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subtitle.isNotBlank()) {
+                Spacer(Modifier.height(1.dp))
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (badge.isNotBlank()) {
+            Spacer(Modifier.width(8.dp))
+            SettingsStatusPill(label = badge, color = badgeColor)
+        }
+        Spacer(Modifier.width(4.dp))
+        Icon(
+            Icons.Default.ChevronRight,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+            tint = scheme.onSurfaceVariant.copy(alpha = if (enabled) 0.75f else 0.35f),
+        )
+    }
+}
+
+@Composable
+internal fun SettingsSubSheetDialog(
+    title: String,
+    subtitle: String = "",
+    onDismiss: () -> Unit,
+    headerAction: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val surfaces = LocalPigSurfaces.current
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            GlassSurface(
+                tier = GlassTier.Sheet,
+                shape = RoundedCornerShape(22.dp),
+                elevation = 14.dp,
+                contentColor = scheme.onSurface,
+                modifier = Modifier
+                    .fillMaxWidth(0.95f)
+                    .fillMaxHeight(0.88f),
+            ) {
+                Column(Modifier.fillMaxSize()) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 12.dp, top = 12.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GlassSurface(
+                            tier = GlassTier.Pill,
+                            shape = CircleShape,
+                            elevation = 0.dp,
+                            onClick = onDismiss,
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Default.ArrowBack,
+                                    contentDescription = "返回",
+                                    modifier = Modifier.size(17.dp),
+                                    tint = scheme.onSurface,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = scheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (subtitle.isNotBlank()) {
+                                Text(
+                                    subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = scheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        headerAction?.invoke()
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = surfaces.hairline)
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        content = content,
                     )
                 }
             }

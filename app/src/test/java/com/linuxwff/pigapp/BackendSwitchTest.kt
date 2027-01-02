@@ -583,5 +583,17 @@ class BackendSwitchTest {
         idleUntil { !vm.ui.dshConfigBusy && vm.ui.dshConfig?.initSteps?.size == 2 }
         assertEquals("v24.24.0", vm.ui.dshConfig?.nodeVersion)
         assertEquals("0.4.0-rc.2", vm.ui.dshConfig?.version)
+
+        // Clean ACP exit (code=0 err=<nil>) must not trigger an error toast.
+        vm.consumeToast()
+        relay.emit(
+            JSONObject()
+                .put("type", "relay_log")
+                .put("source", "dsh")
+                .put("level", "error")
+                .put("message", "dsh acp client exited: code=0 err=<nil>"),
+        )
+        idleUntil { true }
+        assertEquals(null, vm.ui.toast)
     }
 }

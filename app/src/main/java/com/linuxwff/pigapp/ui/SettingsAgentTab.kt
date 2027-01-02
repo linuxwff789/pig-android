@@ -11,6 +11,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -879,8 +881,8 @@ private fun ACPAgentSettingsPane(
             )
         }
 
-        // Permissions & safety
-        SettingsGroupCard(title = packText("backend.sectionPermissions", "权限与安全")) {
+        // Permissions & runtime (unified compact card)
+        SettingsGroupCard(title = packText("backend.sectionPermissionsAndRuntime", "权限与运行")) {
             SettingsToggleRow(
                 icon = Icons.Default.Lock,
                 iconTint = if (info.autoApprove) scheme.error else accent,
@@ -923,10 +925,7 @@ private fun ACPAgentSettingsPane(
                     )
                 }
             }
-        }
-
-        // Runtime & History
-        SettingsGroupCard(title = packText("backend.sectionRuntime", "运行与历史")) {
+            SettingsInlineDivider()
             SettingsActionRow(
                 icon = Icons.Default.Terminal,
                 iconTint = accent,
@@ -975,6 +974,7 @@ private fun ACPAgentSettingsPane(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AgyInitCard(
     state: AgyInitState?,
@@ -1138,9 +1138,10 @@ private fun AgyInitCard(
         }
 
         SettingsInlineDivider()
-        Row(
+        FlowRow(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             SettingsPillButton(
                 label = if (state?.signedIn == true) {

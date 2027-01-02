@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -1592,5 +1593,79 @@ func TestDSHConfigCRUDProfileSyncAndImport(t *testing.T) {
 	steps, _ := r7["config"].(map[string]any)["initSteps"].([]any)
 	if len(steps) < 2 {
 		t.Fatalf("expected initSteps from install action, got %+v", r7["config"])
+	}
+}
+
+func TestACPDeadClientAutoRecoveryAndCleanExitLog(t *testing.T) {
+	if got := logLevel("dsh acp client exited: code=0 err=<nil>"); got != "info" {
+		t.Fatalf("expected clean exit code=0 to be info, got %q", got)
+	}
+	if !isACPDeadPipeError(fmt.Errorf("wrapped: acp stdin closed")) {
+		t.Fatalf("expected acp stdin closed to be recognized as dead pipe error")
+	}
+
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not available")
+	}
+	tmp := t.TempDir()
+	mockDSH := filepath.Join(tmp, "mock-dsh-recover")
+	script := "#!" + py + `
+import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req.get("id")
+    m = req.get("method")
+    if m == "initialize":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}}}}}
+    elif m == "session/new":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "sid-recovered", "configOptions": [{"id": "model", "category": "model", "currentValue": "m1", "options": [{"value": "m1", "name": "m1"}]}]}}
+    elif m == "session/resume":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"sessionId": req["params"]["sessionId"], "configOptions": [{"id": "model", "category": "model", "currentValue": "m1", "options": [{"value": "m1", "name": "m1"}]}]}}
+    else:
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {}}
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+`
+	if err := os.WriteFile(mockDSH, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := newSession("tok", tmp, filepath.Join(tmp, "ui"), filepath.Join(tmp, "sessions"), filepath.Join(tmp, "missing-pig"))
+	defer s.stop()
+	close(s.extReady)
+	s.install.finish()
+	s.backends.mu.Lock()
+	s.backends.cfg.Commands[backendDSH] = mockDSH
+	s.backends.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c1, err := s.acquireACPClient(ctx, backendDSH)
+	if err != nil {
+		t.Fatalf("acquire initial client: %v", err)
+	}
+	b := &acpBridge{
+		session:      s,
+		backend:      backendDSH,
+		client:       c1,
+		canResume:    true,
+		acpSessionID: "sid-old",
+		taskTracker:  newACPTaskTracker(),
+	}
+	// Kill pooled client (closes c1.stdin); bridge still holds stale c1.
+	s.resetACPClient(backendDSH)
+	if c1.IsAlive() {
+		t.Fatalf("expected c1 to be stopped after resetACPClient")
+	}
+	// ensureLiveClient must transparently spawn a fresh client & resume sid-old without "acp stdin closed".
+	c2, sid, err := b.ensureLiveClient(ctx)
+	if err != nil {
+		t.Fatalf("ensureLiveClient after reset failed: %v", err)
+	}
+	if c2 == nil || c2 == c1 || !c2.IsAlive() || sid != "sid-old" {
+		t.Fatalf("unexpected recovered client/sid: same=%v alive=%v sid=%q", c2 == c1, c2 != nil && c2.IsAlive(), sid)
 	}
 }

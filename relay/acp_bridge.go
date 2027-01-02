@@ -229,7 +229,96 @@ func (b *acpBridge) initialize(ctx context.Context, existingPath string, load bo
 	return b.createNewACPSession(ctx)
 }
 
+func isACPDeadPipeError(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "acp stdin closed") ||
+		strings.Contains(low, "acp process exited") ||
+		strings.Contains(low, "broken pipe") ||
+		strings.Contains(low, "file already closed")
+}
+
+// ensureLiveClient guarantees that b.client points to a live ACP subprocess.
+// If the previous pooled client was stopped (e.g. idle reap, config change, or
+// backend restart), it transparently acquires a fresh process and re-attaches
+// the existing session so callers never fail with "acp stdin closed".
+func (b *acpBridge) ensureLiveClient(ctx context.Context) (*acpClient, string, error) {
+	b.mu.Lock()
+	cur := b.client
+	sid := b.acpSessionID
+	canResume := b.canResume
+	sfile := b.sessionFile
+	b.mu.Unlock()
+	if cur != nil && cur.IsAlive() {
+		return cur, sid, nil
+	}
+	if b.session == nil {
+		return nil, sid, errors.New("acp session unavailable")
+	}
+	client, err := b.session.acquireACPClient(ctx, b.backend)
+	if err != nil {
+		return nil, sid, err
+	}
+	b.mu.Lock()
+	b.client = client
+	b.supportsImages = client.initCaps.SupportsImages
+	b.canResume = client.initCaps.CanResume
+	b.canLoad = client.initCaps.CanLoad
+	b.canFork = client.initCaps.CanFork
+	b.canClose = client.initCaps.CanClose
+	canResume = b.canResume
+	b.mu.Unlock()
+
+	if sid == "" {
+		return client, "", nil
+	}
+	cwd := b.session.cwd
+	if sfile != "" {
+		if hdr := readACPSessionHeaderInfo(sfile); hdr.CWD != "" {
+			cwd = hdr.CWD
+		}
+	}
+	if canResume {
+		client.RegisterSessionListener(sid, b.onNotify)
+		client.RegisterSessionRequestListener(sid, b.onRequest)
+		if raw, err := client.Call(ctx, "session/resume", map[string]any{
+			"sessionId":  sid,
+			"cwd":        cwd,
+			"mcpServers": []any{},
+		}); err == nil {
+			b.applySessionMetadata(raw)
+			b.mu.Lock()
+			sid = b.acpSessionID
+			b.mu.Unlock()
+			return client, sid, nil
+		}
+		client.UnregisterSessionListener(sid)
+		client.UnregisterSessionRequestListener(sid)
+	}
+	raw, err := client.Call(ctx, "session/new", map[string]any{
+		"cwd":        cwd,
+		"mcpServers": []any{},
+	})
+	if err != nil {
+		return client, "", fmt.Errorf("acp reconnect session/new: %w", err)
+	}
+	b.mu.Lock()
+	b.acpSessionID = ""
+	b.mu.Unlock()
+	b.applySessionMetadata(raw)
+	b.mu.Lock()
+	sid = b.acpSessionID
+	b.mu.Unlock()
+	return client, sid, nil
+}
+
 func (b *acpBridge) openOrResumeSession(ctx context.Context, path string) error {
+	client, _, err := b.ensureLiveClient(ctx)
+	if err != nil {
+		return err
+	}
 	b.session.hydrateACPSession(path)
 	hdr := readACPSessionHeaderInfo(path)
 	savedID := hdr.ACPSessionID
@@ -248,9 +337,9 @@ func (b *acpBridge) openOrResumeSession(ctx context.Context, path string) error 
 	b.mu.Unlock()
 
 	if savedID != "" && b.canResume {
-		b.client.RegisterSessionListener(savedID, b.onNotify)
-		b.client.RegisterSessionRequestListener(savedID, b.onRequest)
-		raw, err := b.client.Call(ctx, "session/resume", map[string]any{
+		client.RegisterSessionListener(savedID, b.onNotify)
+		client.RegisterSessionRequestListener(savedID, b.onRequest)
+		raw, err := client.Call(ctx, "session/resume", map[string]any{
 			"sessionId":  savedID,
 			"cwd":        sessionCwd,
 			"mcpServers": []any{},
@@ -276,13 +365,13 @@ func (b *acpBridge) openOrResumeSession(ctx context.Context, path string) error 
 			}
 			return nil
 		}
-		b.client.UnregisterSessionListener(savedID)
-		b.client.UnregisterSessionRequestListener(savedID)
+		client.UnregisterSessionListener(savedID)
+		client.UnregisterSessionRequestListener(savedID)
 		logf("%s session/resume(%s) fallback to new: %v", b.backend, savedID, err)
 	}
 	// Backend could not resume the old remote id; open a fresh ACP session
 	// while keeping the local JSONL transcript file intact.
-	raw, err := b.client.Call(ctx, "session/new", map[string]any{
+	raw, err := client.Call(ctx, "session/new", map[string]any{
 		"cwd":        sessionCwd,
 		"mcpServers": []any{},
 	})
@@ -294,10 +383,23 @@ func (b *acpBridge) openOrResumeSession(ctx context.Context, path string) error 
 }
 
 func (b *acpBridge) createNewACPSession(ctx context.Context) error {
-	raw, err := b.client.Call(ctx, "session/new", map[string]any{
+	client, _, err := b.ensureLiveClient(ctx)
+	if err != nil {
+		return fmt.Errorf("acp acquire client: %w", err)
+	}
+	raw, err := client.Call(ctx, "session/new", map[string]any{
 		"cwd":        b.session.cwd,
 		"mcpServers": []any{},
 	})
+	if isACPDeadPipeError(err) && b.session != nil {
+		b.session.resetACPClient(b.backend)
+		if fresh, _, err2 := b.ensureLiveClient(ctx); err2 == nil {
+			raw, err = fresh.Call(ctx, "session/new", map[string]any{
+				"cwd":        b.session.cwd,
+				"mcpServers": []any{},
+			})
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("acp session/new: %w", err)
 	}
@@ -891,10 +993,14 @@ func (b *acpBridge) handleSetMode(id any, modeID string) {
 	if sid != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		if _, err := b.client.Call(ctx, "session/set_mode", map[string]any{
-			"sessionId": sid,
-			"modeId":    modeID,
-		}); err != nil {
+		client, liveSID, err := b.ensureLiveClient(ctx)
+		if err == nil && liveSID != "" {
+			_, err = client.Call(ctx, "session/set_mode", map[string]any{
+				"sessionId": liveSID,
+				"modeId":    modeID,
+			})
+		}
+		if err != nil {
 			b.emit(frame{
 				"type": "response", "id": id, "command": "set_mode",
 				"success": false, "error": err.Error(),
@@ -1058,21 +1164,29 @@ func (b *acpBridge) handleSetModel(id any, provider, modelID string) {
 	if sid != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		var (
-			raw json.RawMessage
-			err error
-		)
-		if cfgID != "" {
-			raw, err = b.client.Call(ctx, "session/set_config_option", map[string]any{
-				"sessionId": sid,
-				"configId":  cfgID,
-				"value":     modelID,
-			})
-		} else {
-			raw, err = b.client.Call(ctx, "session/set_model", map[string]any{
-				"sessionId": sid,
+		callSetModel := func(c *acpClient, targetSID string) (json.RawMessage, error) {
+			if cfgID != "" {
+				return c.Call(ctx, "session/set_config_option", map[string]any{
+					"sessionId": targetSID,
+					"configId":  cfgID,
+					"value":     modelID,
+				})
+			}
+			return c.Call(ctx, "session/set_model", map[string]any{
+				"sessionId": targetSID,
 				"modelId":   modelID,
 			})
+		}
+		client, liveSID, err := b.ensureLiveClient(ctx)
+		var raw json.RawMessage
+		if err == nil && liveSID != "" {
+			raw, err = callSetModel(client, liveSID)
+			if isACPDeadPipeError(err) && b.session != nil {
+				b.session.resetACPClient(b.backend)
+				if fresh, freshSID, err2 := b.ensureLiveClient(ctx); err2 == nil && freshSID != "" {
+					raw, err = callSetModel(fresh, freshSID)
+				}
+			}
 		}
 		if err != nil {
 			b.emit(frame{
@@ -1129,11 +1243,15 @@ func (b *acpBridge) handleSetThinkingLevel(id any, level string) {
 	if cfgID != "" && sid != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		raw, err := b.client.Call(ctx, "session/set_config_option", map[string]any{
-			"sessionId": sid,
-			"configId":  cfgID,
-			"value":     level,
-		})
+		client, liveSID, err := b.ensureLiveClient(ctx)
+		var raw json.RawMessage
+		if err == nil && liveSID != "" {
+			raw, err = client.Call(ctx, "session/set_config_option", map[string]any{
+				"sessionId": liveSID,
+				"configId":  cfgID,
+				"value":     level,
+			})
+		}
 		if err != nil {
 			b.emit(frame{
 				"type": "response", "id": id, "command": "set_thinking_level",
@@ -1416,6 +1534,16 @@ func (b *acpBridge) runOnePromptTurn(text string, images []acpPromptImage) (abor
 		})
 	}
 
+	// Ensure the underlying pooled ACP client is alive (e.g. after config
+	// reload, idle reap, or backend restart) before sending a prompt.
+	liveClient, liveSID, liveErr := b.ensureLiveClient(ctx)
+	if liveErr != nil {
+		cancel()
+		b.finalizeAssistantIfOpen(liveErr, false)
+		return false, false
+	}
+	sid = liveSID
+
 	// Lazy materialization: only create the remote ACP session when the user
 	// actually sends a prompt, then apply any draft model/mode/thinking choices.
 	if sid == "" {
@@ -1426,25 +1554,26 @@ func (b *acpBridge) runOnePromptTurn(text string, images []acpPromptImage) (abor
 		}
 		b.mu.Lock()
 		sid = b.acpSessionID
+		liveClient = b.client
 		b.mu.Unlock()
 		if wantModel != "" && wantModel != b.currentModel.ID {
 			if wantModelCfg != "" {
-				_, _ = b.client.Call(ctx, "session/set_config_option", map[string]any{
+				_, _ = liveClient.Call(ctx, "session/set_config_option", map[string]any{
 					"sessionId": sid, "configId": wantModelCfg, "value": wantModel,
 				})
 			} else {
-				_, _ = b.client.Call(ctx, "session/set_model", map[string]any{
+				_, _ = liveClient.Call(ctx, "session/set_model", map[string]any{
 					"sessionId": sid, "modelId": wantModel,
 				})
 			}
 		}
 		if wantMode != "" && wantMode != b.currentMode {
-			_, _ = b.client.Call(ctx, "session/set_mode", map[string]any{
+			_, _ = liveClient.Call(ctx, "session/set_mode", map[string]any{
 				"sessionId": sid, "modeId": wantMode,
 			})
 		}
 		if wantThinking != "" && wantThinkCfg != "" && wantThinking != b.thinkingLevel {
-			_, _ = b.client.Call(ctx, "session/set_config_option", map[string]any{
+			_, _ = liveClient.Call(ctx, "session/set_config_option", map[string]any{
 				"sessionId": sid, "configId": wantThinkCfg, "value": wantThinking,
 			})
 		}
@@ -1482,12 +1611,28 @@ func (b *acpBridge) runOnePromptTurn(text string, images []acpPromptImage) (abor
 
 	var rawResp json.RawMessage
 	var err error
+	retriedDeadPipe := false
 	for attempt := 0; attempt < 10; attempt++ {
-		rawResp, err = b.client.Call(ctx, "session/prompt", map[string]any{
+		rawResp, err = liveClient.Call(ctx, "session/prompt", map[string]any{
 			"sessionId": sid,
 			"prompt":    acpBlocks,
 		})
-		if err == nil || ctx.Err() != nil || !isACPPromptCancelRaceError(err) {
+		if err == nil || ctx.Err() != nil {
+			break
+		}
+		if !retriedDeadPipe && isACPDeadPipeError(err) && b.session != nil {
+			retriedDeadPipe = true
+			b.session.resetACPClient(b.backend)
+			fresh, freshSID, err2 := b.ensureLiveClient(ctx)
+			if err2 == nil && fresh != nil {
+				liveClient = fresh
+				if freshSID != "" {
+					sid = freshSID
+				}
+				continue
+			}
+		}
+		if !isACPPromptCancelRaceError(err) {
 			break
 		}
 		wait := time.Duration(250*(attempt+1)) * time.Millisecond
