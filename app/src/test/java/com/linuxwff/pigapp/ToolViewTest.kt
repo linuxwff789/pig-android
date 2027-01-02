@@ -112,4 +112,34 @@ class ToolViewTest {
         assertEquals("ls -la", view.headline)
         assertEquals("$ ls -la", view.expanded)
     }
+
+    @Test
+    fun updateStepsFormatsChecklistAndPlanWidgetParsesStatuses() {
+        val view = toolPresentation(
+            name = "update_steps",
+            argsJson = """{"steps":[{"title":"Inspect code","status":"done"},{"title":"Patch bridge","status":"in_progress"},{"title":"Release","status":"pending"}]}""",
+            result = "OK",
+            detailsJson = "",
+            isError = false,
+            running = false,
+        )
+        assertEquals("Patch bridge", view.headline)
+        assertEquals("1/3 已完成", view.metrics)
+        assertTrue(view.expanded.contains("☑ Inspect code") && view.expanded.contains("▸ Patch bridge"))
+
+        val jsonPlan = com.linuxwff.pigapp.ui.parsePlanWidget(
+            "plan",
+            listOf("""{"plan":{"title":"执行计划","steps":[{"text":"A","done":true,"status":"done"},{"text":"B","done":false,"status":"in_progress"},{"text":"C","done":false,"status":"pending"}]}}"""),
+        )
+        assertEquals(3, jsonPlan?.total)
+        assertEquals(1, jsonPlan?.done)
+        assertTrue(jsonPlan?.steps?.get(1)?.isInProgress == true)
+
+        val textPlan = com.linuxwff.pigapp.ui.parsePlanWidget(
+            "plan",
+            listOf("☑ Step 1", "▸ Step 2", "☐ Step 3"),
+        )
+        assertEquals(3, textPlan?.total)
+        assertTrue(textPlan?.steps?.get(1)?.isInProgress == true)
+    }
 }

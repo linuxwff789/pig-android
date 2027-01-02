@@ -308,6 +308,9 @@ internal fun AppViewModel.handleMessageUpdate(event: JSONObject?) {
             if (delta.isEmpty()) return
             liveThinking.append(delta)
             liveThinkingDirty = true
+            if (ui.busy && ui.status != "thinking") {
+                ui = ui.copy(status = "thinking")
+            }
             if (currentAssistant == null) {
                 currentAssistant = "a${nextId++}".also {
                     append(ChatMsg(id = it, role = Role.ASSISTANT))
@@ -340,6 +343,9 @@ internal fun AppViewModel.handleMessageUpdate(event: JSONObject?) {
     // so replacing the bubble is safe after a mid-stream reconnect.
     liveBuffer.append(delta)
     liveActive = true
+    if (ui.busy && ui.status != "writing") {
+        ui = ui.copy(status = "writing")
+    }
     if (currentAssistant == null) {
         currentAssistant = "a${nextId++}".also {
             append(ChatMsg(id = it, role = Role.ASSISTANT))
@@ -556,20 +562,50 @@ internal fun AppViewModel.handleToolStart(event: JSONObject) {
         hiddenToolCalls.add(callId)
         return
     }
+    val argsObj = event.optJSONObject("args")
     val id = "t${nextId++}"
     toolMsgIds[callId] = id
+    if (ui.busy) {
+        ui = ui.copy(status = toolActivityStatus(name, argsObj))
+    }
     append(
         ChatMsg(
             id = id,
             role = Role.TOOL,
-            toolName = event.optString("toolName", "tool"),
-            toolArgs = event.optJSONObject("args")?.toString(2) ?: "",
+            toolName = name,
+            toolArgs = argsObj?.toString(2) ?: "",
             running = true,
             // Live cards need a start time too: the card shows elapsed time
             // while the tool runs and the clock label once it ends.
             at = System.currentTimeMillis(),
         ),
     )
+}
+
+internal fun toolActivityStatus(toolName: String, args: JSONObject?): String {
+    val low = toolName.lowercase()
+    fun basePath(): String {
+        val raw = listOf("path", "file_path", "Path", "FilePath", "TargetFile")
+            .firstNotNullOfOrNull { k -> args?.optString(k)?.takeIf { it.isNotBlank() } }
+            .orEmpty()
+        return raw.substringAfterLast('/').substringAfterLast('\\').take(26)
+    }
+    val label = when (low) {
+        "read", "read_file", "view_file" -> basePath().let { if (it.isNotBlank()) "读取 $it" else "读取文件" }
+        "edit", "edit_file", "replace_file_content", "multi_replace_file_content", "apply_patch" ->
+            basePath().let { if (it.isNotBlank()) "编辑 $it" else "编辑文件" }
+        "write", "write_file", "write_to_file", "create_file" ->
+            basePath().let { if (it.isNotBlank()) "写入 $it" else "写入文件" }
+        "bash", "execute", "run_command", "shell" -> {
+            val summary = args?.optString("toolSummary").orEmpty().trim().take(24)
+            if (summary.isNotBlank()) summary else "运行命令"
+        }
+        "update_steps", "update_plan", "todo_write", "write_todos", "plan_update" -> "更新计划进度"
+        "grep", "glob", "ls", "find", "grep_search", "find_by_name", "list_dir" -> "搜索文件"
+        "search_web", "web_search", "web_fetch" -> "检索网页"
+        else -> "调用 $toolName"
+    }
+    return "tool:$label"
 }
 
 /**
@@ -621,7 +657,8 @@ internal fun AppViewModel.handleToolEnd(event: JSONObject) {
     val result = contentText(resultObject)
     val meta = JSONObject()
     resultObject?.optJSONObject("details")?.let { meta.put("details", it) }
-    resultObject?.optJSONObject("structuredContent")?.let { meta.put("structured", it) }
+    (resultObject?.optJSONObject("structuredContent") ?: resultObject?.optJSONObject("structured"))
+        ?.let { meta.put("structured", it) }
     update(id) {
         it.copy(
             running = false,
@@ -635,6 +672,16 @@ internal fun AppViewModel.handleToolEnd(event: JSONObject) {
     // Tools such as `read` on an image, screenshots and image models
     // return image blocks next to the text summary.
     attachImages(id, resultObject)
+    if (ui.busy) {
+        val nextRunning = messages.lastOrNull { it.role == Role.TOOL && it.running }
+        val nextStatus = if (nextRunning != null) {
+            val nextArgs = runCatching { JSONObject(nextRunning.toolArgs) }.getOrNull()
+            toolActivityStatus(nextRunning.toolName ?: "tool", nextArgs)
+        } else {
+            "working"
+        }
+        if (ui.status != nextStatus) ui = ui.copy(status = nextStatus)
+    }
 }
 
 internal fun AppViewModel.handleUiRequest(event: JSONObject) {

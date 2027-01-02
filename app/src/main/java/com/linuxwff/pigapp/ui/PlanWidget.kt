@@ -47,7 +47,18 @@ import org.json.JSONObject
  * keeps the plain monospace pane. That is what lets a user pick a third-party
  * plan extension without the app knowing about it.
  */
-data class PlanStep(val text: String, val done: Boolean)
+data class PlanStep(
+    val text: String,
+    val done: Boolean,
+    val status: String = "",
+) {
+    val isInProgress: Boolean
+        get() = !done && status.equals("in_progress", ignoreCase = true)
+    val isFailed: Boolean
+        get() = !done && status.equals("failed", ignoreCase = true)
+    val isSkipped: Boolean
+        get() = status.equals("skipped", ignoreCase = true)
+}
 
 data class PlanSpec(val title: String, val steps: List<PlanStep>) {
     val done: Int get() = steps.count { it.done }
@@ -62,7 +73,7 @@ data class PlanSpec(val title: String, val steps: List<PlanStep>) {
 private val PLAN_KEYS = setOf("plan", "plan-todos", "plan_todos", "todos", "todo")
 
 private val CHECKBOX = Regex("""^\s*(?:[-*+]\s*)?\[([ xX✓✔])\]\s+(.+?)\s*$""")
-private val SYMBOL = Regex("""^\s*([☐☑✅✔✓])\s*(.+?)\s*$""")
+private val SYMBOL = Regex("""^\s*([☐☑✅✔✓▸▶○●])\s*(.+?)\s*$""")
 private val NUMBERED = Regex("""^\s*(\d+)[.)]\s+(.+?)\s*$""")
 private val PROGRESS = Regex("""^\s*(?:📋\s*)?(?:plan\s*)?(\d+)\s*/\s*(\d+)\s*(?:[·|:—-].*)?$""", RegexOption.IGNORE_CASE)
 private val TITLE = Regex("""^\s*(?:#{1,6}\s*|📋\s*)?plan\s*[:：]\s*(.*?)\s*$""", RegexOption.IGNORE_CASE)
@@ -97,8 +108,13 @@ private fun parsePlanJson(lines: List<String>): PlanSpec? {
     for (index in 0 until array.length()) {
         when (val item = array.opt(index)) {
             is JSONObject -> {
-                val text = item.optString("text").trim()
-                if (text.isNotEmpty()) steps.add(PlanStep(text, item.optBoolean("done", false)))
+                val text = item.optString("text").ifBlank { item.optString("title") }.trim()
+                if (text.isNotEmpty()) {
+                    val status = item.optString("status").trim().lowercase()
+                    val done = item.optBoolean("done", false) ||
+                        status in setOf("done", "completed", "skipped")
+                    steps.add(PlanStep(text, done, status))
+                }
             }
             is String -> {
                 val text = item.trim()
@@ -130,7 +146,16 @@ private fun parsePlanText(lines: List<String>): PlanSpec? {
         val symbol = SYMBOL.matchEntire(line)
         if (symbol != null) {
             val text = cleanStep(symbol.groupValues[2])
-            if (text.isNotEmpty()) steps.add(PlanStep(text, symbol.groupValues[1] in "☑✅✔✓"))
+            if (text.isNotEmpty()) {
+                val sym = symbol.groupValues[1]
+                val isDone = sym in "☑✅✔✓"
+                val st = when {
+                    isDone -> "done"
+                    sym in "▸▶●" -> "in_progress"
+                    else -> "pending"
+                }
+                steps.add(PlanStep(text, isDone, st))
+            }
             if (steps.size >= MAX_STEPS) break
             continue
         }
@@ -203,10 +228,12 @@ fun PlanCard(
     val scheme = MaterialTheme.colorScheme
     val radius = (LocalUiPack.current.theme.cardRadius ?: LocalUiPack.current.theme.cornerRadius)
         .coerceAtLeast(10).dp
-    val current = spec.steps.indexOfFirst { !it.done }
+    val hasExplicitActive = spec.steps.any { it.isInProgress }
+    val current = spec.steps.indexOfFirst { it.isInProgress }.takeIf { it >= 0 }
+        ?: spec.steps.indexOfFirst { !it.done }
     val complete = spec.total > 0 && spec.done == spec.total
-    // The bar eases to its new value instead of jumping when a step lands, and
-    // the current step keeps a live spinner so a long plan never looks frozen.
+    val pct = if (spec.total > 0) (spec.done * 100 / spec.total) else 0
+    // The bar eases to its new value instead of jumping when a step lands.
     val progress by animateFloatAsState(
         targetValue = if (spec.total > 0) spec.done.toFloat() / spec.total else 0f,
         animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
@@ -219,7 +246,8 @@ fun PlanCard(
     }
     val eyebrow = packText("plan.eyebrow", "计划 · {done}/{total} 步")
         .replace("{done}", spec.done.toString())
-        .replace("{total}", spec.total.toString())
+        .replace("{total}", spec.total.toString()) +
+        if (spec.total > 0) " · $pct%" else ""
     val stateText = when {
         complete -> packText("plan.complete", "已完成")
         current >= 0 -> packText("plan.running", "进行中")
@@ -333,6 +361,7 @@ fun PlanCard(
                                 .background(scheme.outline.copy(alpha = 0.45f)),
                         )
                     }
+                    val isActiveStep = step.isInProgress || (!hasExplicitActive && index == current)
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -345,17 +374,28 @@ fun PlanCard(
                                     .padding(top = 1.dp)
                                     .size(16.dp)
                                     .clip(CircleShape)
-                                    .background(scheme.tertiary),
+                                    .background(if (step.isSkipped) scheme.surfaceVariant else scheme.tertiary),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
                                     packIcon("check", "check"),
                                     contentDescription = null,
                                     modifier = Modifier.size(10.dp),
-                                    tint = scheme.onTertiary,
+                                    tint = if (step.isSkipped) scheme.onSurfaceVariant else scheme.onTertiary,
                                 )
                             }
-                        } else if (index == current) {
+                        } else if (step.isFailed) {
+                            Box(
+                                Modifier
+                                    .padding(top = 1.dp)
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .background(scheme.error.copy(alpha = 0.2f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("!", style = MaterialTheme.typography.labelSmall, color = scheme.error)
+                            }
+                        } else if (isActiveStep) {
                             Box(
                                 Modifier
                                     .padding(top = 1.dp)
@@ -382,8 +422,8 @@ fun PlanCard(
                             step.text,
                             style = MaterialTheme.typography.bodySmall,
                             color = when {
+                                step.isFailed -> scheme.error
                                 step.done -> scheme.onSurfaceVariant.copy(alpha = 0.65f)
-                                index == current -> scheme.onSurface
                                 else -> scheme.onSurface
                             },
                             textDecoration = if (step.done) TextDecoration.LineThrough else null,
@@ -392,14 +432,17 @@ fun PlanCard(
                         Spacer(Modifier.width(6.dp))
                         Text(
                             when {
+                                step.isFailed -> packText("tool.failed", "失败")
+                                step.isSkipped -> "已跳过"
                                 step.done -> packText("plan.complete", "已完成")
-                                index == current -> packText("plan.running", "进行中")
+                                isActiveStep -> packText("plan.running", "进行中")
                                 else -> packText("plan.pending", "待办")
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = when {
+                                step.isFailed -> scheme.error
                                 step.done -> scheme.onSurfaceVariant
-                                index == current -> scheme.primary
+                                isActiveStep -> scheme.primary
                                 else -> scheme.onSurfaceVariant.copy(alpha = 0.7f)
                             },
                             maxLines = 1,

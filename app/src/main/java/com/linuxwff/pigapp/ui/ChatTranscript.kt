@@ -213,6 +213,7 @@ internal fun buildChatListItems(
 internal fun MessageList(
     messages: List<ChatMsg>,
     busy: Boolean,
+    status: String = "",
     loadingHistory: Boolean,
     loadingOlder: Boolean,
     hasOlderHistory: Boolean,
@@ -814,7 +815,7 @@ internal fun MessageList(
             }
             if (showTyping) {
                 item(key = "typing") {
-                    TypingRow(assistantLabel, avatarShadow, typingStart)
+                    TypingRow(assistantLabel, avatarShadow, typingStart, status)
                 }
             }
         }
@@ -1935,7 +1936,12 @@ private fun turnSummaryText(summary: com.linuxwff.pigapp.TurnSummary): String {
 }
 
 @Composable
-private fun TypingRow(label: String, avatarShadow: Boolean = false, startedAt: Long = 0L) {
+private fun TypingRow(
+    label: String,
+    avatarShadow: Boolean = false,
+    startedAt: Long = 0L,
+    status: String = "",
+) {
     val scheme = MaterialTheme.colorScheme
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -1949,7 +1955,7 @@ private fun TypingRow(label: String, avatarShadow: Boolean = false, startedAt: L
     } else {
         0L
     }
-    val caption = packText("status.thinking", "思考中")
+    val caption = formatActivityStatus(status).ifBlank { packText("status.thinking", "思考中") }
     GlassSurface(
         tier = GlassTier.Card,
         shape = RoundedCornerShape(14.dp),

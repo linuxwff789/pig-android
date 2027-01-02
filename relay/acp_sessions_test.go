@@ -679,3 +679,23 @@ for line in sys.stdin:
 		t.Fatalf("session 2 crosstalk or missing output: %s", s2Text)
 	}
 }
+
+func TestACPPlanFromUpdateStepsAndSessionPlan(t *testing.T) {
+	// Verify AGY `update_steps` tool args extract structured plan steps + JSON widget + status text.
+	rawArgs := json.RawMessage(`{"steps":[{"title":"Inspect repo","status":"done"},{"title":"Implement fix","status":"in_progress"},{"title":"Run tests","status":"pending"}]}`)
+	title, steps, ok := extractPlanStepsFromTool("update_steps", rawArgs)
+	if !ok || len(steps) != 3 {
+		t.Fatalf("expected 3 steps from update_steps, got ok=%v len=%d", ok, len(steps))
+	}
+	if !steps[0].Done || steps[1].Status != "in_progress" || steps[2].Done {
+		t.Fatalf("unexpected parsed steps: %+v", steps)
+	}
+	jsonWidget := buildPlanWidgetJSON(title, steps)
+	if !strings.Contains(jsonWidget, `"status":"in_progress"`) || !strings.Contains(jsonWidget, `"Implement fix"`) {
+		t.Fatalf("unexpected plan widget json: %s", jsonWidget)
+	}
+	statusText := buildPlanStatusText(steps)
+	if !strings.Contains(statusText, "1/3") || !strings.Contains(statusText, "Implement fix") {
+		t.Fatalf("unexpected plan status text: %q", statusText)
+	}
+}

@@ -585,13 +585,4 @@ private fun headerTokens(tokens: Int): String = when {
 }
 
 @Composable
-private fun statusLabel(status: String): String = when (status) {
-    "thinking" -> packText("status.thinking", "思考中")
-    "working" -> packText("status.working", "处理中")
-    "compacting" -> packText("status.compacting", "压缩中")
-    "retrying" -> packText("status.retrying", "重试中")
-    "switching" -> packText("status.switching", "切换中")
-    "starting" -> packText("status.starting", "正在新建对话…")
-    "restoring" -> packText("status.restoring", "恢复中")
-    else -> status
-}
+private fun statusLabel(status: String): String = formatActivityStatus(status)

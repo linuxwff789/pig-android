@@ -210,6 +210,43 @@ fun toolPresentation(
             )
         }
 
+        "plan" -> {
+            val stepsArr = args?.optJSONArray("steps")
+                ?: args?.optJSONArray("todos")
+                ?: args?.optJSONArray("entries")
+            val lines = mutableListOf<String>()
+            var done = 0
+            var activeTitle = ""
+            if (stepsArr != null) {
+                for (i in 0 until stepsArr.length()) {
+                    val item = stepsArr.optJSONObject(i) ?: continue
+                    val title = firstArg(item, "title", "content", "text", "step")
+                    if (title.isBlank()) continue
+                    val st = firstArg(item, "status", "state").lowercase()
+                    val isDone = st in setOf("done", "completed", "skipped") || item.optBoolean("done", false)
+                    val mark = when {
+                        st == "failed" || st == "error" -> "✕"
+                        isDone -> "☑"
+                        st == "in_progress" || st == "running" -> "▸"
+                        else -> "☐"
+                    }
+                    if (isDone) done++ else if (activeTitle.isBlank() && (st == "in_progress" || st == "running")) {
+                        activeTitle = title
+                    }
+                    lines += "$mark $title"
+                }
+            }
+            val total = lines.size
+            val body = lines.joinToString("\n").ifBlank { result.ifBlank { prettyArgs(argsJson) } }
+            ToolPresentation(
+                headline = activeTitle.ifBlank { firstArg(args, "title") }.ifBlank { "执行计划" },
+                metrics = if (total > 0) "$done/$total 已完成" else "",
+                summary = lines.take(5).joinToString("\n").ifBlank { body.lineSequence().take(4).joinToString("\n") },
+                expanded = body,
+                error = isError,
+            )
+        }
+
         else -> {
             val diff = details?.optString("diff").orEmpty()
                 .ifBlank { synthesizeEditDiff(firstArg(args, "path", "file_path", "Path"), args) }
@@ -249,6 +286,7 @@ private fun canonicalToolKind(name: String): String = when (name.lowercase()) {
     "read", "read_file", "view_file" -> "read"
     "bash", "execute", "run_command", "shell" -> "bash"
     "grep", "glob", "ls", "find", "grep_search", "find_by_name", "list_dir" -> "search"
+    "update_steps", "update_plan", "todo_write", "write_todos", "plan_update" -> "plan"
     else -> name.lowercase()
 }
 

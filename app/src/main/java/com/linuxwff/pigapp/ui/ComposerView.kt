@@ -60,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -995,23 +996,43 @@ internal fun HiddenRequestBanner(request: UiRequest, onOpen: () -> Unit) {
 }
 
 @Composable
-internal fun StatusBar(status: String, extensionStatuses: Map<String, String>) {
-    val scheme = MaterialTheme.colorScheme
-    val activity = when (status) {
-        "thinking" -> packText("status.thinking", "思考中")
-        "working" -> packText("status.working", "处理中")
-        "compacting" -> packText("status.compacting", "压缩中")
-        "retrying" -> packText("status.retrying", "重试中")
-        "switching" -> packText("status.switching", "切换中")
-        "starting" -> packText("status.starting", "正在新建对话…")
-        "restoring" -> packText("status.restoring", "恢复中")
-        else -> status
-    }.trim()
-    // Extension lines (⏱ rate, 🔒 permission mode, ...) outlive the turn they
-    // were written in. They are labels, not activity: no spinner once the agent
-    // has stopped, otherwise the ring keeps turning forever.
-    val extras = extensionStatuses.values.filter { it.isNotBlank() && it != activity }
-    val label = (listOf(activity) + extras).filter { it.isNotBlank() }.joinToString(" · ")
+internal fun StatusBar(
+    status: String,
+    extensionStatuses: Map<String, String>,
+    busy: Boolean = false,
+) {
+    val activity = formatActivityStatus(status)
+    var busyStart by remember { mutableStateOf(0L) }
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(busy) {
+        if (busy) {
+            busyStart = System.currentTimeMillis()
+            while (true) {
+                now = System.currentTimeMillis()
+                kotlinx.coroutines.delay(1_000)
+            }
+        } else {
+            busyStart = 0L
+        }
+    }
+    val elapsedLabel = if (busy && busyStart > 0L) {
+        val sec = ((now - busyStart).coerceAtLeast(0L) / 1000L)
+        if (sec > 0L) "${sec}s" else ""
+    } else {
+        ""
+    }
+    // Extension lines (⏱ rate, 📋 plan progress, 🔒 permission mode, ...) outlive
+    // the turn they were written in. Keep them ordered predictably so plan & mode
+    // appear alongside live activity and TPS.
+    val orderedExtras = listOf("mode", "plan", "model-speed")
+        .mapNotNull { key -> extensionStatuses[key]?.takeIf { it.isNotBlank() } } +
+        extensionStatuses.entries
+            .filter { (k, v) -> k !in setOf("mode", "plan", "model-speed") && v.isNotBlank() }
+            .map { it.value }
+    val extras = orderedExtras.filter { it != activity }.distinct()
+    val head = listOf(activity, elapsedLabel).filter { it.isNotBlank() }.joinToString(" · ")
+    val label = (listOf(head) + extras).filter { it.isNotBlank() }.joinToString(" · ")
+    if (label.isBlank()) return
     val chrome = LocalUiPack.current.layout.chrome
     GlassSurface(
         tier = GlassTier.Pill,
@@ -1056,6 +1077,20 @@ internal fun StatusBar(status: String, extensionStatuses: Map<String, String>) {
             }
         }
     }
+}
+
+@Composable
+internal fun formatActivityStatus(status: String): String = when {
+    status.startsWith("tool:") -> status.removePrefix("tool:").trim()
+    status == "thinking" -> packText("status.thinking", "思考中")
+    status == "writing" -> packText("status.writing", "输出中")
+    status == "working" -> packText("status.working", "处理中")
+    status == "compacting" -> packText("status.compacting", "压缩中")
+    status == "retrying" -> packText("status.retrying", "重试中")
+    status == "switching" -> packText("status.switching", "切换中")
+    status == "starting" -> packText("status.starting", "正在新建对话…")
+    status == "restoring" -> packText("status.restoring", "恢复中")
+    else -> status.trim()
 }
 
 @Composable

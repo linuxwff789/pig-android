@@ -476,3 +476,136 @@ func writeHunks(sb *strings.Builder, ops []diffOp, ctx int) {
 		}
 	}
 }
+
+// acpPlanStep represents one checklist item from either ACP `sessionUpdate: "plan"`
+// or plan-tracking tool calls such as AGY `update_steps` / DSH `todo_write`.
+type acpPlanStep struct {
+	Text   string `json:"text"`
+	Done   bool   `json:"done"`
+	Status string `json:"status,omitempty"`
+}
+
+func normalizePlanStepStatus(raw string, done bool) (string, bool) {
+	st := strings.ToLower(strings.TrimSpace(raw))
+	switch st {
+	case "done", "completed", "complete", "finished":
+		return "done", true
+	case "in_progress", "running", "active", "working":
+		return "in_progress", false
+	case "failed", "error":
+		return "failed", false
+	case "skipped", "cancelled", "canceled":
+		return "skipped", true
+	case "pending", "todo", "queued":
+		return "pending", false
+	default:
+		if done {
+			return "done", true
+		}
+		return "pending", false
+	}
+}
+
+// extractPlanStepsFromTool checks whether a tool call updates a task checklist
+// (`update_steps`, `update_plan`, `todo_write`, `write_todos`) and extracts its
+// ordered steps so Pig Android can render the native PlanCard progress widget.
+func extractPlanStepsFromTool(toolName string, rawArgs json.RawMessage) (string, []acpPlanStep, bool) {
+	low := strings.ToLower(strings.TrimSpace(toolName))
+	switch low {
+	case "update_steps", "update_plan", "todo_write", "write_todos", "plan_update":
+	default:
+		return "", nil, false
+	}
+	trimmed := bytes.TrimSpace(rawArgs)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return "", nil, false
+	}
+	var obj map[string]any
+	if json.Unmarshal(trimmed, &obj) != nil {
+		return "", nil, false
+	}
+	title := firstJSONString(obj, "title", "planTitle", "goal", "name")
+	var rawList []any
+	for _, key := range []string{"steps", "todos", "entries", "items"} {
+		if arr, ok := obj[key].([]any); ok && len(arr) > 0 {
+			rawList = arr
+			break
+		}
+	}
+	if len(rawList) == 0 {
+		return "", nil, false
+	}
+	steps := make([]acpPlanStep, 0, len(rawList))
+	for _, item := range rawList {
+		switch v := item.(type) {
+		case string:
+			t := strings.TrimSpace(v)
+			if t != "" {
+				steps = append(steps, acpPlanStep{Text: t, Status: "pending"})
+			}
+		case map[string]any:
+			t := strings.TrimSpace(firstJSONString(v, "title", "content", "text", "step", "description"))
+			if t == "" {
+				continue
+			}
+			doneBool, _ := v["done"].(bool)
+			if !doneBool {
+				doneBool, _ = v["completed"].(bool)
+			}
+			stStr := firstJSONString(v, "status", "state")
+			st, done := normalizePlanStepStatus(stStr, doneBool)
+			steps = append(steps, acpPlanStep{Text: t, Done: done, Status: st})
+		}
+	}
+	if len(steps) == 0 {
+		return "", nil, false
+	}
+	return title, steps, true
+}
+
+func buildPlanWidgetJSON(title string, steps []acpPlanStep) string {
+	if strings.TrimSpace(title) == "" {
+		title = "执行计划"
+	}
+	payload := map[string]any{
+		"plan": map[string]any{
+			"title": title,
+			"steps": steps,
+		},
+	}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func buildPlanStatusText(steps []acpPlanStep) string {
+	if len(steps) == 0 {
+		return ""
+	}
+	done := 0
+	activeText := ""
+	for _, st := range steps {
+		if st.Done {
+			done++
+		} else if activeText == "" && st.Status == "in_progress" {
+			activeText = st.Text
+		}
+	}
+	if done == len(steps) {
+		return fmt.Sprintf("📋 %d/%d · 已完成", done, len(steps))
+	}
+	if activeText == "" {
+		for _, st := range steps {
+			if !st.Done {
+				activeText = st.Text
+				break
+			}
+		}
+	}
+	if activeText != "" {
+		return fmt.Sprintf("📋 %d/%d · %s", done, len(steps), truncateRunes(activeText, 28))
+	}
+	return fmt.Sprintf("📋 %d/%d", done, len(steps))
+}

@@ -435,6 +435,50 @@ func (b *acpBridge) applySessionMetadata(raw json.RawMessage) {
 			}
 		})
 	}
+	if snapCurMode != "" {
+		b.emitModeStatus(snapCurMode)
+	}
+}
+
+func (b *acpBridge) emitModeStatus(modeID string) {
+	statusText := ""
+	switch strings.ToLower(strings.TrimSpace(modeID)) {
+	case "plan":
+		statusText = "📋 Plan 模式"
+	case "accept-edits", "auto-edit", "auto_edit":
+		statusText = "⚡ 自动编辑"
+	case "bypass-permissions", "yolo", "dontask":
+		statusText = "⚡ 自动批准"
+	}
+	b.emit(frame{
+		"type":       "extension_ui_request",
+		"method":     "setStatus",
+		"statusKey":  "mode",
+		"statusText": statusText,
+	})
+}
+
+func (b *acpBridge) emitPlanProgress(title string, steps []acpPlanStep) {
+	if len(steps) == 0 {
+		return
+	}
+	if jsonLine := buildPlanWidgetJSON(title, steps); jsonLine != "" {
+		b.emit(frame{
+			"type":            "extension_ui_request",
+			"method":          "setWidget",
+			"widgetKey":       "plan",
+			"widgetPlacement": "aboveEditor",
+			"widgetLines":     []string{jsonLine},
+		})
+	}
+	if st := buildPlanStatusText(steps); st != "" {
+		b.emit(frame{
+			"type":       "extension_ui_request",
+			"method":     "setStatus",
+			"statusKey":  "plan",
+			"statusText": st,
+		})
+	}
 }
 
 type acpConfigOption struct {
@@ -849,6 +893,7 @@ func (b *acpBridge) handleSetMode(id any, modeID string) {
 		"success": true, "data": frame{"mode": modeID},
 	})
 	b.emit(frame{"type": "mode_changed", "mode": modeID})
+	b.emitModeStatus(modeID)
 }
 
 func (b *acpBridge) handleSetSessionName(id any, name string) {
@@ -1099,6 +1144,19 @@ func (b *acpBridge) handleNewSession(id any) {
 	}
 	b.session.agentMu.Unlock()
 	b.emit(frame{
+		"type":            "extension_ui_request",
+		"method":          "setWidget",
+		"widgetKey":       "plan",
+		"widgetPlacement": "aboveEditor",
+		"widgetLines":     []string{},
+	})
+	b.emit(frame{
+		"type":       "extension_ui_request",
+		"method":     "setStatus",
+		"statusKey":  "plan",
+		"statusText": "",
+	})
+	b.emit(frame{
 		"type": "response", "id": id, "command": "new_session",
 		"success": true, "data": frame{"backend": b.backend},
 	})
@@ -1278,6 +1336,7 @@ func (b *acpBridge) runOnePromptTurn(text string, images []acpPromptImage) (abor
 
 	b.appendUserMessage(userBlocks)
 	b.session.mapAgentPath(b.agent, b.sessionFile)
+	b.emit(frame{"type": "turn_start"})
 
 	rawResp, err := b.client.Call(ctx, "session/prompt", map[string]any{
 		"sessionId": sid,
@@ -1895,6 +1954,9 @@ func (b *acpBridge) onNotify(method string, params json.RawMessage) {
 			"toolName":   name,
 			"args":       json.RawMessage(ev.Args),
 		})
+		if pTitle, pSteps, ok := extractPlanStepsFromTool(name, ev.Args); ok {
+			b.emitPlanProgress(pTitle, pSteps)
+		}
 		if ev.isTerminal() {
 			b.finishActiveTool(ev.ToolCallID, ev.Title, ev.isError())
 		}
@@ -1937,6 +1999,11 @@ func (b *acpBridge) onNotify(method string, params json.RawMessage) {
 		}
 		b.mu.Unlock()
 
+		if ev.HasInput {
+			if pTitle, pSteps, ok := extractPlanStepsFromTool(name, ev.Args); ok {
+				b.emitPlanProgress(pTitle, pSteps)
+			}
+		}
 		if ev.isTerminal() {
 			b.finishActiveTool(ev.ToolCallID, ev.Title, ev.isError())
 		} else if fullOut != "" {
@@ -1957,6 +2024,7 @@ func (b *acpBridge) onNotify(method string, params json.RawMessage) {
 			b.currentMode = u.CurrentModeID
 			b.mu.Unlock()
 			b.emit(frame{"type": "mode_changed", "mode": u.CurrentModeID})
+			b.emitModeStatus(u.CurrentModeID)
 		}
 
 	case "usage_update":
@@ -1964,29 +2032,23 @@ func (b *acpBridge) onNotify(method string, params json.RawMessage) {
 
 	case "plan":
 		var u struct {
+			Title   string `json:"title"`
 			Entries []struct {
 				Content string `json:"content"`
 				Status  string `json:"status"`
 			} `json:"entries"`
 		}
 		if json.Unmarshal(env.Update, &u) == nil && len(u.Entries) > 0 {
-			lines := make([]string, 0, len(u.Entries))
+			steps := make([]acpPlanStep, 0, len(u.Entries))
 			for _, e := range u.Entries {
-				mark := "☐"
-				switch strings.ToLower(e.Status) {
-				case "completed":
-					mark = "☑"
-				case "in_progress":
-					mark = "▸"
+				text := strings.TrimSpace(e.Content)
+				if text == "" {
+					continue
 				}
-				lines = append(lines, mark+" "+e.Content)
+				st, done := normalizePlanStepStatus(e.Status, false)
+				steps = append(steps, acpPlanStep{Text: text, Done: done, Status: st})
 			}
-			b.emit(frame{
-				"type":        "extension_ui_request",
-				"method":      "setWidget",
-				"widgetKey":   "plan",
-				"widgetLines": lines,
-			})
+			b.emitPlanProgress(u.Title, steps)
 		}
 
 	case "available_commands_update":

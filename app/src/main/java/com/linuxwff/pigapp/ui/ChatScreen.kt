@@ -503,11 +503,11 @@ fun PigApp(vm: AppViewModel) {
                     }
                     AnimatedVisibility(
                         visible = components.showStatusBar &&
-                            (ui.status.isNotBlank() || ui.extensionStatuses.isNotEmpty()),
+                            (ui.busy || ui.status.isNotBlank() || ui.extensionStatuses.isNotEmpty()),
                         enter = fadeIn() + expandVertically(),
                         exit = fadeOut() + shrinkVertically(),
                     ) {
-                        StatusBar(ui.status, ui.extensionStatuses)
+                        StatusBar(ui.status.ifBlank { if (ui.busy) "working" else "" }, ui.extensionStatuses, ui.busy)
                     }
                     if (ui.readOnly) {
                         ReadOnlyBanner()
@@ -518,6 +518,7 @@ fun PigApp(vm: AppViewModel) {
                     MessageList(
                         messages = vm.messages,
                         busy = ui.busy,
+                        status = ui.status,
                         loadingHistory = ui.historyLoading,
                         loadingOlder = ui.historyLoadingOlder,
                         hasOlderHistory = ui.historyHasOlder,
