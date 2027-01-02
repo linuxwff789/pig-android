@@ -1024,10 +1024,10 @@ internal fun StatusBar(
     // Extension lines (⏱ rate, 📋 plan progress, 🔒 permission mode, ...) outlive
     // the turn they were written in. Keep them ordered predictably so plan & mode
     // appear alongside live activity and TPS.
-    val orderedExtras = listOf("mode", "plan", "model-speed")
+    val orderedExtras = listOf("mode", "plan", "tasks", "model-speed")
         .mapNotNull { key -> extensionStatuses[key]?.takeIf { it.isNotBlank() } } +
         extensionStatuses.entries
-            .filter { (k, v) -> k !in setOf("mode", "plan", "model-speed") && v.isNotBlank() }
+            .filter { (k, v) -> k !in setOf("mode", "plan", "tasks", "model-speed") && v.isNotBlank() }
             .map { it.value }
     val extras = orderedExtras.filter { it != activity }.distinct()
     val head = listOf(activity, elapsedLabel).filter { it.isNotBlank() }.joinToString(" · ")

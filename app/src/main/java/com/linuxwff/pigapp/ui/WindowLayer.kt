@@ -190,6 +190,16 @@ fun WidgetPane(widgets: List<AppWidget>, placement: String, vm: AppViewModel) {
                 )
                 return@forEach
             }
+            val tasks = parseTaskWidget(widget.key, widget.lines)
+            if (tasks != null) {
+                TaskRowsCard(
+                    rows = tasks,
+                    collapsed = widget.key in vm.ui.collapsedWidgets,
+                    onToggle = { vm.toggleWidgetCollapsed(widget.key) },
+                    onDismiss = { vm.dismissWidget(widget.key) },
+                )
+                return@forEach
+            }
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape((vm.ui.uiPack.theme.cornerRadius / 2).coerceAtLeast(6).dp),

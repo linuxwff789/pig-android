@@ -609,3 +609,396 @@ func buildPlanStatusText(steps []acpPlanStep) string {
 	}
 	return fmt.Sprintf("📋 %d/%d", done, len(steps))
 }
+
+// acpTrackedTask represents a background command, scheduled timer/cron,
+// subagent, or workflow tracked across an ACP session.
+type acpTrackedTask struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`     // "subagent" | "task" | "schedule" | "workflow"
+	Title     string `json:"title"`
+	Subtitle  string `json:"subtitle,omitempty"`
+	State     string `json:"state"`    // "running" | "done" | "failed"
+	Meta      string `json:"meta,omitempty"`
+	StartedAt int64  `json:"startedAt,omitempty"`
+}
+
+type acpTaskTracker struct {
+	tasks map[string]*acpTrackedTask
+	order []string
+}
+
+func newACPTaskTracker() *acpTaskTracker {
+	return &acpTaskTracker{tasks: map[string]*acpTrackedTask{}}
+}
+
+func (t *acpTaskTracker) reset() {
+	t.tasks = map[string]*acpTrackedTask{}
+	t.order = nil
+}
+
+func (t *acpTaskTracker) upsert(item acpTrackedTask) {
+	if item.ID == "" {
+		return
+	}
+	if existing, ok := t.tasks[item.ID]; ok {
+		if item.Kind != "" {
+			existing.Kind = item.Kind
+		}
+		if item.Title != "" {
+			existing.Title = item.Title
+		}
+		if item.Subtitle != "" {
+			existing.Subtitle = item.Subtitle
+		}
+		if item.State != "" {
+			existing.State = item.State
+		}
+		if item.Meta != "" {
+			existing.Meta = item.Meta
+		}
+		return
+	}
+	cp := item
+	t.tasks[cp.ID] = &cp
+	t.order = append(t.order, cp.ID)
+}
+
+func (t *acpTaskTracker) onToolStart(callID, toolName string, rawArgs json.RawMessage) bool {
+	if callID == "" {
+		return false
+	}
+	low := strings.ToLower(strings.TrimSpace(toolName))
+	var obj map[string]any
+	if len(rawArgs) > 0 && rawArgs[0] == '{' {
+		_ = json.Unmarshal(rawArgs, &obj)
+	}
+	switch low {
+	case "invoke_subagent", "subagent":
+		role := firstJSONString(obj, "Role", "label", "TypeName", "name")
+		if role == "" {
+			role = "子代理"
+		}
+		typ := firstJSONString(obj, "TypeName", "model")
+		prompt := truncateRunes(firstJSONString(obj, "Prompt", "task"), 80)
+		t.upsert(acpTrackedTask{
+			ID:       callID,
+			Kind:     "subagent",
+			Title:    role,
+			Subtitle: prompt,
+			State:    "running",
+			Meta:     firstNonEmpty(typ, "运行中"),
+		})
+		return true
+	case "run_workflow":
+		desc := firstJSONString(obj, "Description", "ScriptPath")
+		if desc == "" {
+			desc = "工作流"
+		}
+		t.upsert(acpTrackedTask{
+			ID:       callID,
+			Kind:     "workflow",
+			Title:    truncateRunes(desc, 48),
+			Subtitle: "工作流编排",
+			State:    "running",
+			Meta:     "运行中",
+		})
+		return true
+	case "schedule":
+		prompt := truncateRunes(firstJSONString(obj, "Prompt"), 56)
+		if prompt == "" {
+			prompt = "定时任务"
+		}
+		cron := firstJSONString(obj, "CronExpression")
+		meta := cron
+		if meta == "" {
+			if sec := jsonInt64(obj, "DurationSeconds"); sec > 0 {
+				meta = fmt.Sprintf("%ds", sec)
+			} else {
+				meta = "定时"
+			}
+		}
+		t.upsert(acpTrackedTask{
+			ID:       callID,
+			Kind:     "schedule",
+			Title:    prompt,
+			Subtitle: "定时调度",
+			State:    "running",
+			Meta:     meta,
+		})
+		return true
+	case "run_command", "execute", "bash":
+		isDaemon, _ := obj["IsDaemon"].(bool)
+		if isDaemon {
+			title := firstJSONString(obj, "toolSummary", "CommandLine", "command")
+			if title == "" {
+				title = "后台常驻进程"
+			}
+			t.upsert(acpTrackedTask{
+				ID:       callID,
+				Kind:     "task",
+				Title:    truncateRunes(strings.Split(title, "\n")[0], 48),
+				Subtitle: "后台服务",
+				State:    "running",
+				Meta:     "常驻",
+			})
+			return true
+		}
+	case "job_output":
+		jobID := firstJSONString(obj, "jobId", "job_id", "id")
+		if jobID != "" {
+			t.upsert(acpTrackedTask{
+				ID:       jobID,
+				Kind:     "task",
+				Title:    jobID,
+				Subtitle: "后台作业",
+				State:    "running",
+				Meta:     "查询中",
+			})
+			return true
+		}
+	}
+	return false
+}
+
+func (t *acpTaskTracker) onToolFinish(callID, toolName string, rawArgs json.RawMessage, output string, isErr bool) bool {
+	low := strings.ToLower(strings.TrimSpace(toolName))
+	var obj map[string]any
+	if len(rawArgs) > 0 && rawArgs[0] == '{' {
+		_ = json.Unmarshal(rawArgs, &obj)
+	}
+	switch low {
+	case "run_command", "execute", "bash":
+		if taskID := extractPrefixedToken(output, "task id:"); taskID != "" {
+			title := firstJSONString(obj, "toolSummary", "CommandLine", "command")
+			if title == "" {
+				title = taskID
+			}
+			// Re-key from callID if it was already registered as daemon.
+			delete(t.tasks, callID)
+			t.upsert(acpTrackedTask{
+				ID:       taskID,
+				Kind:     "task",
+				Title:    truncateRunes(strings.Split(title, "\n")[0], 48),
+				Subtitle: taskID,
+				State:    "running",
+				Meta:     "后台运行",
+			})
+			return true
+		}
+		if existing, ok := t.tasks[callID]; ok {
+			if isErr {
+				existing.State = "failed"
+				existing.Meta = "失败"
+			} else {
+				existing.State = "done"
+				existing.Meta = "已完成"
+			}
+			return true
+		}
+	case "invoke_subagent":
+		existing := t.tasks[callID]
+		convID := extractPrefixedToken(output, "conversationId:")
+		if convID == "" {
+			convID = extractPrefixedToken(output, "conversation id:")
+		}
+		state := "running"
+		meta := "后台运行"
+		if isErr {
+			state = "failed"
+			meta = "失败"
+		}
+		if existing != nil {
+			existing.State = state
+			existing.Meta = meta
+			if convID != "" && convID != callID {
+				delete(t.tasks, callID)
+				existing.ID = convID
+				t.tasks[convID] = existing
+				for i, oid := range t.order {
+					if oid == callID {
+						t.order[i] = convID
+						break
+					}
+				}
+			}
+			return true
+		}
+	case "subagent":
+		if existing, ok := t.tasks[callID]; ok {
+			if isErr {
+				existing.State = "failed"
+				existing.Meta = "失败"
+			} else {
+				existing.State = "done"
+				firstLine := strings.TrimSpace(strings.Split(output, "\n")[0])
+				if strings.HasPrefix(firstLine, "timeout") || strings.HasPrefix(firstLine, "failed") {
+					existing.State = "failed"
+				}
+				existing.Meta = "已完成"
+			}
+			return true
+		}
+	case "run_workflow":
+		if existing, ok := t.tasks[callID]; ok {
+			if isErr {
+				existing.State = "failed"
+				existing.Meta = "失败"
+			} else if strings.Contains(strings.ToLower(output), "running in the background") {
+				existing.State = "running"
+				existing.Meta = "后台运行"
+			} else {
+				existing.State = "done"
+				existing.Meta = "已完成"
+			}
+			return true
+		}
+	case "schedule":
+		if existing, ok := t.tasks[callID]; ok {
+			if isErr {
+				existing.State = "failed"
+				existing.Meta = "失败"
+			} else {
+				existing.State = "running"
+			}
+			return true
+		}
+	case "manage_task":
+		action := strings.ToLower(firstJSONString(obj, "Action", "action"))
+		taskID := firstJSONString(obj, "TaskId", "taskId")
+		if taskID != "" {
+			if existing, ok := t.tasks[taskID]; ok {
+				switch action {
+				case "kill":
+					existing.State = "done"
+					existing.Meta = "已终止"
+					return true
+				case "status":
+					lowOut := strings.ToLower(output)
+					if strings.Contains(lowOut, "exited with code 0") || strings.Contains(lowOut, "completed") {
+						existing.State = "done"
+						existing.Meta = "已完成"
+						return true
+					}
+					if strings.Contains(lowOut, "exited with code") || strings.Contains(lowOut, "failed") {
+						existing.State = "failed"
+						existing.Meta = "失败"
+						return true
+					}
+				}
+			}
+		}
+	case "manage_subagents":
+		action := strings.ToLower(firstJSONString(obj, "Action", "action"))
+		switch action {
+		case "kill_all":
+			changed := false
+			for _, item := range t.tasks {
+				if item.Kind == "subagent" && item.State == "running" {
+					item.State = "done"
+					item.Meta = "已结束"
+					changed = true
+				}
+			}
+			return changed
+		case "kill":
+			changed := false
+			if ids, ok := obj["ConversationIds"].([]any); ok {
+				for _, raw := range ids {
+					if cid, ok := raw.(string); ok {
+						if item, ok := t.tasks[cid]; ok {
+							item.State = "done"
+							item.Meta = "已结束"
+							changed = true
+						}
+					}
+				}
+			}
+			return changed
+		}
+	case "job_output":
+		jobID := firstJSONString(obj, "jobId", "job_id", "id")
+		if jobID != "" {
+			if existing, ok := t.tasks[jobID]; ok {
+				if isErr {
+					existing.State = "failed"
+					existing.Meta = "失败"
+				} else {
+					existing.State = "done"
+					existing.Meta = "已读取"
+				}
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func extractPrefixedToken(text, prefix string) string {
+	low := strings.ToLower(text)
+	idx := strings.Index(low, strings.ToLower(prefix))
+	if idx < 0 {
+		return ""
+	}
+	rest := strings.TrimSpace(text[idx+len(prefix):])
+	fields := strings.Fields(rest)
+	if len(fields) == 0 {
+		return ""
+	}
+	return strings.Trim(fields[0], `"'.,;:)`)
+}
+
+func (t *acpTaskTracker) snapshot() []acpTrackedTask {
+	if len(t.order) == 0 {
+		return nil
+	}
+	out := make([]acpTrackedTask, 0, len(t.order))
+	for _, id := range t.order {
+		if item, ok := t.tasks[id]; ok {
+			out = append(out, *item)
+		}
+	}
+	if len(out) > 12 {
+		out = out[len(out)-12:]
+	}
+	return out
+}
+
+func (t *acpTaskTracker) widgetJSON() string {
+	items := t.snapshot()
+	if len(items) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(map[string]any{"tasks": items})
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func (t *acpTaskTracker) statusText() string {
+	var subagents, tasks, schedules int
+	for _, item := range t.tasks {
+		if item.State != "running" {
+			continue
+		}
+		switch item.Kind {
+		case "subagent", "workflow":
+			subagents++
+		case "schedule":
+			schedules++
+		default:
+			tasks++
+		}
+	}
+	var parts []string
+	if subagents > 0 {
+		parts = append(parts, fmt.Sprintf("🤖 %d 子代理", subagents))
+	}
+	if tasks > 0 {
+		parts = append(parts, fmt.Sprintf("⚙ %d 后台任务", tasks))
+	}
+	if schedules > 0 {
+		parts = append(parts, fmt.Sprintf("⏰ %d 定时", schedules))
+	}
+	return strings.Join(parts, " · ")
+}

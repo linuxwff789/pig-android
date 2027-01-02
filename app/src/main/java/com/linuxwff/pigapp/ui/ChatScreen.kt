@@ -425,6 +425,20 @@ fun PigApp(vm: AppViewModel) {
                         InlineWindows(ui.windows, "aboveComposer", vm)
                         ExtensionViewPanels(vm, ui)
                         WidgetPane(ui.widgets, "aboveEditor", vm)
+                        val hasTasksWidget = ui.widgets.any { isTaskWidgetKey(it.key) }
+                        if (!hasTasksWidget) {
+                            val liveSubagents = subagentTaskRowsFrom(vm.messages)
+                            var dismissedLiveTasks by remember(ui.sessionFile, liveSubagents.size) { mutableStateOf(false) }
+                            if (liveSubagents.isNotEmpty() && !dismissedLiveTasks) {
+                                TaskRowsCard(
+                                    rows = liveSubagents,
+                                    collapsed = "tasks" in ui.collapsedWidgets,
+                                    onToggle = { vm.toggleWidgetCollapsed("tasks") },
+                                    onDismiss = { dismissedLiveTasks = true },
+                                    modifier = Modifier.padding(horizontal = 8.dp),
+                                )
+                            }
+                        }
                         if (ui.connected && ui.modelsLoaded && ui.availableModelCount == 0 &&
                             !ui.providerSetupDismissed && !ui.installRunning
                         ) {

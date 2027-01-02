@@ -699,3 +699,49 @@ func TestACPPlanFromUpdateStepsAndSessionPlan(t *testing.T) {
 		t.Fatalf("unexpected plan status text: %q", statusText)
 	}
 }
+
+func TestACPTrackedSubagentsAndBackgroundTasks(t *testing.T) {
+	tr := newACPTaskTracker()
+
+	// 1. Subagent launched via invoke_subagent, then re-keyed to conversationId.
+	if !tr.onToolStart("call-sub-1", "invoke_subagent", json.RawMessage(`{"TypeName":"research","Role":"Codebase Researcher","Prompt":"Inspect relay code"}`)) {
+		t.Fatalf("expected invoke_subagent start to be tracked")
+	}
+	if !tr.onToolFinish("call-sub-1", "invoke_subagent", json.RawMessage(`{"TypeName":"research","Role":"Codebase Researcher"}`), "Subagent launched. conversationId: sub-conv-99", false) {
+		t.Fatalf("expected invoke_subagent finish to update tracker")
+	}
+
+	// 2. Background run_command emitting task id in output.
+	if tr.onToolStart("call-cmd-1", "run_command", json.RawMessage(`{"CommandLine":"gh run watch","toolSummary":"Watch CI"}`)) {
+		t.Fatalf("non-daemon run_command should not track on start")
+	}
+	if !tr.onToolFinish("call-cmd-1", "run_command", json.RawMessage(`{"CommandLine":"gh run watch","toolSummary":"Watch CI"}`), "Command running in background.\nTask ID: task-42", false) {
+		t.Fatalf("background run_command should track on finish when Task ID is reported")
+	}
+
+	// 3. Scheduled job.
+	if !tr.onToolStart("call-sched-1", "schedule", json.RawMessage(`{"CronExpression":"*/5 * * * *","Prompt":"Check build"}`)) {
+		t.Fatalf("schedule should track on start")
+	}
+
+	st := tr.statusText()
+	if !strings.Contains(st, "1 子代理") || !strings.Contains(st, "1 后台任务") || !strings.Contains(st, "1 定时") {
+		t.Fatalf("unexpected statusText: %q", st)
+	}
+	wj := tr.widgetJSON()
+	if !strings.Contains(wj, `"sub-conv-99"`) || !strings.Contains(wj, `"task-42"`) || !strings.Contains(wj, `"schedule"`) {
+		t.Fatalf("unexpected widgetJSON: %s", wj)
+	}
+
+	// 4. Kill background task via manage_task and kill subagent via manage_subagents.
+	if !tr.onToolFinish("call-mt-1", "manage_task", json.RawMessage(`{"Action":"kill","TaskId":"task-42"}`), "killed", false) {
+		t.Fatalf("expected manage_task(kill) to update task-42")
+	}
+	if !tr.onToolFinish("call-ms-1", "manage_subagents", json.RawMessage(`{"Action":"kill","ConversationIds":["sub-conv-99"]}`), "killed", false) {
+		t.Fatalf("expected manage_subagents(kill) to update sub-conv-99")
+	}
+	stAfter := tr.statusText()
+	if strings.Contains(stAfter, "子代理") || strings.Contains(stAfter, "后台任务") || !strings.Contains(stAfter, "1 定时") {
+		t.Fatalf("unexpected statusText after kills: %q", stAfter)
+	}
+}

@@ -128,6 +128,7 @@ type acpBridge struct {
 	followUpQueue        []acpQueuedPrompt
 	steerInterrupt       bool
 	stats                acpSessionStats
+	taskTracker          *acpTaskTracker
 
 	fileMu sync.Mutex
 }
@@ -159,6 +160,7 @@ func (s *session) startACPAgent(backend, path string, load bool) (*agentProc, er
 		activeToolExit:   map[string]*int{},
 		activeToolStart:  map[string]time.Time{},
 		pendingPerms:     map[string]acpPermissionPending{},
+		taskTracker:      newACPTaskTracker(),
 	}
 	a.acp = b
 
@@ -1117,6 +1119,35 @@ func (b *acpBridge) handleSetThinkingLevel(id any, level string) {
 	})
 }
 
+func (b *acpBridge) emitTrackedTasks() {
+	b.mu.Lock()
+	if b.taskTracker == nil {
+		b.mu.Unlock()
+		return
+	}
+	jsonLine := b.taskTracker.widgetJSON()
+	statusLine := b.taskTracker.statusText()
+	b.mu.Unlock()
+
+	lines := []string{}
+	if jsonLine != "" {
+		lines = []string{jsonLine}
+	}
+	b.emit(frame{
+		"type":            "extension_ui_request",
+		"method":          "setWidget",
+		"widgetKey":       "tasks",
+		"widgetPlacement": "aboveEditor",
+		"widgetLines":     lines,
+	})
+	b.emit(frame{
+		"type":       "extension_ui_request",
+		"method":     "setStatus",
+		"statusKey":  "tasks",
+		"statusText": statusLine,
+	})
+}
+
 func (b *acpBridge) handleNewSession(id any) {
 	// Close the previous remote session and enter lazy draft state: do NOT
 	// call remote `session/new` until the user actually sends a prompt.
@@ -1132,6 +1163,9 @@ func (b *acpBridge) handleNewSession(id any) {
 	b.stats = acpSessionStats{contextWindow: ctxWin}
 	b.steerQueue = nil
 	b.followUpQueue = nil
+	if b.taskTracker != nil {
+		b.taskTracker.reset()
+	}
 	b.mu.Unlock()
 	b.session.agentMu.Lock()
 	if b.agent.path != "" && b.session.agents[b.agent.path] == b.agent {
@@ -1154,6 +1188,19 @@ func (b *acpBridge) handleNewSession(id any) {
 		"type":       "extension_ui_request",
 		"method":     "setStatus",
 		"statusKey":  "plan",
+		"statusText": "",
+	})
+	b.emit(frame{
+		"type":            "extension_ui_request",
+		"method":          "setWidget",
+		"widgetKey":       "tasks",
+		"widgetPlacement": "aboveEditor",
+		"widgetLines":     []string{},
+	})
+	b.emit(frame{
+		"type":       "extension_ui_request",
+		"method":     "setStatus",
+		"statusKey":  "tasks",
 		"statusText": "",
 	})
 	b.emit(frame{
@@ -1829,6 +1876,13 @@ func (b *acpBridge) finishActiveTool(toolCallID, title string, isErr bool) {
 		toolResultRecord["structured"] = frame{"exit_code": *toolExit}
 	}
 	b.appendMessageRecord(toolResultRecord)
+
+	b.mu.Lock()
+	taskChanged := b.taskTracker != nil && b.taskTracker.onToolFinish(toolCallID, name, normArgs, fullOut, isErr)
+	b.mu.Unlock()
+	if taskChanged {
+		b.emitTrackedTasks()
+	}
 }
 
 func (b *acpBridge) onNotify(method string, params json.RawMessage) {
@@ -1956,6 +2010,12 @@ func (b *acpBridge) onNotify(method string, params json.RawMessage) {
 		})
 		if pTitle, pSteps, ok := extractPlanStepsFromTool(name, ev.Args); ok {
 			b.emitPlanProgress(pTitle, pSteps)
+		}
+		b.mu.Lock()
+		taskChanged := b.taskTracker != nil && b.taskTracker.onToolStart(ev.ToolCallID, name, ev.Args)
+		b.mu.Unlock()
+		if taskChanged {
+			b.emitTrackedTasks()
 		}
 		if ev.isTerminal() {
 			b.finishActiveTool(ev.ToolCallID, ev.Title, ev.isError())

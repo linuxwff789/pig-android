@@ -142,4 +142,59 @@ class ToolViewTest {
         assertEquals(3, textPlan?.total)
         assertTrue(textPlan?.steps?.get(1)?.isInProgress == true)
     }
+
+    @Test
+    fun taskWidgetAndSubagentBgTaskToolCardsParseCleanly() {
+        val rows = com.linuxwff.pigapp.ui.parseTaskWidget(
+            "tasks",
+            listOf("""{"tasks":[{"id":"sub-1","kind":"subagent","title":"Codebase Researcher","subtitle":"inspect relay","state":"running","meta":"运行中"},{"id":"bg-1","kind":"task","title":"Watch CI build","subtitle":"gh run watch","state":"done","meta":"已完成"}]}"""),
+        )
+        assertEquals(2, rows?.size)
+        assertEquals("subagent", rows?.get(0)?.kind)
+        assertEquals("running", rows?.get(0)?.state)
+        assertEquals("done", rows?.get(1)?.state)
+
+        val subagent = toolPresentation(
+            name = "invoke_subagent",
+            argsJson = """{"TypeName":"research","Role":"Codebase Researcher","Prompt":"Find all ACP handlers"}""",
+            result = "conversationId: sub-123",
+            detailsJson = "",
+            isError = false,
+            running = false,
+        )
+        assertTrue(subagent.headline.contains("Codebase Researcher"))
+        assertTrue(subagent.expanded.contains("Find all ACP handlers"))
+
+        val pigSub = toolPresentation(
+            name = "subagent",
+            argsJson = """{"label":"Explorer","task":"Map session files"}""",
+            result = "Done mapping",
+            detailsJson = "",
+            isError = false,
+            running = false,
+        )
+        assertTrue(pigSub.headline.contains("Explorer"))
+        assertTrue(pigSub.expanded.contains("Done mapping"))
+
+        val sched = toolPresentation(
+            name = "schedule",
+            argsJson = """{"CronExpression":"*/5 * * * *","Prompt":"Check CI status"}""",
+            result = "Scheduled task-1",
+            detailsJson = "",
+            isError = false,
+            running = false,
+        )
+        assertTrue(sched.headline.contains("*/5 * * * *"))
+        assertTrue(sched.expanded.contains("Check CI status"))
+
+        val manage = toolPresentation(
+            name = "manage_task",
+            argsJson = """{"Action":"kill","TaskId":"task-99"}""",
+            result = "killed",
+            detailsJson = "",
+            isError = false,
+            running = false,
+        )
+        assertTrue(manage.headline.contains("kill") && manage.headline.contains("task-99"))
+    }
 }

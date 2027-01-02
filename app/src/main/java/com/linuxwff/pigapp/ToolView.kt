@@ -247,6 +247,65 @@ fun toolPresentation(
             )
         }
 
+        "subagent" -> {
+            val role = firstArg(args, "Role", "label", "Description")
+            val typ = firstArg(args, "TypeName", "model", "Action", "Recipient")
+            val headline = listOf(role, typ).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { tool }
+            val prompt = firstArg(args, "Prompt", "task", "Message")
+            val firstResultLine = result.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+            val metrics = when {
+                firstResultLine.startsWith("done ·") ||
+                    firstResultLine.startsWith("timeout ·") ||
+                    firstResultLine.startsWith("failed ·") -> firstResultLine.take(48)
+                result.isNotBlank() -> text("tool.metrics.lines", "{count} 行")
+                    .replace("{count}", lineCount(result).toString())
+                else -> "子代理"
+            }
+            val body = buildString {
+                if (prompt.isNotBlank()) {
+                    append("委派任务：\n").append(prompt)
+                    if (result.isNotBlank()) append("\n\n结果：\n")
+                }
+                if (result.isNotBlank()) {
+                    append(result)
+                } else if (prompt.isBlank()) {
+                    append(prettyArgs(argsJson))
+                }
+            }
+            ToolPresentation(
+                headline = headline,
+                metrics = metrics,
+                summary = result.ifBlank { prompt }.lineSequence().take(4).joinToString("\n"),
+                expanded = body,
+                error = isError,
+            )
+        }
+
+        "bg_task" -> {
+            val action = firstArg(args, "Action", "action")
+            val taskId = firstArg(args, "TaskId", "jobId", "job_id")
+            val cron = firstArg(args, "CronExpression")
+            val dur = args?.optInt("DurationSeconds", 0) ?: 0
+            val prompt = firstArg(args, "Prompt")
+            val headline = when {
+                prompt.isNotBlank() && cron.isNotBlank() -> "定时 $cron · ${prompt.take(40)}"
+                prompt.isNotBlank() && dur > 0 -> "定时 ${dur}s · ${prompt.take(40)}"
+                action.isNotBlank() && taskId.isNotBlank() -> "$action · $taskId"
+                taskId.isNotBlank() -> taskId
+                action.isNotBlank() -> action
+                else -> tool
+            }
+            val body = result.ifBlank { prettyArgs(argsJson) }
+            ToolPresentation(
+                headline = headline,
+                metrics = text("tool.metrics.lines", "{count} 行")
+                    .replace("{count}", lineCount(body).toString()),
+                summary = body.lineSequence().take(4).joinToString("\n"),
+                expanded = body,
+                error = isError,
+            )
+        }
+
         else -> {
             val diff = details?.optString("diff").orEmpty()
                 .ifBlank { synthesizeEditDiff(firstArg(args, "path", "file_path", "Path"), args) }
@@ -287,6 +346,8 @@ private fun canonicalToolKind(name: String): String = when (name.lowercase()) {
     "bash", "execute", "run_command", "shell" -> "bash"
     "grep", "glob", "ls", "find", "grep_search", "find_by_name", "list_dir" -> "search"
     "update_steps", "update_plan", "todo_write", "write_todos", "plan_update" -> "plan"
+    "subagent", "invoke_subagent", "manage_subagents", "send_message", "run_workflow" -> "subagent"
+    "manage_task", "schedule", "job_output" -> "bg_task"
     else -> name.lowercase()
 }
 

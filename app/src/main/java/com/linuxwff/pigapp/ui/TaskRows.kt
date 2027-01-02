@@ -20,19 +20,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.linuxwff.pigapp.ChatMsg
 import com.linuxwff.pigapp.Role
 import com.linuxwff.pigapp.toolPresentation
+import org.json.JSONObject
 
 /** One live task row, modelled after Beautiful UI's task rows. */
 data class TaskRowState(
@@ -44,7 +43,43 @@ data class TaskRowState(
     val meta: String = "",
     /** 0..1 for a running row; 0 hides the progress line. */
     val progress: Float = 0f,
+    /** subagent | task | schedule | workflow */
+    val kind: String = "task",
 )
+
+private val TASK_WIDGET_KEYS = setOf("tasks", "subagents", "jobs", "background-tasks")
+
+fun isTaskWidgetKey(key: String): Boolean = key.trim().lowercase() in TASK_WIDGET_KEYS
+
+/**
+ * Parse a `tasks` / `subagents` / `jobs` JSON widget emitted by the relay or an
+ * extension into structured [TaskRowState] rows for [TaskRowsCard].
+ */
+fun parseTaskWidget(key: String, lines: List<String>): List<TaskRowState>? {
+    if (!isTaskWidgetKey(key)) return null
+    val first = lines.firstOrNull { it.isNotBlank() }?.trim() ?: return null
+    if (!first.startsWith("{")) return null
+    val root = runCatching { JSONObject(first) }.getOrNull() ?: return null
+    val arr = root.optJSONArray("tasks") ?: return null
+    val out = ArrayList<TaskRowState>(arr.length())
+    for (i in 0 until arr.length()) {
+        val item = arr.optJSONObject(i) ?: continue
+        val title = item.optString("title").trim()
+        if (title.isEmpty()) continue
+        val state = item.optString("state", "running").trim().lowercase()
+        out.add(
+            TaskRowState(
+                title = title,
+                subtitle = item.optString("subtitle").trim(),
+                state = state,
+                meta = item.optString("meta").trim(),
+                progress = if (state == "running") 0.55f else 0f,
+                kind = item.optString("kind", "task").trim().lowercase().ifBlank { "task" },
+            ),
+        )
+    }
+    return out.takeIf { it.isNotEmpty() }
+}
 
 /**
  * A card of live task rows: running, failed, completed, to do.
@@ -73,12 +108,20 @@ fun TaskRowsCard(
     } else {
         packText("task.collapse", "收起任务")
     }
-    Surface(
-        color = scheme.surface,
+    val subagentCount = rows.count { it.kind == "subagent" || it.kind == "workflow" }
+    val bgTaskCount = rows.size - subagentCount
+    val headerTitle = when {
+        subagentCount > 0 && bgTaskCount > 0 -> "子代理与后台任务 · ${rows.size} 项"
+        subagentCount > 0 -> "子代理 · $subagentCount 项"
+        else -> packText("task.header", "后台任务 · {count} 项").replace("{count}", rows.size.toString())
+    }
+    GlassSurface(
+        tier = GlassTier.Card,
         shape = RoundedCornerShape(radius.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, scheme.outline.copy(alpha = 0.9f)),
+        elevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
+            .padding(vertical = 2.dp)
             .animateContentSize(),
     ) {
         Column {
@@ -90,8 +133,7 @@ fun TaskRowsCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    packText("task.header", "任务 · {count} 项")
-                        .replace("{count}", rows.size.toString()),
+                    headerTitle,
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
@@ -182,13 +224,40 @@ private fun TaskRow(row: TaskRowState) {
         TaskStateIcon(row.state)
         Spacer(Modifier.width(9.dp))
         Column(Modifier.weight(1f)) {
-            Text(
-                row.title,
-                style = MaterialTheme.typography.bodySmall,
-                color = scheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val badgeText = when (row.kind) {
+                    "subagent" -> "子代理"
+                    "workflow" -> "工作流"
+                    "schedule" -> "定时"
+                    else -> "后台"
+                }
+                val badgeColor = when (row.kind) {
+                    "subagent", "workflow" -> scheme.primary
+                    "schedule" -> scheme.secondary
+                    else -> scheme.tertiary
+                }
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(badgeColor.copy(alpha = 0.14f))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        badgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = badgeColor,
+                        maxLines = 1,
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    row.title,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             if (row.subtitle.isNotBlank()) {
                 Text(
                     row.subtitle,
@@ -344,4 +413,55 @@ fun taskRowsFrom(messages: List<ChatMsg>, max: Int = 6): List<TaskRowState> {
     // Keep the newest work visible and the order stable (newest first would
     // jump); the cap is on the whole list.
     return rows.takeLast(max)
+}
+
+/**
+ * Extracts active/recent subagent & background task tool calls directly from
+ * the current turn's transcript (used for PiG native `subagent` turns when no
+ * relay-side `tasks` widget is present).
+ */
+fun subagentTaskRowsFrom(messages: List<ChatMsg>, max: Int = 8): List<TaskRowState> {
+    if (messages.isEmpty()) return emptyList()
+    var start = messages.indexOfLast { it.role == Role.USER }
+    if (start < 0) start = 0
+    val matches = messages.subList(start, messages.size).filter { msg ->
+        msg.role == Role.TOOL && msg.toolName?.lowercase() in setOf(
+            "subagent", "invoke_subagent", "run_workflow", "schedule",
+        )
+    }
+    if (matches.none { it.running }) return emptyList()
+    return matches.takeLast(max).map { msg ->
+        val name = msg.toolName.orEmpty().lowercase()
+        val args = runCatching { JSONObject(msg.toolArgs) }.getOrNull()
+        val title = listOf("Role", "label", "TypeName", "Description", "Prompt")
+            .firstNotNullOfOrNull { k -> args?.optString(k)?.takeIf { it.isNotBlank() } }
+            ?.take(42)
+            ?: msg.toolName.orEmpty()
+        val subtitle = listOf("Prompt", "task", "CronExpression")
+            .firstNotNullOfOrNull { k -> args?.optString(k)?.takeIf { it.isNotBlank() } }
+            ?.take(64)
+            .orEmpty()
+        val kind = when (name) {
+            "subagent", "invoke_subagent" -> "subagent"
+            "run_workflow" -> "workflow"
+            "schedule" -> "schedule"
+            else -> "task"
+        }
+        TaskRowState(
+            title = title,
+            subtitle = if (subtitle == title) "" else subtitle,
+            state = when {
+                msg.running -> "running"
+                msg.isError -> "failed"
+                else -> "done"
+            },
+            meta = when {
+                msg.running -> "运行中"
+                msg.isError -> "失败"
+                else -> "已完成"
+            },
+            progress = if (msg.running) 0.55f else 0f,
+            kind = kind,
+        )
+    }
 }
