@@ -105,7 +105,10 @@ type acpBridge struct {
 	lastTokAt            time.Time
 	burstStartAt         time.Time
 	burstTokens          float64
+	burstChunks          int
 	activeGenDur         time.Duration
+	toolBusySince        time.Time
+	turnToolDur          time.Duration
 	lastSpeedEmitAt      time.Time
 	turnEstOutTokens     float64
 	turnUsageApplied     bool
@@ -1346,7 +1349,10 @@ func (b *acpBridge) runOnePromptTurn(text string, images []acpPromptImage) (abor
 	b.lastTokAt = time.Time{}
 	b.burstStartAt = time.Time{}
 	b.burstTokens = 0
+	b.burstChunks = 0
 	b.activeGenDur = 0
+	b.toolBusySince = time.Time{}
+	b.turnToolDur = 0
 	b.lastSpeedEmitAt = time.Time{}
 	b.turnEstOutTokens = 0
 	b.turnUsageApplied = false
@@ -1547,6 +1553,11 @@ func (b *acpBridge) finalizeAssistantIfOpen(promptErr error, cancelled bool) {
 	firstTok := b.firstTokAt
 	turnStart := b.turnStartAt
 	activeDur := b.activeGenDur
+	toolDur := b.turnToolDur
+	if !b.toolBusySince.IsZero() {
+		toolDur += time.Since(b.toolBusySince)
+		b.toolBusySince = time.Time{}
+	}
 	estOut := b.turnEstOutTokens
 	inTok := b.turnInputTokens
 	outTok := b.turnOutputTokens
@@ -1576,19 +1587,6 @@ func (b *acpBridge) finalizeAssistantIfOpen(promptErr error, cancelled bool) {
 	if text != "" {
 		content = append(content, frame{"type": "text", "text": text})
 	}
-	durMs := activeDur.Milliseconds()
-	if durMs < 50 {
-		genStart := firstTok
-		if genStart.IsZero() {
-			genStart = startAt
-		}
-		if !genStart.IsZero() {
-			durMs = time.Since(genStart).Milliseconds()
-		}
-	}
-	if durMs < 1 {
-		durMs = 1
-	}
 	// If the ACP backend did not report outputTokens (e.g. DSH ACP), fall back
 	// to the streaming token estimate so per-turn TPS & tok counters still work.
 	reportedOut := outTok
@@ -1599,6 +1597,45 @@ func (b *acpBridge) finalizeAssistantIfOpen(promptErr error, cancelled bool) {
 			reportedOut = 1
 		}
 		estimated = true
+	}
+	// Compute real LLM generation duration:
+	// - When backend reported total outputTokens (which includes visible text,
+	//   thinking, AND tool-call JSON arguments across all steps), use exact
+	//   LLM time = total turn wall time minus tool execution time (and TTFT),
+	//   never just the short visible-text streaming burst!
+	// - When using streaming text estimates only (no backend outputTokens),
+	//   prefer active streaming duration.
+	var durMs int64
+	if !estimated && !turnStart.IsZero() {
+		wallDur := time.Since(turnStart)
+		llmDur := wallDur - toolDur
+		if !firstTok.IsZero() && firstTok.After(turnStart) {
+			ttft := firstTok.Sub(turnStart)
+			if llmDur-ttft >= 250*time.Millisecond {
+				llmDur -= ttft
+			}
+		}
+		if llmDur < activeDur {
+			llmDur = activeDur
+		}
+		durMs = llmDur.Milliseconds()
+	} else {
+		durMs = activeDur.Milliseconds()
+		if durMs < 150 {
+			genStart := firstTok
+			if genStart.IsZero() {
+				genStart = startAt
+			}
+			if !genStart.IsZero() {
+				llmDur := time.Since(genStart) - toolDur
+				if llmDur > 0 {
+					durMs = llmDur.Milliseconds()
+				}
+			}
+		}
+	}
+	if durMs < 1 {
+		durMs = 1
 	}
 	msg := frame{
 		"id":         aid,
@@ -1869,9 +1906,10 @@ func isACPPromptCancelRaceError(err error) bool {
 		strings.Contains(low, "already running")
 }
 
-// recordStreamTokensLocked updates live TPS tracking using active streaming
-// bursts (excluding tool execution and inter-step idle gaps) and returns a
-// formatted `model-speed` status line at most once every 250ms while streaming.
+// recordStreamTokensLocked updates live TPS tracking using multi-chunk active
+// streaming bursts (excluding single-shot bursts, tool execution, and
+// inter-step idle gaps) and returns a formatted `model-speed` status line at
+// most once every 250ms while streaming.
 func (b *acpBridge) recordStreamTokensLocked(delta string) string {
 	now := time.Now()
 	tok := estimateStreamTokens(delta)
@@ -1879,28 +1917,30 @@ func (b *acpBridge) recordStreamTokensLocked(delta string) string {
 		b.firstTokAt = now
 	}
 	const maxStreamGap = 1500 * time.Millisecond
-	if b.lastTokAt.IsZero() || now.Sub(b.lastTokAt) > maxStreamGap {
-		b.burstStartAt = now
-		b.burstTokens = tok
-		b.activeGenDur += 20 * time.Millisecond
-	} else {
-		gap := now.Sub(b.lastTokAt)
-		b.activeGenDur += gap
-		b.burstTokens += tok
-	}
-	b.lastTokAt = now
 	b.turnEstOutTokens += tok
+	if b.lastTokAt.IsZero() || now.Sub(b.lastTokAt) > maxStreamGap {
+		// Opening chunk of a burst arrives at elapsed=0ms; do not include its
+		// tokens in the burst rate numerator or emit on chunk #1 (avoids
+		// bogus 3000+ tok/s spikes on single-shot chunks).
+		b.burstStartAt = now
+		b.burstTokens = 0
+		b.burstChunks = 1
+		b.lastTokAt = now
+		return ""
+	}
+	gap := now.Sub(b.lastTokAt)
+	b.activeGenDur += gap
+	b.burstTokens += tok
+	b.burstChunks++
+	b.lastTokAt = now
 	if !b.lastSpeedEmitAt.IsZero() && now.Sub(b.lastSpeedEmitAt) < 250*time.Millisecond {
 		return ""
 	}
-	var tps float64
-	if burstMs := now.Sub(b.burstStartAt).Milliseconds(); burstMs >= 150 && b.burstTokens >= 3 {
-		tps = b.burstTokens * 1000.0 / float64(burstMs)
-	} else if activeMs := b.activeGenDur.Milliseconds(); activeMs >= 150 {
-		tps = b.turnEstOutTokens * 1000.0 / float64(activeMs)
-	} else {
+	burstMs := now.Sub(b.burstStartAt).Milliseconds()
+	if b.burstChunks < 2 || burstMs < 250 || b.burstTokens < 4 {
 		return ""
 	}
+	tps := b.burstTokens * 1000.0 / float64(burstMs)
 	b.lastSpeedEmitAt = now
 	tokCount := int64(math.Round(b.turnEstOutTokens))
 	if tokCount < 1 {
@@ -1954,6 +1994,10 @@ func (b *acpBridge) finishActiveTool(toolCallID, title string, isErr bool) {
 	delete(b.activeToolImages, toolCallID)
 	delete(b.activeToolExit, toolCallID)
 	delete(b.activeToolStart, toolCallID)
+	if len(b.activeToolName) == 0 && !b.toolBusySince.IsZero() {
+		b.turnToolDur += time.Since(b.toolBusySince)
+		b.toolBusySince = time.Time{}
+	}
 	b.mu.Unlock()
 
 	normArgs := normalizeToolArgs(toolArgs, title)
@@ -2126,6 +2170,9 @@ func (b *acpBridge) onNotify(method string, params json.RawMessage) {
 		}
 		name := ev.resolvedName("")
 		b.mu.Lock()
+		if len(b.activeToolName) == 0 && b.toolBusySince.IsZero() {
+			b.toolBusySince = time.Now()
+		}
 		b.activeToolName[ev.ToolCallID] = name
 		b.activeToolArgs[ev.ToolCallID] = ev.Args
 		b.activeToolStart[ev.ToolCallID] = time.Now()

@@ -748,6 +748,11 @@ func TestACPTrackedSubagentsAndBackgroundTasks(t *testing.T) {
 	if strings.Contains(stAfter, "子代理") || strings.Contains(stAfter, "后台任务") || !strings.Contains(stAfter, "1 定时") {
 		t.Fatalf("unexpected statusText after kills: %q", stAfter)
 	}
+	// Finished/killed tasks must disappear from widgetJSON; only running schedule remains.
+	wjAfter := tr.widgetJSON()
+	if strings.Contains(wjAfter, "task-42") || strings.Contains(wjAfter, "sub-conv-99") || !strings.Contains(wjAfter, "schedule") {
+		t.Fatalf("expected finished tasks to be removed from widgetJSON, got: %s", wjAfter)
+	}
 }
 
 func TestSwitchFromACPToPiGStartsPiGAndLoadsModelsAndCommands(t *testing.T) {
@@ -944,13 +949,15 @@ func TestACPTPSBurstRateAndTurnUsageCumulativeDedup(t *testing.T) {
 		t.Fatalf("cumulative turnUsage double-counted: turnOut=%d statsOut=%d cacheR=%d", b.turnOutputTokens, b.stats.outputTokens, b.stats.cacheReadTokens)
 	}
 
-	// Simulate an 8-second tool pause between two fast streaming bursts:
-	// activeGenDur must NOT include the 8-second gap.
+	// Opening chunk of a new burst after an 8s idle gap must NOT emit a
+	// bogus single-shot 3000+ tok/s reading and must NOT add the 8s gap.
 	b.firstTokAt = time.Now().Add(-8 * time.Second)
 	b.lastTokAt = time.Now().Add(-8 * time.Second)
 	b.activeGenDur = 200 * time.Millisecond
 	b.turnEstOutTokens = 20
-	b.recordStreamTokensLocked("这是一段快速生成的中文文本测试")
+	if got := b.recordStreamTokensLocked("这是一段快速生成的中文文本测试"); got != "" {
+		t.Fatalf("expected opening burst chunk to not emit single-shot TPS, got %q", got)
+	}
 	if b.activeGenDur > time.Second {
 		t.Fatalf("expected activeGenDur to exclude 8s idle gap, got %v", b.activeGenDur)
 	}

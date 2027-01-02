@@ -145,14 +145,14 @@ class ToolViewTest {
 
     @Test
     fun taskWidgetAndSubagentBgTaskToolCardsParseCleanly() {
+        // Completed ("done") background tasks are filtered out so only active running tasks stay in the card.
         val rows = com.linuxwff.pigapp.ui.parseTaskWidget(
             "tasks",
             listOf("""{"tasks":[{"id":"sub-1","kind":"subagent","title":"Codebase Researcher","subtitle":"inspect relay","state":"running","meta":"运行中"},{"id":"bg-1","kind":"task","title":"Watch CI build","subtitle":"gh run watch","state":"done","meta":"已完成"}]}"""),
         )
-        assertEquals(2, rows?.size)
+        assertEquals(1, rows?.size)
         assertEquals("subagent", rows?.get(0)?.kind)
         assertEquals("running", rows?.get(0)?.state)
-        assertEquals("done", rows?.get(1)?.state)
 
         val subagent = toolPresentation(
             name = "invoke_subagent",

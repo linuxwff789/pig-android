@@ -67,6 +67,7 @@ fun parseTaskWidget(key: String, lines: List<String>): List<TaskRowState>? {
         val title = item.optString("title").trim()
         if (title.isEmpty()) continue
         val state = item.optString("state", "running").trim().lowercase()
+        if (state != "running") continue
         out.add(
             TaskRowState(
                 title = title,
@@ -425,11 +426,11 @@ fun subagentTaskRowsFrom(messages: List<ChatMsg>, max: Int = 8): List<TaskRowSta
     var start = messages.indexOfLast { it.role == Role.USER }
     if (start < 0) start = 0
     val matches = messages.subList(start, messages.size).filter { msg ->
-        msg.role == Role.TOOL && msg.toolName?.lowercase() in setOf(
+        msg.running && msg.role == Role.TOOL && msg.toolName?.lowercase() in setOf(
             "subagent", "invoke_subagent", "run_workflow", "schedule",
         )
     }
-    if (matches.none { it.running }) return emptyList()
+    if (matches.isEmpty()) return emptyList()
     return matches.takeLast(max).map { msg ->
         val name = msg.toolName.orEmpty().lowercase()
         val args = runCatching { JSONObject(msg.toolArgs) }.getOrNull()

@@ -1069,9 +1069,11 @@ func (t *acpTaskTracker) snapshot() []acpTrackedTask {
 	if len(t.order) == 0 {
 		return nil
 	}
+	// Only expose actively running background tasks / subagents; completed or
+	// stopped items disappear from the live task card immediately.
 	out := make([]acpTrackedTask, 0, len(t.order))
 	for _, id := range t.order {
-		if item, ok := t.tasks[id]; ok {
+		if item, ok := t.tasks[id]; ok && item.State == "running" {
 			out = append(out, *item)
 		}
 	}
