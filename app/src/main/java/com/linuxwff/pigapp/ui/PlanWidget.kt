@@ -29,7 +29,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 /**
@@ -224,6 +229,8 @@ fun PlanCard(
     onDismiss: () -> Unit,
     /** The turn is still streaming: the first open step is running. */
     streaming: Boolean = false,
+    /** Active background tasks / subagents merged into the same unified card. */
+    tasks: List<TaskRowState> = emptyList(),
 ) {
     val scheme = MaterialTheme.colorScheme
     val radius = (LocalUiPack.current.theme.cardRadius ?: LocalUiPack.current.theme.cornerRadius)
@@ -233,6 +240,16 @@ fun PlanCard(
         ?: spec.steps.indexOfFirst { !it.done }
     val complete = spec.total > 0 && spec.done == spec.total
     val pct = if (spec.total > 0) (spec.done * 100 / spec.total) else 0
+    val runningTasks = tasks.filter { it.state == "running" }
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(runningTasks.isNotEmpty()) {
+        if (runningTasks.isNotEmpty()) {
+            while (true) {
+                nowMs = System.currentTimeMillis()
+                delay(1_000)
+            }
+        }
+    }
     // The bar eases to its new value instead of jumping when a step lands.
     val progress by animateFloatAsState(
         targetValue = if (spec.total > 0) spec.done.toFloat() / spec.total else 0f,
@@ -244,16 +261,22 @@ fun PlanCard(
     } else {
         packText("plan.collapse", "收起计划")
     }
-    val eyebrow = packText("plan.eyebrow", "计划 · {done}/{total} 步")
+    val baseEyebrow = packText("plan.eyebrow", "计划 · {done}/{total} 步")
         .replace("{done}", spec.done.toString())
         .replace("{total}", spec.total.toString()) +
         if (spec.total > 0) " · $pct%" else ""
+    val eyebrow = if (runningTasks.isNotEmpty()) {
+        "$baseEyebrow · ${runningTasks.size} 个任务"
+    } else {
+        baseEyebrow
+    }
     val stateText = when {
+        runningTasks.isNotEmpty() -> "${runningTasks.size} 运行中"
         complete -> packText("plan.complete", "已完成")
         current >= 0 -> packText("plan.running", "进行中")
         else -> packText("plan.pending", "待办")
     }
-    val stateColor = if (complete) scheme.tertiary else scheme.primary
+    val stateColor = if (complete && runningTasks.isEmpty()) scheme.tertiary else scheme.primary
     Surface(
         color = scheme.surface,
         shape = RoundedCornerShape(radius),
@@ -320,18 +343,26 @@ fun PlanCard(
             )
             if (collapsed) {
                 val next = spec.steps.getOrNull(current)
-                Text(
-                    when {
-                        spec.total == 0 -> ""
-                        next == null -> packText("plan.done", "全部完成")
-                        else -> next.text
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 3.dp),
-                )
+                val planSummary = when {
+                    spec.total == 0 -> ""
+                    next == null -> packText("plan.done", "全部完成")
+                    else -> next.text
+                }
+                val taskSummary = runningTasks.firstOrNull()?.title.orEmpty()
+                val combined = listOf(planSummary, taskSummary)
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .joinToString(" · ")
+                if (combined.isNotBlank()) {
+                    Text(
+                        combined,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 3.dp),
+                    )
+                }
                 return@Column
             }
             if (spec.total > 0) {
@@ -349,7 +380,7 @@ fun PlanCard(
             Column(
                 modifier = Modifier
                     .padding(top = 6.dp)
-                    .heightIn(max = 190.dp)
+                    .heightIn(max = 210.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
                 spec.steps.forEachIndexed { index, step ->
@@ -447,6 +478,24 @@ fun PlanCard(
                             },
                             maxLines = 1,
                         )
+                    }
+                }
+                if (runningTasks.isNotEmpty()) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                            .height(1.dp)
+                            .background(scheme.outline.copy(alpha = 0.55f)),
+                    )
+                    Text(
+                        "后台任务 · ${runningTasks.size} 运行中",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.primary,
+                        modifier = Modifier.padding(top = 2.dp, bottom = 2.dp),
+                    )
+                    runningTasks.forEach { task ->
+                        TaskRow(task, nowMs)
                     }
                 }
             }

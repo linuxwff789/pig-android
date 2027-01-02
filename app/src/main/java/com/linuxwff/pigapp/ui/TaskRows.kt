@@ -231,7 +231,7 @@ fun TaskRowsCard(
 }
 
 @Composable
-private fun TaskRow(row: TaskRowState, nowMs: Long = 0L) {
+internal fun TaskRow(row: TaskRowState, nowMs: Long = 0L) {
     val scheme = MaterialTheme.colorScheme
     val elapsedLabel = if (row.state == "running" && row.startedAtMs > 0L && nowMs > row.startedAtMs) {
         val sec = (nowMs - row.startedAtMs) / 1000L

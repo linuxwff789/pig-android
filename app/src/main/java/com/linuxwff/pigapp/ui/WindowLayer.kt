@@ -172,38 +172,73 @@ fun InlineWindows(windows: List<AppWindow>, placement: String, vm: AppViewModel)
 }
 
 @Composable
-fun WidgetPane(widgets: List<AppWidget>, placement: String, vm: AppViewModel) {
+fun WidgetPane(
+    widgets: List<AppWidget>,
+    placement: String,
+    vm: AppViewModel,
+    extraTasks: List<TaskRowState> = emptyList(),
+) {
     val items = widgets.filter { it.placement == placement }
-    if (items.isEmpty()) return
+    var planWidgetKey: String? = null
+    var planSpec: PlanSpec? = null
+    val taskWidgetKeys = mutableListOf<String>()
+    val mergedTasks = mutableListOf<TaskRowState>()
+    val otherWidgets = mutableListOf<AppWidget>()
+
+    items.forEach { widget ->
+        val plan = parsePlanWidget(widget.key, widget.lines)
+        if (plan != null && planSpec == null) {
+            planWidgetKey = widget.key
+            planSpec = plan
+            return@forEach
+        }
+        if (isTaskWidgetKey(widget.key)) {
+            taskWidgetKeys += widget.key
+            parseTaskWidget(widget.key, widget.lines)?.let { mergedTasks.addAll(it) }
+            // Never fall through to the raw JSON code pane when a task
+            // widget has no active running rows left.
+            return@forEach
+        }
+        otherWidgets += widget
+    }
+    if (mergedTasks.isEmpty() && extraTasks.isNotEmpty()) {
+        mergedTasks.addAll(extraTasks)
+    }
+
+    if (planSpec == null && mergedTasks.isEmpty() && otherWidgets.isEmpty()) return
+
     Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-        items.forEach { widget ->
-            // Extensions that follow the plan contract (docs/plan-widget.md)
-            // get a checklist card; everyone else keeps the plain pane.
-            val plan = parsePlanWidget(widget.key, widget.lines)
-            if (plan != null) {
-                PlanCard(
-                    plan,
-                    collapsed = widget.key in vm.ui.collapsedWidgets,
-                    onToggle = { vm.toggleWidgetCollapsed(widget.key) },
-                    onDismiss = { vm.dismissWidget(widget.key) },
-                    streaming = vm.ui.busy,
-                )
-                return@forEach
-            }
-            if (isTaskWidgetKey(widget.key)) {
-                val tasks = parseTaskWidget(widget.key, widget.lines)
-                if (tasks != null) {
-                    TaskRowsCard(
-                        rows = tasks,
-                        collapsed = widget.key in vm.ui.collapsedWidgets,
-                        onToggle = { vm.toggleWidgetCollapsed(widget.key) },
-                        onDismiss = { vm.dismissWidget(widget.key) },
-                    )
-                }
-                // Never fall through to the raw JSON code pane when a task
-                // widget has no active running rows left.
-                return@forEach
-            }
+        val activePlan = planSpec
+        val activePlanKey = planWidgetKey
+        if (activePlan != null && activePlanKey != null) {
+            val collapseKey = activePlanKey
+            PlanCard(
+                spec = activePlan,
+                collapsed = collapseKey in vm.ui.collapsedWidgets,
+                onToggle = { vm.toggleWidgetCollapsed(collapseKey) },
+                onDismiss = {
+                    vm.dismissWidget(activePlanKey)
+                    taskWidgetKeys.forEach { vm.dismissWidget(it) }
+                },
+                streaming = vm.ui.busy,
+                tasks = mergedTasks,
+            )
+        } else if (mergedTasks.isNotEmpty()) {
+            val taskKey = taskWidgetKeys.firstOrNull() ?: "tasks"
+            TaskRowsCard(
+                rows = mergedTasks,
+                collapsed = taskKey in vm.ui.collapsedWidgets,
+                onToggle = { vm.toggleWidgetCollapsed(taskKey) },
+                onDismiss = {
+                    if (taskWidgetKeys.isNotEmpty()) {
+                        taskWidgetKeys.forEach { vm.dismissWidget(it) }
+                    } else {
+                        vm.toggleWidgetCollapsed(taskKey)
+                    }
+                },
+            )
+        }
+        otherWidgets.forEach { widget ->
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape((vm.ui.uiPack.theme.cornerRadius / 2).coerceAtLeast(6).dp),
