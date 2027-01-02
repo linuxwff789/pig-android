@@ -214,6 +214,7 @@ internal fun MessageList(
     messages: List<ChatMsg>,
     busy: Boolean,
     status: String = "",
+    turnStartedAt: Long = 0L,
     loadingHistory: Boolean,
     loadingOlder: Boolean,
     hasOlderHistory: Boolean,
@@ -292,14 +293,15 @@ internal fun MessageList(
     val pullThreshold = with(LocalDensity.current) { 120.dp.toPx() }
     val last = messages.lastOrNull()
     // Keep the live activity step row visible inside the transcript throughout
-    // the entire running turn (not only before the first chunk/tool) so the
-    // user can always see the current step + elapsed timer in the message list.
+    // the entire running turn so the user always sees the current step + timer.
     val showTyping = busy
-    // The waiting pill counts from the moment the turn began, not from every
-    // recomposition, so the elapsed label ticks up smoothly across steps.
-    var typingStart by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(busy) {
-        if (busy) typingStart = System.currentTimeMillis()
+    // The waiting pill counts from the relay-synced turnStartedAt when
+    // available (survives app restart/reconnect), falling back to local time.
+    var typingStart by remember { mutableStateOf(if (turnStartedAt > 0L) turnStartedAt else System.currentTimeMillis()) }
+    LaunchedEffect(busy, turnStartedAt) {
+        if (busy) {
+            typingStart = if (turnStartedAt > 0L) turnStartedAt else System.currentTimeMillis()
+        }
     }
     // Follow new output only while the reader is parked at the bottom. Only a
     // real drag from the user pauses following. Watching isScrollInProgress

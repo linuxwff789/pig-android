@@ -307,4 +307,60 @@ class BackendSwitchTest {
         assertEquals("Gemini Models", vm.ui.agyUsage!!.groups[0].name)
         assertEquals(0.78, vm.ui.agyUsage!!.groups[0].buckets[0].remainingFraction, 0.001)
     }
+
+    @Test
+    fun reconnectPreservesReplayedWidgetsThinkingAndRunningTool() {
+        val relay = FakeRelay()
+        val vm = AppViewModel(app, relay)
+
+        // Relay replays live progress right after relay_hello before get_state/get_messages arrive.
+        relay.emit(
+            JSONObject()
+                .put("type", "extension_ui_request")
+                .put("method", "setWidget")
+                .put("widgetKey", "plan")
+                .put("widgetPlacement", "aboveEditor")
+                .put("widgetLines", JSONArray().put("""{"plan":{"title":"执行计划","steps":[{"text":"步骤1","done":false,"status":"in_progress"}]}}""")),
+        )
+        relay.emit(
+            JSONObject()
+                .put("type", "relay_resume")
+                .put("text", "正在输出")
+                .put("thinking", "深度思考内容")
+                .put("status", "tool:run_command")
+                .put("startedAt", 1798863000000L)
+                .put("busy", true),
+        )
+        relay.emit(
+            JSONObject()
+                .put("type", "relay_tool")
+                .put("toolCallId", "call-live-1")
+                .put("toolName", "run_command")
+                .put("args", JSONObject().put("CommandLine", "go test ./..."))
+                .put("partialResult", JSONObject().put("content", JSONArray().put(JSONObject().put("type", "text").put("text", "running...")))),
+        )
+        idleUntil { vm.ui.busy && vm.ui.widgets.any { it.key == "plan" } }
+
+        assertEquals(1798863000000L, vm.ui.turnStartedAt)
+        assertTrue(vm.messages.any { it.role == Role.ASSISTANT && it.thinking == "深度思考内容" && it.text == "正在输出" })
+        assertTrue(vm.messages.any { it.role == Role.TOOL && it.running && it.toolName == "run_command" })
+
+        // Subsequent get_state on cold reconnect must NOT wipe the freshly replayed plan widget.
+        relay.emit(
+            JSONObject()
+                .put("type", "response")
+                .put("command", "get_state")
+                .put("success", true)
+                .put(
+                    "data",
+                    JSONObject()
+                        .put("sessionFile", "/tmp/sessions/acp-agy/live.jsonl")
+                        .put("sessionId", "live-1")
+                        .put("backend", "agy")
+                        .put("isStreaming", true),
+                ),
+        )
+        idleUntil { vm.ui.sessionFile == "/tmp/sessions/acp-agy/live.jsonl" }
+        assertTrue("replayed plan widget must survive get_state", vm.ui.widgets.any { it.key == "plan" })
+    }
 }

@@ -29,9 +29,12 @@ type agentProc struct {
 	// `load_cancelled` and the app only sees a crash loop).
 	startedAt time.Time
 
-	mu          sync.Mutex
-	streamText  strings.Builder
-	activeTools map[string]toolProgress
+	mu             sync.Mutex
+	streamText     strings.Builder
+	streamThinking strings.Builder
+	liveStatus     string
+	turnStartedAt  int64
+	activeTools    map[string]toolProgress
 	pendingUI   map[string]json.RawMessage
 	// The host pushes setWidget/setStatus/setTitle once and never repeats them,
 	// so the last frame per key is kept here: a client that reconnects (the app
@@ -74,6 +77,7 @@ const abortStopGrace = 8 * time.Second
 
 type toolProgress struct {
 	Name    string
+	Args    json.RawMessage
 	Partial json.RawMessage
 }
 
@@ -463,6 +467,7 @@ func (a *agentProc) trackFrame(s *session, payload []byte) {
 		} `json:"assistantMessageEvent"`
 		ToolCallID    string          `json:"toolCallId"`
 		ToolName      string          `json:"toolName"`
+		Args          json.RawMessage `json:"args"`
 		PartialResult json.RawMessage `json:"partialResult"`
 		ID            string          `json:"id"`
 		Method        string          `json:"method"`
@@ -513,11 +518,16 @@ func (a *agentProc) trackFrame(s *session, payload []byte) {
 	case "agent_start":
 		a.mu.Lock()
 		a.busy = true
+		a.turnStartedAt = time.Now().UnixMilli()
+		a.liveStatus = "thinking"
 		a.mu.Unlock()
 	case "agent_end", "agent_settled", "error":
 		a.mu.Lock()
 		a.busy = false
+		a.liveStatus = ""
+		a.turnStartedAt = 0
 		a.streamText.Reset()
+		a.streamThinking.Reset()
 		a.activeTools = map[string]toolProgress{}
 		a.mu.Unlock()
 		if !s.isActive(a) {
@@ -527,6 +537,7 @@ func (a *agentProc) trackFrame(s *session, payload []byte) {
 		if head.Message.Role == "assistant" {
 			a.mu.Lock()
 			a.streamText.Reset()
+			a.streamThinking.Reset()
 			a.mu.Unlock()
 		}
 	case "message_update":
@@ -537,18 +548,33 @@ func (a *agentProc) trackFrame(s *session, payload []byte) {
 			if a.streamText.Len() < maxStreamText {
 				a.streamText.WriteString(head.AssistantMessageEvent.Delta)
 			}
+			a.liveStatus = "writing"
+			a.mu.Unlock()
+		} else if head.AssistantMessageEvent.Type == "thinking_delta" && head.AssistantMessageEvent.Delta != "" {
+			a.mu.Lock()
+			if a.streamThinking.Len() < maxStreamText {
+				a.streamThinking.WriteString(head.AssistantMessageEvent.Delta)
+			}
+			a.liveStatus = "thinking"
 			a.mu.Unlock()
 		}
 	case "message_end":
 		if head.Message.Role == "assistant" {
 			a.mu.Lock()
 			a.streamText.Reset()
+			a.streamThinking.Reset()
 			a.mu.Unlock()
 		}
 	case "tool_execution_start":
 		if head.ToolCallID != "" {
 			a.mu.Lock()
-			a.activeTools[head.ToolCallID] = toolProgress{Name: head.ToolName}
+			a.activeTools[head.ToolCallID] = toolProgress{
+				Name: head.ToolName,
+				Args: append(json.RawMessage(nil), head.Args...),
+			}
+			if head.ToolName != "" {
+				a.liveStatus = "tool:" + head.ToolName
+			}
 			a.mu.Unlock()
 		}
 	case "tool_execution_update":
@@ -563,6 +589,16 @@ func (a *agentProc) trackFrame(s *session, payload []byte) {
 		if head.ToolCallID != "" {
 			a.mu.Lock()
 			delete(a.activeTools, head.ToolCallID)
+			if a.busy {
+				next := "thinking"
+				for _, t := range a.activeTools {
+					if t.Name != "" {
+						next = "tool:" + t.Name
+						break
+					}
+				}
+				a.liveStatus = next
+			}
 			a.mu.Unlock()
 		}
 	case "extension_ui_request":
@@ -1157,6 +1193,10 @@ func (s *session) replayAgent(a *agentProc) {
 		pending = append(pending, raw)
 	}
 	resume := a.streamText.String()
+	resumeThink := a.streamThinking.String()
+	liveStatus := a.liveStatus
+	turnStartedAt := a.turnStartedAt
+	isBusy := a.busy
 	tools := make(map[string]toolProgress, len(a.activeTools))
 	for id, tool := range a.activeTools {
 		tools[id] = tool
@@ -1191,16 +1231,34 @@ func (s *session) replayAgent(a *agentProc) {
 	for _, raw := range pending {
 		_ = s.sendRaw(raw)
 	}
-	if resume != "" {
-		_ = s.send(frame{"type": "relay_resume", "text": resume})
+	if isBusy || resume != "" || resumeThink != "" || liveStatus != "" {
+		f := frame{
+			"type": "relay_resume",
+			"text": resume,
+			"busy": isBusy,
+		}
+		if resumeThink != "" {
+			f["thinking"] = resumeThink
+		}
+		if liveStatus != "" {
+			f["status"] = liveStatus
+		}
+		if turnStartedAt > 0 {
+			f["startedAt"] = turnStartedAt
+		}
+		_ = s.send(f)
 	}
 	for id, tool := range tools {
-		_ = s.send(frame{
+		tf := frame{
 			"type":          "relay_tool",
 			"toolCallId":    id,
 			"toolName":      tool.Name,
 			"partialResult": tool.Partial,
-		})
+		}
+		if len(tool.Args) > 0 {
+			tf["args"] = tool.Args
+		}
+		_ = s.send(tf)
 	}
 	// Last, so it wins over anything above: the turn really did end while no
 	// client was listening.

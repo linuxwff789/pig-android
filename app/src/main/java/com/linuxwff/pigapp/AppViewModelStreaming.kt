@@ -386,40 +386,83 @@ internal fun AppViewModel.liveThinkingValue(): String {
     return liveThinkingText
 }
 
-/** Relay replayed the assistant text that was streamed before the reconnect. */
-internal fun AppViewModel.handleResumeText(text: String) {
-    if (text.isEmpty()) return
-    liveBuffer.setLength(0)
-    liveBuffer.append(text)
-    liveActive = true
-    val id = currentAssistant ?: "a${nextId++}".also {
-        currentAssistant = it
-        append(ChatMsg(id = it, role = Role.ASSISTANT))
+/** Relay replayed the assistant text/thinking/phase that was in flight before reconnect. */
+internal fun AppViewModel.handleResumeEvent(event: JSONObject) {
+    val text = event.optString("text", "")
+    val thinking = event.optString("thinking", "")
+    val rawStatus = event.optString("status", "")
+    val startedAt = event.optLong("startedAt", 0L)
+    val isBusy = event.optBoolean("busy", text.isNotEmpty() || thinking.isNotEmpty())
+    if (text.isNotEmpty() || thinking.isNotEmpty()) {
+        liveBuffer.setLength(0)
+        liveBuffer.append(text)
+        liveThinking.setLength(0)
+        liveThinking.append(thinking)
+        liveThinkingDirty = true
+        liveActive = true
+        val id = currentAssistant ?: "a${nextId++}".also {
+            currentAssistant = it
+            append(ChatMsg(id = it, role = Role.ASSISTANT))
+        }
+        update(id) { it.copy(text = text, thinking = thinking) }
+        ui = ui.copy(streamingId = id)
     }
-    update(id) { it.copy(text = text) }
-    ui = ui.copy(streamingId = id)
+    val nextStatus = when {
+        rawStatus.startsWith("tool:") -> toolActivityStatus(rawStatus.removePrefix("tool:"), null)
+        rawStatus.isNotBlank() -> rawStatus
+        ui.status.isNotBlank() -> ui.status
+        isBusy -> "thinking"
+        else -> ""
+    }
+    ui = ui.copy(
+        busy = isBusy || ui.busy,
+        status = nextStatus,
+        turnStartedAt = if (startedAt > 0L) startedAt else ui.turnStartedAt,
+    )
 }
 
 /** Relay replayed a tool that is still running (arrives before get_messages). */
 internal fun AppViewModel.handleRelayTool(event: JSONObject) {
     val callId = event.optString("toolCallId")
     if (callId.isEmpty()) return
-    if (event.optString("toolName") in HIDDEN_TOOL_NAMES) {
+    val name = event.optString("toolName").ifBlank { "tool" }
+    if (name in HIDDEN_TOOL_NAMES) {
         hiddenToolCalls.add(callId)
         return
     }
+    val argsJson = event.optJSONObject("args")?.toString().orEmpty()
     val partial = event.optJSONObject("partialResult")?.let { contentText(it) } ?: ""
     val id = toolMsgIds[callId]
     if (id == null) {
         if (partial.isNotEmpty()) pendingToolPartials[callId] = partial
+        val msgId = "t${nextId++}"
+        val msg = ChatMsg(
+            id = msgId,
+            role = Role.TOOL,
+            toolName = name,
+            toolArgs = argsJson,
+            toolResult = partial,
+            running = true,
+        )
+        toolMsgIds[callId] = msgId
+        pendingRunningTools[callId] = msg
+        append(msg)
+        val argsObj = event.optJSONObject("args")
+        ui = ui.copy(
+            busy = true,
+            status = toolActivityStatus(name, argsObj),
+        )
         return
     }
     update(id) {
-        it.copy(
+        val updated = it.copy(
             running = true,
+            toolArgs = argsJson.ifBlank { it.toolArgs },
             toolResult = partial.ifBlank { it.toolResult },
-            toolName = event.optString("toolName").ifBlank { it.toolName ?: "tool" },
+            toolName = name.ifBlank { it.toolName ?: "tool" },
         )
+        pendingRunningTools[callId] = updated
+        updated
     }
 }
 
@@ -651,6 +694,7 @@ internal fun AppViewModel.flushToolPartials() {
 
 internal fun AppViewModel.handleToolEnd(event: JSONObject) {
     val callId = event.optString("toolCallId")
+    pendingRunningTools.remove(callId)
     if (hiddenToolCalls.remove(callId)) return
     val id = toolMsgIds.remove(callId) ?: return
     val resultObject = event.optJSONObject("result")

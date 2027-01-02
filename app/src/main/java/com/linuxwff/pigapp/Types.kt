@@ -877,6 +877,8 @@ data class AppUiState(
     val readOnly: Boolean = false,
     /** Message currently being streamed (rendered as plain text for speed). */
     val streamingId: String? = null,
+    /** Epoch ms when the current running turn started (synced from relay on reconnect). */
+    val turnStartedAt: Long = 0L,
     /** Older messages exist before the loaded window (pull at the top to get them). */
     val historyHasOlder: Boolean = false,
     /** A history page is in flight; an empty transcript shows a spinner instead of "no messages". */

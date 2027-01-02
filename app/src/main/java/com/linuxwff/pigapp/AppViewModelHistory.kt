@@ -617,14 +617,39 @@ internal fun AppViewModel.applyHistory(
     // The build used the text that existed when the request went out. Tokens
     // that arrived meanwhile are newer than that snapshot, so put them back
     // instead of letting the bubble drop back for a frame.
-    if (liveActive && currentAssistant != null) {
-        val liveId = currentAssistant!!
+    if (liveActive) {
         val text = liveBuffer.toString()
-        if (text.isNotEmpty()) {
-            val thinking = liveThinkingValue()
-            items = items.map {
-                if (it.id == liveId) it.copy(text = text, thinking = thinking) else it
+        val thinking = liveThinkingValue()
+        if (text.isNotEmpty() || thinking.isNotEmpty()) {
+            val liveId = currentAssistant
+            if (liveId != null && items.any { it.id == liveId }) {
+                items = items.map {
+                    if (it.id == liveId) it.copy(text = text, thinking = thinking) else it
+                }
+            } else {
+                val freshId = liveId ?: "a${nextId++}"
+                currentAssistant = freshId
+                items = items + ChatMsg(
+                    id = freshId,
+                    role = Role.ASSISTANT,
+                    text = text,
+                    thinking = thinking,
+                )
             }
+        }
+    }
+    // Re-attach any still-running tools replayed by the relay that have not
+    // yet been persisted into the session JSONL (common on ACP backends).
+    if (pendingRunningTools.isNotEmpty()) {
+        val extraTools = mutableListOf<ChatMsg>()
+        pendingRunningTools.forEach { (callId, toolMsg) ->
+            if (!toolMsgIds.containsKey(callId)) {
+                toolMsgIds[callId] = toolMsg.id
+                extraTools += toolMsg
+            }
+        }
+        if (extraTools.isNotEmpty()) {
+            items = items + extraTools
         }
     }
     messages = items

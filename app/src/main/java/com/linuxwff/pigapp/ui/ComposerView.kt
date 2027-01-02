@@ -1016,7 +1016,12 @@ internal fun StatusBar(
             .filter { (k, v) -> k !in setOf("mode", "plan", "tasks", "model-speed") && v.isNotBlank() }
             .map { it.value }
     val extras = orderedExtras.filter { it != systemActivity }.distinct()
-    val label = (listOf(systemActivity) + extras).filter { it.isNotBlank() }.joinToString(" · ")
+    // Keep StatusBar stably visible while a turn is running even before the
+    // first TPS / plan / mode frame arrives, without flashing per-tool steps.
+    val head = systemActivity.ifBlank {
+        if (busy && extras.isEmpty()) packText("status.working", "运行中") else ""
+    }
+    val label = (listOf(head) + extras).filter { it.isNotBlank() }.joinToString(" · ")
     if (label.isBlank()) return
     val chrome = LocalUiPack.current.layout.chrome
     GlassSurface(

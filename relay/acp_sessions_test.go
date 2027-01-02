@@ -1250,3 +1250,48 @@ if len(sys.argv) >= 2 and sys.argv[1] == "usage":
 		t.Fatalf("unexpected relay_backend_usage response: %+v", resp)
 	}
 }
+
+func TestReplayAgentSyncsThinkingStatusStartedAtAndToolArgs(t *testing.T) {
+	s, m := memSession(t)
+	a := &agentProc{
+		backend:     backendAGY,
+		activeTools: map[string]toolProgress{},
+		pendingUI:   map[string]json.RawMessage{},
+		widgets:     map[string]json.RawMessage{},
+		statuses:    map[string]json.RawMessage{},
+	}
+	a.trackFrame(s, []byte(`{"type":"agent_start"}`))
+	a.trackFrame(s, []byte(`{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"先检查配置"}}`))
+	a.trackFrame(s, []byte(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"正在处理"}}`))
+	a.trackFrame(s, []byte(`{"type":"tool_execution_start","toolCallId":"tc-1","toolName":"run_command","args":{"CommandLine":"go test ./..."}}`))
+	a.trackFrame(s, []byte(`{"type":"extension_ui_request","method":"setWidget","widgetKey":"plan","widgetPlacement":"aboveEditor","widgetLines":["{\"plan\":{\"title\":\"计划\",\"steps\":[{\"text\":\"A\",\"done\":false,\"status\":\"in_progress\"}]}}"]}`))
+
+	s.replayAgent(a)
+	frames := m.frames(t)
+	var sawResume, sawTool, sawPlan bool
+	for _, f := range frames {
+		switch f["type"] {
+		case "relay_resume":
+			sawResume = true
+			if f["text"] != "正在处理" || f["thinking"] != "先检查配置" || f["status"] != "tool:run_command" || f["busy"] != true {
+				t.Fatalf("unexpected relay_resume payload: %+v", f)
+			}
+			if started, _ := f["startedAt"].(float64); started <= 0 {
+				t.Fatalf("expected positive startedAt in relay_resume, got %+v", f)
+			}
+		case "relay_tool":
+			sawTool = true
+			argsMap, _ := f["args"].(map[string]any)
+			if f["toolCallId"] != "tc-1" || f["toolName"] != "run_command" || argsMap["CommandLine"] != "go test ./..." {
+				t.Fatalf("unexpected relay_tool payload: %+v", f)
+			}
+		case "extension_ui_request":
+			if f["widgetKey"] == "plan" {
+				sawPlan = true
+			}
+		}
+	}
+	if !sawResume || !sawTool || !sawPlan {
+		t.Fatalf("missing replay frames: resume=%v tool=%v plan=%v", sawResume, sawTool, sawPlan)
+	}
+}

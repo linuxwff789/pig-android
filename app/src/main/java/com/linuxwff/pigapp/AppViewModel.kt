@@ -323,6 +323,8 @@ class AppViewModel @JvmOverloads constructor(
     internal var liveActive = false
     internal var liveFlushScheduled = false
     internal val pendingToolPartials = mutableMapOf<String, String>()
+    /** Active running tools replayed by relay before they are persisted to history. */
+    internal val pendingRunningTools = linkedMapOf<String, ChatMsg>()
 
     internal fun builtinCommands(pack: UiPack = ui.uiPack): List<UiCommand> = listOf(
         UiCommand("compact", I18n.t("commands.compact", "压缩上下文", pack)),
@@ -3565,6 +3567,7 @@ class AppViewModel @JvmOverloads constructor(
         clearLive()
         resetTurnStats()
         pendingToolPartials.clear()
+        pendingRunningTools.clear()
         warnedMissingExtensions = ""
         userPickedModelForDraft = false
         prefs.edit().remove("lastSessionFile").apply()
@@ -3678,6 +3681,7 @@ class AppViewModel @JvmOverloads constructor(
         clearLive()
         resetTurnStats()
         pendingToolPartials.clear()
+        pendingRunningTools.clear()
         warnedMissingExtensions = ""
         userPickedModelForDraft = false
         prefs.edit().remove("lastSessionFile").apply()

@@ -339,6 +339,7 @@ internal fun AppViewModel.handle(event: JSONObject) {
                 historyLoading = messages.isEmpty(),
             )
             pendingToolPartials.clear()
+            pendingRunningTools.clear()
             // The relay may have kept the previous pig alive (mid-turn
             // reconnect). Ask it what it is doing before switching sessions.
             requestState()
@@ -416,7 +417,7 @@ internal fun AppViewModel.handle(event: JSONObject) {
             requestStats()
             refreshCommands(true)
         }
-        "relay_resume" -> handleResumeText(event.optString("text", ""))
+        "relay_resume" -> handleResumeEvent(event)
         "relay_tool" -> handleRelayTool(event)
         "relay_client_error" -> {
             val message = event.optString("message")
@@ -1011,7 +1012,11 @@ internal fun AppViewModel.handle(event: JSONObject) {
         "agent_start" -> {
             if (awaitingNewSession) return
             beginTurnIfNeeded()
-            ui = ui.copy(busy = true, status = "thinking")
+            ui = ui.copy(
+                busy = true,
+                status = "thinking",
+                turnStartedAt = System.currentTimeMillis(),
+            )
             // A just-started pig is when the model list becomes readable
             // again after the relay restarted without an agent.
             if (models.isEmpty()) requestModels()
@@ -1040,11 +1045,13 @@ internal fun AppViewModel.handle(event: JSONObject) {
                 busy = false,
                 status = "",
                 streamingId = null,
+                turnStartedAt = 0L,
                 pendingMessages = 0,
                 queuedMessages = emptyList(),
             )
             clearLive()
             pendingToolPartials.clear()
+            pendingRunningTools.clear()
             requestStats()
             refreshCommands()
             refreshDataSources("agent_end")
@@ -1522,12 +1529,12 @@ internal fun AppViewModel.handleResponse(event: JSONObject) {
             // getting the file it did not have keeps what is typed.
             val conversationChanged = sessionFile.isNotBlank() &&
                 ui.sessionFile.isNotBlank() && sessionFile != ui.sessionFile
-            // Another conversation also brings its own cards. They are pushed,
-            // never queried, so draw the snapshot taken when they last arrived
-            // until the extension (or the relay's replay) says otherwise.
+            // Another conversation also brings its own cards. Never overwrite
+            // fresh cards the relay just replayed on reconnect (when
+            // ui.sessionFile was blank) with a stale local disk snapshot.
             val restoredWidgets = if (
                 sessionFile.isNotBlank() &&
-                (conversationChanged || ui.sessionFile.isBlank())
+                (conversationChanged || (ui.sessionFile.isBlank() && ui.widgets.isEmpty()))
             ) {
                 widgetsForSession(sessionFile)
             } else {
