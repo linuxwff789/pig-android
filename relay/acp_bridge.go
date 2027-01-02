@@ -197,7 +197,13 @@ func (b *acpBridge) initialize(ctx context.Context, existingPath string, load bo
 }
 
 func (b *acpBridge) openOrResumeSession(ctx context.Context, path string) error {
-	savedID, savedModel, savedThinking := readACPSessionHeader(path)
+	b.session.hydrateACPSession(path)
+	hdr := readACPSessionHeaderInfo(path)
+	savedID := hdr.ACPSessionID
+	savedModel := hdr.Model
+	savedThinking := hdr.ThinkingLevel
+	sessionCwd := firstNonEmpty(hdr.CWD, b.session.cwd)
+
 	b.mu.Lock()
 	b.sessionFile = path
 	b.headerWritten = true
@@ -206,7 +212,7 @@ func (b *acpBridge) openOrResumeSession(ctx context.Context, path string) error 
 	if savedID != "" && b.canResume {
 		raw, err := b.client.Call(ctx, "session/resume", map[string]any{
 			"sessionId":  savedID,
-			"cwd":        b.session.cwd,
+			"cwd":        sessionCwd,
 			"mcpServers": []any{},
 		})
 		if err == nil {
@@ -231,7 +237,7 @@ func (b *acpBridge) openOrResumeSession(ctx context.Context, path string) error 
 	// Backend could not resume the old remote id; open a fresh ACP session
 	// while keeping the local JSONL transcript file intact.
 	raw, err := b.client.Call(ctx, "session/new", map[string]any{
-		"cwd":        b.session.cwd,
+		"cwd":        sessionCwd,
 		"mcpServers": []any{},
 	})
 	if err != nil {
@@ -601,6 +607,9 @@ func (b *acpBridge) handleGetMessages(id any) {
 	b.mu.Lock()
 	file := b.sessionFile
 	b.mu.Unlock()
+	if file != "" && !sessionHasMessages(file) {
+		b.session.hydrateACPSession(file)
+	}
 	msgs := []json.RawMessage{}
 	if file != "" {
 		if loaded, err := scanMessages(file, 0); err == nil && len(loaded) > 0 {
@@ -1068,12 +1077,26 @@ func (b *acpBridge) onNotify(method string, params json.RawMessage) {
 			if fullOut != "" {
 				resultBlocks = append(resultBlocks, frame{"type": "text", "text": fullOut})
 			}
+			b.mu.Lock()
+			toolArgs := b.activeToolArgs[u.ToolCallID]
+			b.mu.Unlock()
 			b.emit(frame{
 				"type":       "tool_execution_end",
 				"toolCallId": u.ToolCallID,
 				"toolName":   name,
 				"isError":    isErr,
 				"result":     frame{"content": resultBlocks},
+			})
+			b.appendMessageRecord(frame{
+				"role":       "assistant",
+				"stopReason": "toolUse",
+				"timestamp":  time.Now().UTC().Format(time.RFC3339Nano),
+				"content": []any{frame{
+					"type":      "toolCall",
+					"id":        u.ToolCallID,
+					"name":      name,
+					"arguments": json.RawMessage(normalizeToolArgs(toolArgs, u.Title)),
+				}},
 			})
 			b.appendMessageRecord(frame{
 				"role":       "toolResult",
@@ -1284,6 +1307,7 @@ func (b *acpBridge) ensureHeaderLocked() error {
 		"cwd":           b.session.cwd,
 		"model":         b.currentModel.ID,
 		"thinkingLevel": b.thinkingLevel,
+		"hydrated":      true,
 	}
 	data, err := json.Marshal(hdr)
 	if err != nil {

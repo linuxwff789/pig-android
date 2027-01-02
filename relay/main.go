@@ -199,17 +199,40 @@ func (c *sessionMetaCache) metaFor(path string, info os.FileInfo) map[string]any
 	return out
 }
 
-// listSessions returns the most recently updated Session files, newest first.
+// listSessions returns the most recently updated session files, newest first.
+// Each backend gets its own quota so heavy PiG history cannot push AGY or DSH
+// sessions past the cap.
 func listSessions(dir string, cache *sessionMetaCache) []map[string]any {
 	files := sessionFiles(dir)
-	sort.Slice(files, func(i, j int) bool {
-		return files[i].info.ModTime().After(files[j].info.ModTime())
-	})
-	if len(files) > 60 {
-		files = files[:60]
+	buckets := map[string][]sessionFile{}
+	for _, f := range files {
+		b := backendForSessionPath(f.path)
+		buckets[b] = append(buckets[b], f)
 	}
-	out := make([]map[string]any, 0, len(files))
-	for _, file := range files {
+	limits := map[string]int{
+		backendPiG: 60,
+		backendAGY: 40,
+		backendDSH: 40,
+	}
+	selected := make([]sessionFile, 0, len(files))
+	for b, list := range buckets {
+		sort.Slice(list, func(i, j int) bool {
+			return list[i].info.ModTime().After(list[j].info.ModTime())
+		})
+		capN := limits[b]
+		if capN <= 0 {
+			capN = 40
+		}
+		if len(list) > capN {
+			list = list[:capN]
+		}
+		selected = append(selected, list...)
+	}
+	sort.Slice(selected, func(i, j int) bool {
+		return selected[i].info.ModTime().After(selected[j].info.ModTime())
+	})
+	out := make([]map[string]any, 0, len(selected))
+	for _, file := range selected {
 		out = append(out, cache.metaFor(file.path, file.info))
 	}
 	return out

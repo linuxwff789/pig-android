@@ -171,6 +171,12 @@ type session struct {
 	abortForceDelay time.Duration
 	// backends stores detected/configured agent backends (pig, agy, dsh).
 	backends *backendStore
+	// External ACP session discovery & on-demand hydration state.
+	acpSyncMu            sync.Mutex
+	acpSyncAt            time.Time
+	acpHydrateMu         sync.Mutex
+	dshSessionsOverride  string
+	allowExternalACPSync bool
 }
 
 func (a *agentProc) backendName() string {

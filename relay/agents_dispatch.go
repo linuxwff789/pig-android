@@ -448,6 +448,7 @@ func (s *session) handleClientLine(line []byte) {
 		}
 		_ = s.send(frame{"type": "relay_projects", "id": head.ID, "root": root, "projects": listProjects(root)})
 	case "relay_sessions":
+		s.syncExternalACPSessions(4 * time.Second)
 		sessions := listSessions(s.sessionsDir, &s.metaCache)
 		s.agentMu.Lock()
 		for _, item := range sessions {

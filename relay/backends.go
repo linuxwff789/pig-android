@@ -198,6 +198,9 @@ func (s *session) resolveBackendCommand(id string) (string, []string) {
 	if s.backends != nil {
 		override = s.backends.commandOverride(id)
 	}
+	if override == "none" {
+		return "", nil
+	}
 	switch normalizeBackendID(id) {
 	case backendAGY:
 		bin := lookupFirstExecutable(

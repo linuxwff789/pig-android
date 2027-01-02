@@ -25,8 +25,10 @@ func readSessionSummary(path string) (sid, provider, model, thinking string, cou
 		var e struct {
 			Type          string `json:"type"`
 			ID            string `json:"id"`
+			Backend       string `json:"backend"`
 			Provider      string `json:"provider"`
 			ModelID       string `json:"modelId"`
+			Model         string `json:"model"`
 			ThinkingLevel string `json:"thinkingLevel"`
 		}
 		if json.Unmarshal(sc.Bytes(), &e) != nil {
@@ -35,6 +37,13 @@ func readSessionSummary(path string) (sid, provider, model, thinking string, cou
 		switch e.Type {
 		case "session":
 			sid = e.ID
+			if model == "" && e.Model != "" {
+				provider = e.Backend
+				model = e.Model
+			}
+			if thinking == "" && e.ThinkingLevel != "" {
+				thinking = e.ThinkingLevel
+			}
 		case "model_change":
 			if e.Provider != "" || e.ModelID != "" {
 				provider, model = e.Provider, e.ModelID
@@ -179,6 +188,9 @@ func (s *session) syntheticState(id any) frame {
 func (s *session) syntheticMessages(id any) frame {
 	limit, imageMode, before, limited := s.takeHistoryLimit(id)
 	activePath := s.activePathValue()
+	if activePath != "" && backendForSessionPath(activePath) != backendPiG {
+		s.hydrateACPSession(activePath)
+	}
 	all := s.cachedMessages(activePath)
 	if imageMode == "ref" {
 		all = s.rewriteHistoryImages(all)

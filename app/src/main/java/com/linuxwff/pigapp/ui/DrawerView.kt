@@ -147,12 +147,18 @@ internal fun DrawerContent(
             vm.clearSearch()
         }
     }
-    val shownSessions = remember(ui.sessions, sessionQuery) {
+    val shownSessions = remember(ui.sessions, sessionQuery, ui.supportsBackends, ui.activeBackend) {
+        val scoped = if (ui.supportsBackends) {
+            val active = ui.activeBackend.ifBlank { "pig" }
+            ui.sessions.filter { it.backend == active }
+        } else {
+            ui.sessions
+        }
         val query = sessionQuery.trim()
         if (query.isEmpty()) {
-            ui.sessions
+            scoped
         } else {
-            ui.sessions.filter { session ->
+            scoped.filter { session ->
                 session.name.contains(query, true) ||
                     session.preview.contains(query, true) ||
                     session.id.contains(query, true) ||
@@ -242,8 +248,9 @@ internal fun DrawerContent(
                 backends = ui.backends,
                 activeBackend = ui.activeBackend,
                 onSelect = { id ->
-                    vm.selectBackend(id)
-                    onClose()
+                    if (id != ui.activeBackend) {
+                        vm.selectBackend(id)
+                    }
                 },
             )
         }
