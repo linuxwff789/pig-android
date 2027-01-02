@@ -72,9 +72,10 @@ internal fun DshSettingsSection(
     var showImportMcpJsonDialog by remember { mutableStateOf(false) }
     var showEngineParamsDialog by remember { mutableStateOf(false) }
     var showAgentsMdDialog by remember { mutableStateOf(false) }
+    var showReinstallConfirm by remember { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        // 1. DSH Environment & Profile Sync Card
+        // 1. DSH Environment, Install & Profile Sync Card
         DshEnvironmentCard(
             cfg = cfg,
             busy = busy,
@@ -82,6 +83,9 @@ internal fun DshSettingsSection(
             connected = connected,
             available = available,
             onRefresh = vm::requestDshConfig,
+            onInstall = vm::installDsh,
+            onUpdate = vm::updateDsh,
+            onRequestReinstall = { showReinstallConfirm = true },
             onSyncFromWeb = vm::syncDshFromWeb,
             onSyncToWeb = vm::syncDshToWeb,
         )
@@ -219,6 +223,27 @@ internal fun DshSettingsSection(
             onDismiss = { showAgentsMdDialog = false },
         )
     }
+
+    if (showReinstallConfirm) {
+        AlertDialog(
+            onDismissRequest = { showReinstallConfirm = false },
+            title = { Text("全新重装 DSH？") },
+            text = {
+                Text("将清空 ~/opt/dsh-termux 并从官方 npm 重新拉取最新版 @deepseek-ai/dsh，自动叠加 GitHub Android ARM64 预编译依赖并验证 ACP 握手（~/.dsh 配置与已保存的 API Key 环境变量会保留）。")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showReinstallConfirm = false
+                        vm.reinstallDsh()
+                    },
+                ) { Text("确认重装") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReinstallConfirm = false }) { Text("取消") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -229,11 +254,15 @@ private fun DshEnvironmentCard(
     connected: Boolean,
     available: Boolean,
     onRefresh: () -> Unit,
+    onInstall: () -> Unit,
+    onUpdate: () -> Unit,
+    onRequestReinstall: () -> Unit,
     onSyncFromWeb: () -> Unit,
     onSyncToWeb: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    SettingsGroupCard(title = packText("backend.dshEnvTitle", "DSH 环境与 Profile 同步")) {
+    val installed = cfg?.installed ?: available
+    SettingsGroupCard(title = packText("backend.dshEnvTitle", "DSH 安装初始化与 Profile")) {
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -243,20 +272,21 @@ private fun DshEnvironmentCard(
             Column(Modifier.weight(1f)) {
                 Text(
                     when {
-                        busy -> "正在读写 DSH 配置…"
-                        cfg == null -> if (available) "读取 DSH 配置中…" else "未检测到 dsh-termux"
-                        cfg.profilesInSync -> "ACP 与 Web Profile 已同步"
-                        else -> "ACP 与 Web Profile 配置不一致"
+                        busy -> "正在执行 DSH 安装 / 配置操作…"
+                        cfg == null -> if (available) "读取 DSH 配置中…" else "尚未安装 DSH（可一键从官方源安装）"
+                        !cfg.installed -> "尚未安装 DSH（官方源 + 预编译原生依赖）"
+                        cfg.profilesInSync -> "DSH 环境就绪 · Profile 已同步"
+                        else -> "DSH 环境就绪 · ACP/Web 待同步"
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
                     color = scheme.onSurface,
                 )
                 Text(
-                    if (cfg != null) {
+                    if (cfg != null && cfg.installed) {
                         "ACP: ${cfg.acpProviderCount} 供应商 / ${cfg.acpPluginCount} 插件 · Web: ${cfg.webProviderCount} 供应商 / ${cfg.webPluginCount} 插件"
                     } else {
-                        "管理 ~/.dsh/profiles/acp 与 web 配置文件"
+                        "本体从 npm 官方源拉取，原生依赖从 GitHub 自动校验安装，无需 C++ 编译"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.onSurfaceVariant,
@@ -265,7 +295,7 @@ private fun DshEnvironmentCard(
                 )
             }
             SettingsPillButton(
-                label = if (busy) "处理中…" else "刷新",
+                label = if (busy) "处理中…" else "检测",
                 enabled = connected && !busy,
                 filled = false,
                 onClick = onRefresh,
@@ -277,25 +307,47 @@ private fun DshEnvironmentCard(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (cfg.version.isNotBlank()) {
-                    SettingsStatusPill(label = "v${cfg.version}", color = scheme.secondary)
+                if (cfg.nodeVersion.isNotBlank()) {
+                    SettingsStatusPill(label = "Node ${cfg.nodeVersion}", color = scheme.tertiary)
                 }
-                SettingsStatusPill(
-                    label = if (cfg.profilesInSync) "✓ Profile 同步" else "⚠ 待同步",
-                    color = if (cfg.profilesInSync) scheme.tertiary else scheme.error,
-                )
-                SettingsStatusPill(
-                    label = "${cfg.providers.size} 供应商",
-                    color = scheme.primary,
-                )
-                SettingsStatusPill(
-                    label = "${cfg.plugins.count { it.enabledInAcp }}/${cfg.plugins.size} 插件",
-                    color = scheme.secondary,
-                )
-                SettingsStatusPill(
-                    label = "${cfg.mcpServers.size} MCP",
-                    color = scheme.tertiary,
-                )
+                if (cfg.version.isNotBlank()) {
+                    SettingsStatusPill(label = "DSH v${cfg.version}", color = scheme.secondary)
+                } else {
+                    SettingsStatusPill(label = "DSH 未安装", color = scheme.error)
+                }
+                if (cfg.installed) {
+                    SettingsStatusPill(
+                        label = if (cfg.profilesInSync) "✓ Profile 同步" else "⚠ 待同步",
+                        color = if (cfg.profilesInSync) scheme.tertiary else scheme.error,
+                    )
+                    SettingsStatusPill(
+                        label = "${cfg.providers.size} 供应商",
+                        color = scheme.primary,
+                    )
+                    SettingsStatusPill(
+                        label = "${cfg.plugins.count { it.enabledInAcp }}/${cfg.plugins.size} 插件",
+                        color = scheme.secondary,
+                    )
+                }
+            }
+        }
+
+        if (cfg != null && cfg.initSteps.isNotEmpty()) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(scheme.surfaceVariant.copy(alpha = 0.35f))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                cfg.initSteps.forEach { step ->
+                    Text(
+                        step,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
             }
         }
 
@@ -321,18 +373,41 @@ private fun DshEnvironmentCard(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            SettingsPillButton(
-                label = "从 Web 同步到 ACP",
-                enabled = connected && !busy,
-                filled = cfg != null && !cfg.profilesInSync && cfg.webProviderCount > 0,
-                onClick = onSyncFromWeb,
-            )
-            SettingsPillButton(
-                label = "将 ACP 同步到 Web",
-                enabled = connected && !busy,
-                filled = false,
-                onClick = onSyncToWeb,
-            )
+            if (!installed) {
+                SettingsPillButton(
+                    label = "一键安装并初始化 DSH",
+                    enabled = connected && !busy,
+                    filled = true,
+                    onClick = onInstall,
+                )
+            } else {
+                SettingsPillButton(
+                    label = "更新 DSH",
+                    enabled = connected && !busy,
+                    filled = false,
+                    onClick = onUpdate,
+                )
+                SettingsPillButton(
+                    label = "全新重装",
+                    enabled = connected && !busy,
+                    filled = false,
+                    onClick = onRequestReinstall,
+                )
+                if (cfg != null && cfg.webProviderCount > 0) {
+                    SettingsPillButton(
+                        label = "从 Web 同步",
+                        enabled = connected && !busy,
+                        filled = !cfg.profilesInSync,
+                        onClick = onSyncFromWeb,
+                    )
+                }
+                SettingsPillButton(
+                    label = "同步到 Web",
+                    enabled = connected && !busy,
+                    filled = false,
+                    onClick = onSyncToWeb,
+                )
+            }
         }
     }
 }

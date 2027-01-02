@@ -995,6 +995,7 @@ data class DshConfigState(
     val installed: Boolean = false,
     val command: String = "",
     val version: String = "",
+    val nodeVersion: String = "",
     val dshHome: String = "",
     val webProviderCount: Int = 0,
     val acpProviderCount: Int = 0,
@@ -1010,4 +1011,5 @@ data class DshConfigState(
     val engineParams: DshEngineParams = DshEngineParams(),
     val agentsMd: String = "",
     val pigProviders: List<DshPigProviderOption> = emptyList(),
+    val initSteps: List<String> = emptyList(),
 )

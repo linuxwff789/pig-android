@@ -62,6 +62,7 @@ type dshConfigSnapshot struct {
 	Installed        bool                    `json:"installed"`
 	Command          string                  `json:"command"`
 	Version          string                  `json:"version"`
+	NodeVersion      string                  `json:"nodeVersion"`
 	DSHHome          string                  `json:"dshHome"`
 	WebProviderCount int                     `json:"webProviderCount"`
 	ACPProviderCount int                     `json:"acpProviderCount"`
@@ -77,6 +78,7 @@ type dshConfigSnapshot struct {
 	EngineParams     dshEngineParamsView     `json:"engineParams"`
 	AgentsMD         string                  `json:"agentsMd"`
 	PigProviders     []dshPigProviderSummary `json:"pigProviders"`
+	InitSteps        []string                `json:"initSteps,omitempty"`
 }
 
 var dshCoreBundles = map[string]bool{
@@ -722,12 +724,13 @@ func scanPigProvidersForImport() []dshPigProviderSummary {
 func (s *session) inspectDSHConfig() dshConfigSnapshot {
 	dshBin, _ := s.resolveBackendCommand(backendDSH)
 	snap := dshConfigSnapshot{
-		Installed:  dshBin != "",
-		Command:    dshBin,
-		DSHHome:    dshHomeDir(),
-		Providers:  []dshProviderView{},
-		Plugins:    []dshPluginView{},
-		McpServers: []dshMcpServerView{},
+		Installed:   dshBin != "",
+		Command:     dshBin,
+		NodeVersion: detectDSHNodeVersion(),
+		DSHHome:     dshHomeDir(),
+		Providers:   []dshProviderView{},
+		Plugins:     []dshPluginView{},
+		McpServers:  []dshMcpServerView{},
 	}
 	if dshBin != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
@@ -832,14 +835,18 @@ func (s *session) handleDSHConfig(id any, action string, payload json.RawMessage
 	}
 	dshBin, _ := s.resolveBackendCommand(backendDSH)
 
-	sendResp := func(ok bool, msg, errMsg string, models []string) {
+	sendRespWithSteps := func(ok bool, msg, errMsg string, models []string, steps []string) {
+		snap := s.inspectDSHConfig()
+		if len(steps) > 0 {
+			snap.InitSteps = steps
+		}
 		resp := frame{
 			"type":    "relay_dsh_config",
 			"id":      id,
 			"action":  action,
 			"ok":      ok,
 			"message": msg,
-			"config":  s.inspectDSHConfig(),
+			"config":  snap,
 		}
 		if errMsg != "" {
 			resp["error"] = errMsg
@@ -849,10 +856,27 @@ func (s *session) handleDSHConfig(id any, action string, payload json.RawMessage
 		}
 		_ = s.send(resp)
 	}
+	sendResp := func(ok bool, msg, errMsg string, models []string) {
+		sendRespWithSteps(ok, msg, errMsg, models, nil)
+	}
 
 	switch action {
 	case "status":
 		sendResp(true, "", "", nil)
+
+	case "install", "init", "update", "reinstall":
+		steps, err := s.runDSHInstallAction(action == "reinstall")
+		if err != nil {
+			sendRespWithSteps(false, "", "DSH 安装/初始化失败: "+err.Error(), nil, steps)
+			return
+		}
+		label := "DSH 安装与初始化完成"
+		if action == "update" {
+			label = "DSH 已更新至官方最新版"
+		} else if action == "reinstall" {
+			label = "DSH 全新重装与初始化完成"
+		}
+		sendRespWithSteps(true, label, "", nil, steps)
 
 	case "sync_from_web":
 		webEntries, err := readDSHPatch(dshProfilePatchPath("web"))

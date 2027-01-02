@@ -1583,4 +1583,14 @@ func TestDSHConfigCRUDProfileSyncAndImport(t *testing.T) {
 	if r6["config"].(map[string]any)["agentsMd"] != "# Always respond in Chinese\n" {
 		t.Fatalf("unexpected agentsMd: %+v", r6["config"])
 	}
+
+	// 5) install action runs overridden installer script and returns parsed [dsh-init] steps.
+	fakeInstaller := filepath.Join(tmp, "fake-install-dsh.sh")
+	_ = os.WriteFile(fakeInstaller, []byte("#!/bin/sh\necho '[dsh-init] 使用 Node.js v24.24.0'\necho '[dsh-init] ACP 握手通过'\n"), 0o755)
+	t.Setenv("PIG_DSH_INSTALL_SCRIPT", fakeInstaller)
+	r7 := callDSH("install", nil)
+	steps, _ := r7["config"].(map[string]any)["initSteps"].([]any)
+	if len(steps) < 2 {
+		t.Fatalf("expected initSteps from install action, got %+v", r7["config"])
+	}
 }

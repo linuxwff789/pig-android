@@ -2253,10 +2253,18 @@ internal fun parseDshConfigState(obj: JSONObject): DshConfigState {
             )
         }
     }
+    val initSteps = mutableListOf<String>()
+    obj.optJSONArray("initSteps")?.let { arr ->
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i).trim()
+            if (s.isNotEmpty()) initSteps += s
+        }
+    }
     return DshConfigState(
         installed = obj.optBoolean("installed", false),
         command = obj.optString("command"),
         version = obj.optString("version"),
+        nodeVersion = obj.optString("nodeVersion"),
         dshHome = obj.optString("dshHome"),
         webProviderCount = obj.optInt("webProviderCount", 0),
         acpProviderCount = obj.optInt("acpProviderCount", 0),
@@ -2272,5 +2280,6 @@ internal fun parseDshConfigState(obj: JSONObject): DshConfigState {
         engineParams = engineParams,
         agentsMd = obj.optString("agentsMd"),
         pigProviders = pigProviders,
+        initSteps = initSteps,
     )
 }

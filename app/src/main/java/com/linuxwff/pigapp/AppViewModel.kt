@@ -3853,6 +3853,15 @@ class AppViewModel @JvmOverloads constructor(
     /** Query DSH profile, providers, plugins, MCP servers, engine params & AGENTS.md. */
     fun requestDshConfig() = sendDshConfigAction("status", null)
 
+    /** Install or initialize official @deepseek-ai/dsh with prebuilt Android ARM64 native addons. */
+    fun installDsh() = sendDshConfigAction("install", null)
+
+    /** Update official @deepseek-ai/dsh to latest while preserving user providers & keys. */
+    fun updateDsh() = sendDshConfigAction("update", null)
+
+    /** Clean reinstall ~/opt/dsh-termux from scratch using official npm + GitHub prebuilds. */
+    fun reinstallDsh() = sendDshConfigAction("reinstall", null)
+
     fun syncDshFromWeb() = sendDshConfigAction("sync_from_web", null)
 
     fun syncDshToWeb() = sendDshConfigAction("sync_to_web", null)

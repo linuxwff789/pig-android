@@ -560,5 +560,28 @@ class BackendSwitchTest {
         assertEquals(1, cfg.mcpServers.size)
         assertEquals(3, cfg.engineParams.subagentMaxDepth)
         assertEquals("# DSH rules", cfg.agentsMd)
+
+        vm.installDsh()
+        val installReq = relay.last("relay_dsh_config")
+        assertEquals("install", installReq?.optString("action"))
+        relay.emit(
+            JSONObject()
+                .put("type", "relay_dsh_config")
+                .put("id", installReq!!.optString("id"))
+                .put("action", "install")
+                .put("ok", true)
+                .put("message", "DSH 安装与初始化完成")
+                .put(
+                    "config",
+                    JSONObject()
+                        .put("installed", true)
+                        .put("version", "0.4.0-rc.2")
+                        .put("nodeVersion", "v24.24.0")
+                        .put("initSteps", JSONArray().put("使用 Node.js v24.24.0").put("ACP 握手通过")),
+                ),
+        )
+        idleUntil { !vm.ui.dshConfigBusy && vm.ui.dshConfig?.initSteps?.size == 2 }
+        assertEquals("v24.24.0", vm.ui.dshConfig?.nodeVersion)
+        assertEquals("0.4.0-rc.2", vm.ui.dshConfig?.version)
     }
 }

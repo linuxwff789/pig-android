@@ -183,5 +183,6 @@ jobs:
             dist/relay/pig-relay-android-arm64
             dist/relay/pig-relay-android-arm64.sha256
             scripts/install-termux.sh
+            scripts/install-dsh-termux.sh
             scripts/enable-external-apps.sh
           generate_release_notes: true
