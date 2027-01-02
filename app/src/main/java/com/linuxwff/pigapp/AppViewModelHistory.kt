@@ -68,7 +68,7 @@ internal fun AppViewModel.applySearchResults(event: JSONObject) {
 
 internal fun AppViewModel.doSwitch(path: String) {
     if (path == ui.sessionFile) return
-    if (!client.connected.value) {
+    if (client is RelayClient && !client.connected.value) {
         ui = ui.copy(
             status = if (ui.status == "switching") "" else ui.status,
             toast = str("backend.switchOffline", "未连接 relay，正在重连…"),
