@@ -1365,3 +1365,104 @@ elif args[:1] == ["acp"]:
 		t.Fatalf("unexpected agy init status: %+v", st)
 	}
 }
+
+func TestACPUsageUpdateEmitsLiveSpeedAndBgSessionDoneBroadcasts(t *testing.T) {
+	tmp := t.TempDir()
+	s := newSession("tok", tmp, filepath.Join(tmp, "ui"), filepath.Join(tmp, "sessions"), filepath.Join(tmp, "missing-pig"))
+	defer s.stop()
+	close(s.extReady)
+	s.install.finish()
+
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	s.conn, s.out, s.connGen = server, &connWriter{conn: server}, 1
+	reader := bufio.NewReader(client)
+
+	active := &agentProc{
+		backend:     backendAGY,
+		path:        "/tmp/active.jsonl",
+		activeTools: map[string]toolProgress{},
+		pendingUI:   map[string]json.RawMessage{},
+		widgets:     map[string]json.RawMessage{},
+		statuses:    map[string]json.RawMessage{},
+	}
+	b := &acpBridge{
+		session:      s,
+		agent:        active,
+		backend:      backendAGY,
+		turnActive:   true,
+		turnStartAt:  time.Now().Add(-2 * time.Second),
+		firstTokAt:   time.Now().Add(-1500 * time.Millisecond),
+		taskTracker:  newACPTaskTracker(),
+	}
+	s.agentMu.Lock()
+	s.active = active
+	s.agents[active.path] = active
+	s.agentMu.Unlock()
+
+	// 1) usage_update during an active turn must emit both stats_update and live model-speed.
+	go b.applyUsagePayload(json.RawMessage(`{"used":1200,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":900,"outputTokens":180}}}}`))
+	seenSpeed := false
+	_ = client.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for i := 0; i < 2; i++ {
+		line, err := reader.ReadBytes('\n')
+		if err != nil {
+			t.Fatalf("read frame %d: %v", i, err)
+		}
+		var m map[string]any
+		if json.Unmarshal(line, &m) == nil && m["type"] == "extension_ui_request" && m["statusKey"] == "model-speed" {
+			txt, _ := m["statusText"].(string)
+			if strings.Contains(txt, "tok/s") && strings.Contains(txt, "180 tok") {
+				seenSpeed = true
+			}
+		}
+	}
+	if !seenSpeed {
+		t.Fatalf("expected usage_update to emit live model-speed status")
+	}
+
+	// 2) emitPlanProgress marks planDone when all steps are done.
+	go b.emitPlanProgress("Plan", []acpPlanStep{{Text: "step 1", Status: "done"}})
+	for i := 0; i < 2; i++ {
+		_, err := reader.ReadBytes('\n')
+		if err != nil {
+			t.Fatalf("read plan frame %d: %v", i, err)
+		}
+	}
+	b.mu.Lock()
+	doneFlag := b.planDone
+	b.mu.Unlock()
+	if !doneFlag {
+		t.Fatalf("expected planDone=true when all steps are completed")
+	}
+
+	// 3) Inactive background agent finishing must broadcast relay_session_done.
+	bg := &agentProc{
+		backend:     backendDSH,
+		path:        "/tmp/bg-dsh.jsonl",
+		busy:        true,
+		activeTools: map[string]toolProgress{},
+		pendingUI:   map[string]json.RawMessage{},
+		widgets:     map[string]json.RawMessage{},
+		statuses:    map[string]json.RawMessage{},
+	}
+	s.agentMu.Lock()
+	s.agents[bg.path] = bg
+	s.agentMu.Unlock()
+	bg.trackFrame(s, []byte(`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"后台任务已经完成"}]}}`))
+	bg.trackFrame(s, []byte(`{"type":"agent_settled","aborted":false}`))
+
+	_ = client.SetReadDeadline(time.Now().Add(3 * time.Second))
+	line, err := reader.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("read relay_session_done: %v", err)
+	}
+	var doneEvt map[string]any
+	if err := json.Unmarshal(line, &doneEvt); err != nil {
+		t.Fatalf("unmarshal relay_session_done: %v", err)
+	}
+	if doneEvt["type"] != "relay_session_done" || doneEvt["backend"] != backendDSH || doneEvt["preview"] != "后台任务已经完成" {
+		t.Fatalf("unexpected relay_session_done event: %+v", doneEvt)
+	}
+}

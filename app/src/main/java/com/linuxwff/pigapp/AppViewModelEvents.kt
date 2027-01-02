@@ -446,6 +446,39 @@ internal fun AppViewModel.handle(event: JSONObject) {
             requestStats()
             refreshCommands(true)
         }
+        "relay_session_done" -> {
+            val backend = event.optString("backend").trim().lowercase()
+            val sessionPath = event.optString("sessionPath")
+            val summary = event.optString("preview").trim()
+            val busySet = event.optJSONArray("busyBackends").stringValues().toSet()
+            ui = ui.copy(busyBackends = busySet)
+            if (ui.notifyDone) {
+                val agentLabel = when (backend) {
+                    "agy" -> "AGY"
+                    "dsh" -> "DSH"
+                    else -> "PiG"
+                }
+                val sessionTitle = ui.sessions.firstOrNull { it.path == sessionPath }?.name
+                    ?.takeIf { it.isNotBlank() }
+                    ?: agentLabel
+                val body = preview(summary).ifBlank {
+                    str("notification.doneFallback", "本轮回复已完成")
+                }
+                if (!foreground) {
+                    notifications.notify(
+                        SessionNotifications.Kind.DONE,
+                        sessionPath.ifBlank { backend.ifBlank { "pig" } },
+                        str("notification.done", "回复完成") + " · " + sessionTitle,
+                        body,
+                    )
+                } else if (sessionPath.isBlank() || sessionPath != ui.sessionFile) {
+                    ui = ui.copy(
+                        toast = "$agentLabel ${str("notification.done", "回复完成")}：$body",
+                    )
+                }
+            }
+            requestSessions()
+        }
         "relay_resume" -> handleResumeEvent(event)
         "relay_tool" -> handleRelayTool(event)
         "relay_client_error" -> {
@@ -1049,10 +1082,17 @@ internal fun AppViewModel.handle(event: JSONObject) {
         "agent_start" -> {
             if (awaitingNewSession) return
             beginTurnIfNeeded()
+            val nextStatuses = ui.extensionStatuses.toMutableMap()
+            nextStatuses.remove("model-speed")
+            val planText = nextStatuses["plan"].orEmpty()
+            if (planText.contains("已完成") || planText.contains("Done", ignoreCase = true)) {
+                nextStatuses.remove("plan")
+            }
             ui = ui.copy(
                 busy = true,
                 status = "thinking",
                 turnStartedAt = System.currentTimeMillis(),
+                extensionStatuses = nextStatuses,
             )
             // A just-started pig is when the model list becomes readable
             // again after the relay restarted without an agent.
@@ -1078,6 +1118,7 @@ internal fun AppViewModel.handle(event: JSONObject) {
                 "$type streaming=${ui.streamingId ?: "-"} busy=${ui.busy}",
             )
             if (type == "agent_settled") finalizeTurnSummary()
+            val liveSnapshot = liveBuffer.toString().trim()
             ui = ui.copy(
                 busy = false,
                 status = "",
@@ -1094,11 +1135,27 @@ internal fun AppViewModel.handle(event: JSONObject) {
             refreshDataSources("agent_end")
             flushPendingReload()
             if (type == "agent_settled" && !event.optBoolean("aborted", false) && ui.notifyDone) {
-                val last = messages.lastOrNull { it.role == Role.ASSISTANT }?.text.orEmpty()
+                val last = liveSnapshot.ifBlank {
+                    messages.lastOrNull { it.role == Role.ASSISTANT }?.text.orEmpty()
+                }
+                val body = preview(last).ifBlank {
+                    str("notification.doneFallback", "本轮回复已完成")
+                }
+                val agentTag = when (ui.activeBackend) {
+                    "agy" -> "AGY"
+                    "dsh" -> "DSH"
+                    else -> ""
+                }
+                val title = buildString {
+                    append(str("notification.done", "回复完成"))
+                    if (agentTag.isNotBlank()) append(" · ").append(agentTag)
+                    val label = sessionLabel()
+                    if (label.isNotBlank()) append(" · ").append(label)
+                }
                 notifySession(
                     SessionNotifications.Kind.DONE,
-                    str("notification.done", "回复完成") + " · " + sessionLabel(),
-                    preview(last),
+                    title,
+                    body,
                 )
             }
             if (ui.pendingAgentRestart) {

@@ -403,4 +403,50 @@ class BackendSwitchTest {
         assertEquals("tester@example.com", st.account)
         assertEquals(8, st.modelCount)
     }
+
+    @Test
+    fun agentStartClearsStaleStatusAndBgSessionDoneNotifies() {
+        val relay = FakeRelay()
+        val vm = AppViewModel(app, relay)
+        vm.onForeground()
+
+        // Simulate stale completed plan & previous turn TPS in StatusBar.
+        relay.emit(
+            JSONObject()
+                .put("type", "extension_ui_request")
+                .put("method", "setStatus")
+                .put("statusKey", "plan")
+                .put("statusText", "📋 5/5 · 已完成"),
+        )
+        relay.emit(
+            JSONObject()
+                .put("type", "extension_ui_request")
+                .put("method", "setStatus")
+                .put("statusKey", "model-speed")
+                .put("statusText", "⏱ 70.5 tok/s · 9341 tok"),
+        )
+        idleUntil { vm.ui.extensionStatuses.containsKey("model-speed") }
+
+        // Starting a new turn must clear stale TPS and completed plan immediately.
+        relay.emit(JSONObject().put("type", "agent_start"))
+        idleUntil { vm.ui.busy && vm.ui.status == "thinking" }
+        assertTrue(!vm.ui.extensionStatuses.containsKey("model-speed"))
+        assertTrue(!vm.ui.extensionStatuses.containsKey("plan"))
+
+        // Background agent finishing while user is in foreground on another session triggers a toast.
+        relay.emit(
+            JSONObject()
+                .put("type", "relay_session_done")
+                .put("backend", "agy")
+                .put("sessionPath", "/tmp/other-agy.jsonl")
+                .put("preview", "任务全部完成")
+                .put("busyBackends", JSONArray()),
+        )
+        idleUntil { vm.ui.toast?.contains("任务全部完成") == true }
+        assertTrue(vm.ui.busyBackends.isEmpty())
+        assertEquals(
+            SessionNotifications.ChannelSlot.DONE,
+            SessionNotifications.Kind.DONE.channelSlot,
+        )
+    }
 }

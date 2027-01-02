@@ -98,6 +98,7 @@ type acpBridge struct {
 
 	// Streaming turn accumulator & queued prompts.
 	turnActive           bool
+	planDone             bool
 	turnSeq              int
 	turnStartAt          time.Time
 	stepStartAt          time.Time
@@ -473,6 +474,16 @@ func (b *acpBridge) emitPlanProgress(title string, steps []acpPlanStep) {
 	if len(steps) == 0 {
 		return
 	}
+	hasOpen := false
+	for _, st := range steps {
+		switch strings.ToLower(strings.TrimSpace(st.Status)) {
+		case "pending", "in_progress", "in-progress", "running", "active":
+			hasOpen = true
+		}
+	}
+	b.mu.Lock()
+	b.planDone = !hasOpen
+	b.mu.Unlock()
 	if jsonLine := buildPlanWidgetJSON(title, steps); jsonLine != "" {
 		b.emit(frame{
 			"type":            "extension_ui_request",
@@ -1374,7 +1385,36 @@ func (b *acpBridge) runOnePromptTurn(text string, images []acpPromptImage) (abor
 	supportsImg := b.supportsImages
 	ctx, cancel := context.WithCancel(context.Background())
 	b.cancelPrompt = cancel
+	clearOldPlan := b.planDone
+	if clearOldPlan {
+		b.planDone = false
+	}
 	b.mu.Unlock()
+
+	// Clear the previous turn's final TPS readout immediately so StatusBar
+	// never keeps showing a stale speed from an earlier turn; also clear a
+	// completed plan pill/card when a brand-new turn begins.
+	b.emit(frame{
+		"type":       "extension_ui_request",
+		"method":     "setStatus",
+		"statusKey":  "model-speed",
+		"statusText": "",
+	})
+	if clearOldPlan {
+		b.emit(frame{
+			"type":            "extension_ui_request",
+			"method":          "setWidget",
+			"widgetKey":       "plan",
+			"widgetPlacement": "aboveEditor",
+			"widgetLines":     []string{},
+		})
+		b.emit(frame{
+			"type":       "extension_ui_request",
+			"method":     "setStatus",
+			"statusKey":  "plan",
+			"statusText": "",
+		})
+	}
 
 	// Lazy materialization: only create the remote ACP session when the user
 	// actually sends a prompt, then apply any draft model/mode/thinking choices.
@@ -1810,6 +1850,31 @@ func (b *acpBridge) applyUsagePayload(raw json.RawMessage) {
 	if fallbackWin == 0 {
 		fallbackWin = defaultACPContextWindow(b.backend, b.currentModel.ID)
 	}
+	usageSpeedLine := ""
+	if b.turnActive && b.turnOutputTokens > 0 && !b.turnStartAt.IsZero() {
+		now := time.Now()
+		toolDur := b.turnToolDur
+		if !b.toolBusySince.IsZero() && now.After(b.toolBusySince) {
+			toolDur += now.Sub(b.toolBusySince)
+		}
+		llmDur := now.Sub(b.turnStartAt) - toolDur
+		if !b.firstTokAt.IsZero() && b.firstTokAt.After(b.turnStartAt) {
+			ttft := b.firstTokAt.Sub(b.turnStartAt)
+			if ttft > 0 && llmDur-ttft >= 400*time.Millisecond {
+				llmDur -= ttft
+			}
+		}
+		if b.activeGenDur >= 400*time.Millisecond && (llmDur <= 0 || llmDur > b.activeGenDur*3) {
+			llmDur = b.activeGenDur
+		}
+		if llmDur >= 300*time.Millisecond {
+			tps := float64(b.turnOutputTokens) * 1000.0 / float64(llmDur.Milliseconds())
+			usageSpeedLine = fmt.Sprintf("⏱ %s tok/s · %d tok", formatSpeedRate(tps), b.turnOutputTokens)
+		} else {
+			usageSpeedLine = fmt.Sprintf("⏱ %d tok", b.turnOutputTokens)
+		}
+		b.lastSpeedEmitAt = now
+	}
 	b.mu.Unlock()
 
 	if ctxWin > 0 && b.session != nil {
@@ -1829,6 +1894,14 @@ func (b *acpBridge) applyUsagePayload(raw json.RawMessage) {
 		"type": "stats_update",
 		"data": buildACPStatsFrame(stSnap, fallbackWin),
 	})
+	if usageSpeedLine != "" {
+		b.emit(frame{
+			"type":       "extension_ui_request",
+			"method":     "setStatus",
+			"statusKey":  "model-speed",
+			"statusText": usageSpeedLine,
+		})
+	}
 }
 
 func jsonInt64(m map[string]any, keys ...string) int64 {
@@ -1916,7 +1989,7 @@ func (b *acpBridge) recordStreamTokensLocked(delta string) string {
 	if b.firstTokAt.IsZero() {
 		b.firstTokAt = now
 	}
-	const maxStreamGap = 1500 * time.Millisecond
+	const maxStreamGap = 2500 * time.Millisecond
 	b.turnEstOutTokens += tok
 	if b.lastTokAt.IsZero() || now.Sub(b.lastTokAt) > maxStreamGap {
 		// Opening chunk of a burst arrives at elapsed=0ms; do not include its

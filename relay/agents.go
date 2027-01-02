@@ -32,6 +32,7 @@ type agentProc struct {
 	mu             sync.Mutex
 	streamText     strings.Builder
 	streamThinking strings.Builder
+	lastPreview    string
 	liveStatus     string
 	turnStartedAt  int64
 	activeTools    map[string]toolProgress
@@ -454,12 +455,14 @@ func (a *agentProc) trackFrame(s *session, payload []byte) {
 		Type    string `json:"type"`
 		Command string `json:"command"`
 		Success bool   `json:"success"`
+		Aborted bool   `json:"aborted"`
 		Data    struct {
 			SessionFile string          `json:"sessionFile"`
 			Attachment  json.RawMessage `json:"attachment"`
 		} `json:"data"`
 		Message struct {
-			Role string `json:"role"`
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
 		} `json:"message"`
 		AssistantMessageEvent struct {
 			Type  string `json:"type"`
@@ -518,6 +521,7 @@ func (a *agentProc) trackFrame(s *session, payload []byte) {
 	case "agent_start":
 		a.mu.Lock()
 		a.busy = true
+		a.lastPreview = ""
 		a.turnStartedAt = time.Now().UnixMilli()
 		a.liveStatus = "thinking"
 		a.mu.Unlock()
@@ -526,11 +530,31 @@ func (a *agentProc) trackFrame(s *session, payload []byte) {
 		a.busy = false
 		a.liveStatus = ""
 		a.turnStartedAt = 0
+		preview := strings.TrimSpace(a.lastPreview)
+		if preview == "" {
+			preview = previewFirstLine(a.streamText.String(), 160)
+		}
 		a.streamText.Reset()
 		a.streamThinking.Reset()
 		a.activeTools = map[string]toolProgress{}
 		a.mu.Unlock()
 		if !s.isActive(a) {
+			if head.Type == "agent_settled" && !head.Aborted {
+				backend := strings.TrimSpace(strings.ToLower(a.backend))
+				if backend == "" {
+					backend = backendPiG
+				}
+				path := s.agentPath(a)
+				go func(be, sp, pv string) {
+					_ = s.send(frame{
+						"type":         "relay_session_done",
+						"backend":      be,
+						"sessionPath":  sp,
+						"preview":      pv,
+						"busyBackends": s.busyBackends(),
+					})
+				}(backend, path, preview)
+			}
 			go s.reapAgent(a)
 		}
 	case "message_start":
@@ -560,7 +584,13 @@ func (a *agentProc) trackFrame(s *session, payload []byte) {
 		}
 	case "message_end":
 		if head.Message.Role == "assistant" {
+			extracted := extractMessagePreview(head.Message.Content)
 			a.mu.Lock()
+			if extracted != "" {
+				a.lastPreview = extracted
+			} else if p := previewFirstLine(a.streamText.String(), 160); p != "" {
+				a.lastPreview = p
+			}
 			a.streamText.Reset()
 			a.streamThinking.Reset()
 			a.mu.Unlock()
@@ -1401,4 +1431,41 @@ func (s *session) detach(conn net.Conn, gen uint64) {
 			s.stopAgent(a)
 		}
 	}()
+}
+
+func previewFirstLine(text string, maxRunes int) string {
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		r := []rune(trimmed)
+		if len(r) > maxRunes && maxRunes > 1 {
+			return string(r[:maxRunes-1]) + "…"
+		}
+		return trimmed
+	}
+	return ""
+}
+
+func extractMessagePreview(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil && strings.TrimSpace(s) != "" {
+		return previewFirstLine(s, 160)
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &blocks) == nil {
+		for _, b := range blocks {
+			if (b.Type == "" || b.Type == "text") && strings.TrimSpace(b.Text) != "" {
+				return previewFirstLine(b.Text, 160)
+			}
+		}
+	}
+	return ""
 }

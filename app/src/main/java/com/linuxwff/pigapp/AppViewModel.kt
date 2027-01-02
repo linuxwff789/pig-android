@@ -420,7 +420,22 @@ class AppViewModel @JvmOverloads constructor(
                     // stale extension UI around while the socket is down.
                     resetExtensionViews()
                 }
-                if (!connected) resetImageRequests()
+                if (!connected) {
+                    resetImageRequests()
+                    if (!foreground && ui.keepAlive && !client.isConnecting &&
+                        (ui.busy || ui.busyBackends.isNotEmpty())
+                    ) {
+                        viewModelScope.launch {
+                            delay(3_000)
+                            if (!foreground && ui.keepAlive &&
+                                !client.connected.value && !client.isConnecting &&
+                                (ui.busy || ui.busyBackends.isNotEmpty())
+                            ) {
+                                client.connect()
+                            }
+                        }
+                    }
+                }
             }
         }
         viewModelScope.launch {
@@ -454,7 +469,17 @@ class AppViewModel @JvmOverloads constructor(
                 // A foreground switch must not sit out the 30s background wait:
                 // waking early re-reads the cadence instead of keeping a stale one.
                 withTimeoutOrNull(interval) { pingWake.receive() }
-                if (!client.connected.value) continue
+                if (!client.connected.value) {
+                    // While running in the background with KeepAlive enabled,
+                    // reconnect the local relay socket if it dropped so done
+                    // notifications are still delivered without reopening the app.
+                    if (!foreground && ui.keepAlive && !client.isConnecting &&
+                        (ui.busy || ui.busyBackends.isNotEmpty())
+                    ) {
+                        client.connect()
+                    }
+                    continue
+                }
                 val now = System.currentTimeMillis()
                 // Judge a silent socket against the cadence that actually ran.
                 // Sleeping 30s in the background and then applying the 12s
@@ -1157,12 +1182,11 @@ class AppViewModel @JvmOverloads constructor(
         ui = ui.copy(notifySound = notifications.soundChoice())
     }
 
-    /** The channel settings page: custom sounds, vibration, importance. */
+    /** The app notification settings page: manage done/alerts channels, sound, banner & vibration. */
     fun openNotificationSettings() {
         val context = getApplication<Application>()
-        val intent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
             .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-            .putExtra(Settings.EXTRA_CHANNEL_ID, notifications.alertsChannelId())
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { context.startActivity(intent) }
     }

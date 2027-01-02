@@ -1001,27 +1001,20 @@ internal fun StatusBar(
     extensionStatuses: Map<String, String>,
     busy: Boolean = false,
 ) {
-    // Per-turn live activity steps (thinking / tool:... / writing / working)
-    // live inside the message list (TypingRow) so they stay readable and never
-    // crowd or flash past the TPS / mode / plan / tasks telemetry pill.
-    val isTurnStep = status.startsWith("tool:") ||
-        status in setOf("thinking", "writing", "working")
-    val systemActivity = if (isTurnStep) "" else formatActivityStatus(status)
-    // Keep StatusBar focused on mode, plan progress, and TPS rate; active
-    // background tasks & subagents are shown directly inside the streaming
-    // conversation and the collapsible tasks card rather than crowding StatusBar.
+    // Show live turn stage (thinking / writing / tool / working / compacting)
+    // in the top StatusBar alongside mode, plan progress, and live TPS.
+    val liveActivity = formatActivityStatus(status).ifBlank {
+        if (busy) packText("status.working", "运行中") else ""
+    }
+    // Keep StatusBar focused on live stage, mode, plan progress, and TPS rate;
+    // active background tasks live in the collapsible tasks card above composer.
     val orderedExtras = listOf("mode", "plan", "model-speed")
         .mapNotNull { key -> extensionStatuses[key]?.takeIf { it.isNotBlank() } } +
         extensionStatuses.entries
             .filter { (k, v) -> k !in setOf("mode", "plan", "tasks", "model-speed") && v.isNotBlank() }
             .map { it.value }
-    val extras = orderedExtras.filter { it != systemActivity }.distinct()
-    // Keep StatusBar stably visible while a turn is running even before the
-    // first TPS / plan / mode frame arrives, without flashing per-tool steps.
-    val head = systemActivity.ifBlank {
-        if (busy && extras.isEmpty()) packText("status.working", "运行中") else ""
-    }
-    val label = (listOf(head) + extras).filter { it.isNotBlank() }.joinToString(" · ")
+    val extras = orderedExtras.filter { it != liveActivity }.distinct()
+    val label = (listOf(liveActivity) + extras).filter { it.isNotBlank() }.joinToString(" · ")
     if (label.isBlank()) return
     val chrome = LocalUiPack.current.layout.chrome
     GlassSurface(
@@ -1037,7 +1030,7 @@ internal fun StatusBar(
             ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (systemActivity.isNotBlank()) {
+            if (liveActivity.isNotBlank()) {
                 ThinkingOrb(
                     color = packColor(chrome.statusSpinnerColor),
                     size = 14.dp,
