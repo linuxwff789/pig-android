@@ -403,7 +403,10 @@ class AppViewModel @JvmOverloads constructor(
         }
         viewModelScope.launch {
             client.connected.collect { connected ->
-                ui = ui.copy(connected = connected)
+                ui = ui.copy(
+                    connected = connected,
+                    status = if (!connected && ui.status == "switching") "" else ui.status,
+                )
                 if (connected) {
                     lastPongAt = System.currentTimeMillis()
                     syncUiLanguage()
@@ -3609,14 +3612,23 @@ class AppViewModel @JvmOverloads constructor(
         // - which is what applyDefaultModel() now waits for (see handleResponse).
     }
 
-    /** Switch the active agent backend (`pig`, `agy`, `dsh`) and start a fresh session on it. */
+    /** Switch the active agent backend (`pig`, `agy`, `dsh`). Any running turn on
+     *  the previous backend stays parked and keeps executing in the background. */
     fun selectBackend(id: String) {
         val target = id.trim().lowercase()
         if (target.isBlank()) return
-        if (ui.busy || ui.status == "compacting") {
+        if (ui.status == "compacting") {
             ui = ui.copy(
-                toast = str("backend.switchBusy", "当前还在输出，等结束再切换后端"),
+                toast = str("backend.switchCompacting", "正在压缩上下文，稍后再切换后端"),
             )
+            return
+        }
+        if (!client.connected.value) {
+            ui = ui.copy(
+                status = if (ui.status == "switching") "" else ui.status,
+                toast = str("backend.switchOffline", "未连接 relay，正在重连…"),
+            )
+            reconnect()
             return
         }
         val info = ui.backends.firstOrNull { it.id == target }
@@ -3627,10 +3639,11 @@ class AppViewModel @JvmOverloads constructor(
             )
             return
         }
-        if (target == ui.activeBackend && ui.sessionFile.isBlank() && messages.isEmpty()) {
+        if (target == ui.activeBackend && ui.status != "switching") {
             return
         }
         sessionEpoch++
+        val switchEpoch = sessionEpoch
         pendingSessionSettings.clear()
         drafts.remove(pendingDraftKey)
         saveDrafts(force = true)
@@ -3658,6 +3671,7 @@ class AppViewModel @JvmOverloads constructor(
         models = emptyList()
         ui = ui.copy(
             activeBackend = target,
+            error = null,
             readOnly = false,
             busy = false,
             streamingId = null,
@@ -3695,6 +3709,15 @@ class AppViewModel @JvmOverloads constructor(
                 .put("id", "backend-${nextId++}")
                 .put("backend", target),
         )
+        viewModelScope.launch {
+            delay(6_000)
+            if (sessionEpoch == switchEpoch && ui.status == "switching") {
+                ui = ui.copy(
+                    status = "",
+                    toast = str("backend.switchTimeout", "切换超时，请检查 relay 连接后重试"),
+                )
+            }
+        }
     }
 
     /** Toggle per-backend auto-approve (skip tool permission dialog on ACP backends). */

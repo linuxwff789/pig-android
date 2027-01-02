@@ -234,9 +234,18 @@ object RelayLauncher {
      */
     fun restart(context: Context, port: Int, token: String, cwd: String): String? {
         acquireTermuxWakeLock(context)
-        // The bracket in the pattern keeps pkill from matching this very
-        // shell, whose command line also contains the literal string.
-        val kill = "pkill -f \"pig-rela[y] --port $port\" >/dev/null 2>&1; sleep 0.5; "
+        // The bracket in the pattern keeps pkill/pgrep from matching this very
+        // shell, whose command line also contains the literal string. Wait until
+        // the old relay actually exits (up to 4s) before rebinding the port so
+        // the new instance never crashes with EADDRINUSE.
+        val kill =
+            "pkill -f \"pig-rela[y] --port $port\" >/dev/null 2>&1 || true; " +
+                "for i in 1 2 3 4 5 6 7 8; do " +
+                "pgrep -f \"pig-rela[y] --port $port\" >/dev/null 2>&1 || break; " +
+                "sleep 0.5; " +
+                "done; " +
+                "pkill -9 -f \"pig-rela[y] --port $port\" >/dev/null 2>&1 || true; " +
+                "sleep 0.2; "
         return runCommand(
             context = context,
             cwd = cwd,

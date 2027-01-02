@@ -196,6 +196,7 @@ internal fun AppViewModel.handle(event: JSONObject) {
             val backends = parseBackends(event.optJSONArray("backends"))
             val activeBackend = event.optString("activeBackend")
                 .ifBlank { ui.activeBackend.ifBlank { "pig" } }
+            val busyBackends = event.optJSONArray("busyBackends").stringValues().toSet()
             historyCursorRemote = historyBeforeRemote
             resetImageRequests()
             lastImageRepairAt = 0L
@@ -231,6 +232,8 @@ internal fun AppViewModel.handle(event: JSONObject) {
                 supportsBackends = supportsBackends,
                 backends = backends,
                 activeBackend = activeBackend,
+                busyBackends = busyBackends,
+                status = if (ui.status == "switching") "" else ui.status,
                 relayVersion = relayVersion,
                 pigVersion = event.optString("pigVersion").trim(),
                 pigPiVersion = event.optString("pigPiVersion").trim(),
@@ -350,10 +353,12 @@ internal fun AppViewModel.handle(event: JSONObject) {
             val list = parseBackends(event.optJSONArray("backends"))
             val active = event.optString("activeBackend")
                 .ifBlank { ui.activeBackend.ifBlank { "pig" } }
+            val busySet = event.optJSONArray("busyBackends").stringValues().toSet()
             ui = ui.copy(
                 supportsBackends = true,
                 backends = if (list.isNotEmpty()) list else ui.backends,
                 activeBackend = active,
+                busyBackends = busySet,
             )
         }
         "relay_backend_selected" -> {
@@ -361,13 +366,28 @@ internal fun AppViewModel.handle(event: JSONObject) {
             val active = event.optString("activeBackend")
                 .ifBlank { event.optString("backend", ui.activeBackend) }
                 .ifBlank { "pig" }
+            val sessionPath = event.optString("sessionPath")
+            val isBusy = event.optBoolean("busy", false)
+            val busySet = event.optJSONArray("busyBackends").stringValues().toSet()
+            if (sessionPath.isNotBlank()) {
+                desiredSessionPath = sessionPath
+                prefs.edit().putString("lastSessionFile", sessionPath).apply()
+            }
             ui = ui.copy(
                 supportsBackends = true,
                 backends = if (list.isNotEmpty()) list else ui.backends,
                 activeBackend = active,
+                busyBackends = busySet,
+                sessionFile = sessionPath,
+                busy = isBusy,
                 status = "",
+                historyLoading = sessionPath.isNotBlank() && messages.isEmpty(),
+                draftEpoch = ui.draftEpoch + 1,
             )
             requestState()
+            if (sessionPath.isNotBlank()) {
+                requestMessages()
+            }
             requestModels()
             requestSessions()
             requestStats()

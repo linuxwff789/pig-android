@@ -967,3 +967,194 @@ func TestACPTPSBurstRateAndTurnUsageCumulativeDedup(t *testing.T) {
 		t.Fatalf("unexpected task widget json: %s", wj)
 	}
 }
+
+func TestMultiAgentConcurrentRunAndSwitchWithoutBlocking(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not available")
+	}
+	tmp := t.TempDir()
+	mockAGY := filepath.Join(tmp, "mock-agy-busy")
+	agyScript := "#!" + py + `
+import json, sys, threading, time
+
+lock = threading.Lock()
+def send(obj):
+    with lock:
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
+
+def run_slow(rid):
+    send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-busy-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"AGY_PART_1 "}}}})
+    time.sleep(0.35)
+    send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-busy-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"AGY_PART_2"}}}})
+    send({"jsonrpc":"2.0","id":rid,"result":{"stopReason":"end_turn"}})
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req.get("id")
+    method = req.get("method")
+    if method == "initialize":
+        send({"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{},"close":{}}}}})
+    elif method == "session/new":
+        send({"jsonrpc":"2.0","id":rid,"result":{"sessionId":"agy-busy-1","models":{"currentModelId":"m1","availableModels":[{"modelId":"m1","name":"M1"}]}}})
+    elif method == "session/prompt":
+        threading.Thread(target=run_slow, args=(rid,), daemon=True).start()
+    elif method == "session/close":
+        send({"jsonrpc":"2.0","id":rid,"result":{}})
+`
+	if err := os.WriteFile(mockAGY, []byte(agyScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	mockPiG := filepath.Join(tmp, "mock-pig-concurrent")
+	pigScript := "#!" + py + `
+import json, sys
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req.get("id")
+    typ = req.get("type")
+    if typ == "get_available_models":
+        sys.stdout.write(json.dumps({"id":rid,"type":"response","command":typ,"success":True,"data":{"models":[{"provider":"eu","id":"deepseek-v4","name":"DeepSeek V4"}]}}) + "\n")
+    elif typ == "get_commands":
+        sys.stdout.write(json.dumps({"id":rid,"type":"response","command":typ,"success":True,"data":{"commands":[{"name":"provider-ui","description":"Providers"}]}}) + "\n")
+    else:
+        sys.stdout.write(json.dumps({"id":rid,"type":"response","command":typ,"success":True,"data":{}}) + "\n")
+    sys.stdout.flush()
+`
+	if err := os.WriteFile(mockPiG, []byte(pigScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	sessionsDir := filepath.Join(tmp, "agent", "sessions")
+	s := newSession("tok", tmp, filepath.Join(tmp, "ui"), sessionsDir, mockPiG)
+	defer s.stop()
+	close(s.extReady)
+	s.install.finish()
+	s.backends.mu.Lock()
+	s.backends.cfg.Commands[backendAGY] = mockAGY
+	s.backends.mu.Unlock()
+	_ = s.backends.setActiveBackend(backendAGY)
+
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	s.conn, s.out, s.connGen = server, &connWriter{conn: server}, 1
+	reader := bufio.NewReader(client)
+
+	readUntil := func(match func(map[string]any) bool) map[string]any {
+		deadline := time.Now().Add(6 * time.Second)
+		for time.Now().Before(deadline) {
+			_ = client.SetReadDeadline(deadline)
+			raw, err := reader.ReadBytes('\n')
+			if err != nil {
+				t.Fatalf("readUntil failed: %v", err)
+			}
+			var m map[string]any
+			if json.Unmarshal(raw, &m) == nil && match(m) {
+				return m
+			}
+		}
+		t.Fatal("readUntil timed out")
+		return nil
+	}
+
+	// 1. Start a slow AGY turn in background.
+	agyAgent, err := s.ensureAgent("", false)
+	if err != nil {
+		t.Fatalf("ensureAgent AGY: %v", err)
+	}
+	agyDone := make(chan struct{})
+	go func() {
+		agyAgent.acp.handlePrompt("p-agy", "prompt", "", "slow agy task", nil)
+		close(agyDone)
+	}()
+
+	// Wait until AGY is actively streaming.
+	_ = readUntil(func(m map[string]any) bool { return m["type"] == "message_update" })
+
+	// 2. While AGY is STILL busy, switch to PiG and query models + commands!
+	go func() {
+		s.handleClientLine([]byte(`{"type":"relay_backend_select","id":"sw-pig","backend":"pig"}`))
+		s.handleClientLine([]byte(`{"type":"get_available_models","id":"m-pig"}`))
+		s.handleClientLine([]byte(`{"type":"get_commands","id":"c-pig"}`))
+	}()
+
+	selPiG := readUntil(func(m map[string]any) bool { return m["type"] == "relay_backend_selected" && m["id"] == "sw-pig" })
+	if selPiG["backend"] != backendPiG {
+		t.Fatalf("expected switch to pig while AGY busy, got %+v", selPiG)
+	}
+	mResp := readUntil(func(m map[string]any) bool { return m["type"] == "response" && m["id"] == "m-pig" })
+	cResp := readUntil(func(m map[string]any) bool { return m["type"] == "response" && m["id"] == "c-pig" })
+	mData, _ := mResp["data"].(map[string]any)
+	cData, _ := cResp["data"].(map[string]any)
+	if len(mData["models"].([]any)) != 1 || len(cData["commands"].([]any)) != 1 {
+		t.Fatalf("expected PiG models & commands while AGY busy, got models=%+v cmds=%+v", mResp, cResp)
+	}
+
+	// 3. Switch back to AGY while PiG stays parked: should resume AGY session path!
+	go func() {
+		s.handleClientLine([]byte(`{"type":"relay_backend_select","id":"sw-agy","backend":"agy"}`))
+	}()
+	selAGY := readUntil(func(m map[string]any) bool { return m["type"] == "relay_backend_selected" && m["id"] == "sw-agy" })
+	if selAGY["sessionPath"] != agyAgent.acp.sessionFile {
+		t.Fatalf("expected switch back to AGY to restore sessionPath=%q, got %+v", agyAgent.acp.sessionFile, selAGY)
+	}
+	// Drain client socket while AGY finishes so net.Pipe writes don't block.
+	drainDone := make(chan struct{})
+	go func() {
+		defer close(drainDone)
+		for {
+			_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
+			raw, err := reader.ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			var m map[string]any
+			if json.Unmarshal(raw, &m) == nil && m["type"] == "agent_settled" {
+				return
+			}
+		}
+	}()
+	<-agyDone
+	<-drainDone
+
+	// Verify AGY finished cleanly in background and saved BOTH chunks.
+	msgs, err := scanMessages(agyAgent.acp.sessionFile, 0)
+	if err != nil {
+		t.Fatalf("scanMessages AGY: %v", err)
+	}
+	joined := fmt.Sprintf("%s", msgs)
+	if !strings.Contains(joined, "AGY_PART_1") || !strings.Contains(joined, "AGY_PART_2") {
+		t.Fatalf("expected AGY background turn to complete intact, got %s", joined)
+	}
+}
+
+func TestSwitchSessionCrossBackendUpdatesActiveBackend(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsDir := filepath.Join(tmp, "agent", "sessions")
+	agyFile := filepath.Join(sessionsDir, "acp-agy", "s1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(agyFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(agyFile, []byte(`{"type":"session","id":"s1","backend":"agy"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := newSession("tok", tmp, filepath.Join(tmp, "ui"), sessionsDir, filepath.Join(tmp, "missing-pig"))
+	defer s.stop()
+	close(s.extReady)
+	s.install.finish()
+
+	_ = s.backends.setActiveBackend(backendPiG)
+	s.switchTo(agyFile)
+	if got := s.currentBackend(); got != backendAGY {
+		t.Fatalf("expected switchTo(acp-agy) to update activeBackend to agy, got %q", got)
+	}
+}

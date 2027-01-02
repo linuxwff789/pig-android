@@ -292,6 +292,11 @@ func (s *session) handleAgentFrame(line []byte, typ string, id any, sessionPath 
 			desiredBackend = s.backends.activeBackend()
 		}
 
+		if s.lastBackendPath != nil {
+			s.acpPoolMu.Lock()
+			delete(s.lastBackendPath, desiredBackend)
+			s.acpPoolMu.Unlock()
+		}
 		// A session the user created and never wrote to is already empty:
 		// reuse its process only if it matches the desired backend.
 		if desiredBackend == backendPiG {
@@ -498,6 +503,7 @@ func (s *session) handleClientLine(line []byte) {
 			"id":            head.ID,
 			"backends":      s.listBackends(),
 			"activeBackend": s.currentBackend(),
+			"busyBackends":  s.busyBackends(),
 		})
 	case "relay_backend_select":
 		if !isValidBackendID(head.Backend) {
@@ -509,51 +515,48 @@ func (s *session) handleClientLine(line []byte) {
 			_ = s.backends.setActiveBackend(target)
 		}
 		a := s.activeAgent()
-		if a != nil && a.isBusy() {
-			_ = s.send(frame{"type": "relay_error", "id": head.ID, "message": "cannot switch backend while a turn is running"})
-			break
-		}
 		if a != nil && a.backendName() != target {
 			oldBackend := a.backendName()
 			oldPath := s.agentPath(a)
-			if oldPath != "" {
+			if oldPath != "" && s.lastBackendPath != nil {
 				s.acpPoolMu.Lock()
 				s.lastBackendPath[oldBackend] = oldPath
 				s.acpPoolMu.Unlock()
 			}
-			// Detach the previous agent without killing a shared ACP client or
-			// eagerly spawning a blank session for the new backend.
+			// Detach the previous agent's view and park it in s.agents (even
+			// while busy!) so PiG, AGY, and DSH stay open and run concurrently.
 			a.sendViewDetach()
-			if oldBackend == backendPiG {
-				s.stopAgent(a)
-			} else {
-				s.agentMu.Lock()
-				if s.active == a {
-					s.active = nil
-				}
-				s.agentMu.Unlock()
+			parkKey := oldPath
+			if parkKey == "" {
+				parkKey = agentDraftKey(oldBackend)
+			}
+			s.agentMu.Lock()
+			s.agents[parkKey] = a
+			if s.active == a {
+				s.active = nil
+				s.activePath = ""
+			}
+			s.agentMu.Unlock()
+		}
+		// Reuse a busy or parked agent for `target` so switching back resumes
+		// its live conversation seamlessly.
+		reused := s.parkedAgentForBackend(target)
+		var restorePath string
+		if reused == nil && s.lastBackendPath != nil {
+			s.acpPoolMu.Lock()
+			cand := s.lastBackendPath[target]
+			s.acpPoolMu.Unlock()
+			if cand != "" && sessionHasContent(cand) {
+				restorePath = cand
 			}
 		}
-		// Reuse an already-parked agent for `target` if one exists; otherwise
-		// stay in lazy standby (0 new subprocesses, 0 blank remote sessions).
-		var reused *agentProc
 		s.agentMu.Lock()
-		if s.active != nil && s.active.backendName() == target {
-			reused = s.active
-		} else {
-			for _, candidate := range s.agents {
-				if candidate != nil && candidate.backendName() == target {
-					reused = candidate
-					break
-				}
-			}
-		}
 		if reused != nil {
 			s.active = reused
 			s.activePath = reused.path
 		} else {
 			s.active = nil
-			s.activePath = ""
+			s.activePath = restorePath
 		}
 		s.agentMu.Unlock()
 		// PiG loads its providers, models, and extensions (e.g. /provider-ui)
@@ -562,15 +565,22 @@ func (s *session) handleClientLine(line []byte) {
 		// PiG so get_state/get_available_models/get_commands succeed immediately;
 		// ACP backends stay in lazy standby to avoid blank remote sessions.
 		if target == backendPiG && reused == nil {
-			_, _ = s.ensureAgent("", false)
+			reused, _ = s.ensureAgent(restorePath, restorePath != "")
 		}
+		activePath := s.activePathValue()
 		_ = s.send(frame{
 			"type":          "relay_backend_selected",
 			"id":            head.ID,
 			"backend":       target,
 			"activeBackend": target,
 			"backends":      s.listBackends(),
+			"sessionPath":   activePath,
+			"busy":          reused != nil && reused.isBusy(),
+			"busyBackends":  s.busyBackends(),
 		})
+		if reused != nil {
+			s.replayAgent(reused)
+		}
 	case "relay_image_get":
 		go s.sendImages(head.ID, head.Refs)
 	case "relay_search":
@@ -694,7 +704,7 @@ func (s *session) handleClientLine(line []byte) {
 			}
 		}
 		for path, a := range s.agents {
-			if path == "" || known[path] || sessionHasContent(path) {
+			if isDraftAgentKey(path) || known[path] || sessionHasContent(path) {
 				continue
 			}
 			sessions = append([]map[string]any{{

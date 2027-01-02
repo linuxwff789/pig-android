@@ -244,9 +244,17 @@ internal fun DrawerContent(
         }
 
         if (ui.supportsBackends && ui.backends.isNotEmpty()) {
+            val runningBackends = remember(ui.busyBackends, ui.sessions, ui.busy, ui.activeBackend) {
+                buildSet {
+                    addAll(ui.busyBackends)
+                    if (ui.busy && ui.activeBackend.isNotBlank()) add(ui.activeBackend)
+                    ui.sessions.forEach { if (it.busy && it.backend.isNotBlank()) add(it.backend) }
+                }
+            }
             BackendSwitcherBar(
                 backends = ui.backends,
                 activeBackend = ui.activeBackend,
+                busyBackends = runningBackends,
                 onSelect = { id ->
                     if (id != ui.activeBackend) {
                         vm.selectBackend(id)

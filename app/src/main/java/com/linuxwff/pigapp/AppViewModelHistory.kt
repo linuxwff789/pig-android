@@ -68,7 +68,16 @@ internal fun AppViewModel.applySearchResults(event: JSONObject) {
 
 internal fun AppViewModel.doSwitch(path: String) {
     if (path == ui.sessionFile) return
+    if (!client.connected.value) {
+        ui = ui.copy(
+            status = if (ui.status == "switching") "" else ui.status,
+            toast = str("backend.switchOffline", "未连接 relay，正在重连…"),
+        )
+        reconnect()
+        return
+    }
     sessionEpoch++
+    val switchEpoch = sessionEpoch
     resetImageRequests()
     lastImageRepairAt = 0L
     markVisited(path)
@@ -82,7 +91,11 @@ internal fun AppViewModel.doSwitch(path: String) {
     saveDrafts(force = true)
     toolPartialRaw.clear()
     resetTurnStats()
+    val targetBackend = ui.sessions.firstOrNull { it.path == path }?.backend
+        ?.takeIf { it.isNotBlank() }
+        ?: ui.activeBackend
     ui = ui.copy(
+        activeBackend = targetBackend,
         status = "switching",
         // Another conversation: the composer loads that session's draft.
         draftEpoch = ui.draftEpoch + 1,
@@ -93,14 +106,20 @@ internal fun AppViewModel.doSwitch(path: String) {
         dismissedWidgets = emptyMap(),
         usage = SessionUsage(),
     )
-    // The relay parks the current pig and attaches/reads the target
-    // session, so switching during a running turn is safe.
+    // The relay parks the current agent and attaches/reads the target
+    // session, so switching during a running turn (even across backends) is safe.
     client.send(
         JSONObject()
             .put("id", "switch-${nextId++}")
             .put("type", "switch_session")
             .put("sessionPath", path),
     )
+    viewModelScope.launch {
+        delay(6_000)
+        if (sessionEpoch == switchEpoch && ui.status == "switching") {
+            ui = ui.copy(status = "")
+        }
+    }
 }
 
 /** Move text typed into a conversation that had no session file onto the file

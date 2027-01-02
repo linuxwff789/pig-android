@@ -1184,7 +1184,7 @@ func (b *acpBridge) handleNewSession(id any) {
 		delete(b.session.agents, b.agent.path)
 	}
 	b.agent.path = ""
-	b.session.agents[""] = b.agent
+	b.session.agents[agentDraftKey(b.backend)] = b.agent
 	if b.session.active == b.agent {
 		b.session.activePath = ""
 	}

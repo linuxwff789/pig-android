@@ -978,6 +978,7 @@ internal fun BackendSwitcherBar(
     activeBackend: String,
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
+    busyBackends: Set<String> = emptySet(),
 ) {
     if (backends.isEmpty()) return
     val scheme = MaterialTheme.colorScheme
@@ -998,6 +999,7 @@ internal fun BackendSwitcherBar(
             backends.forEach { backend ->
                 val selected = backend.id == activeBackend
                 val enabled = backend.available
+                val isRunning = backend.id in busyBackends
                 val pillColor = when {
                     selected -> scheme.primary
                     else -> Color.Transparent
@@ -1008,6 +1010,8 @@ internal fun BackendSwitcherBar(
                     else -> scheme.onSurfaceVariant.copy(alpha = 0.5f)
                 }
                 val dotColor = when {
+                    selected && isRunning -> scheme.onPrimary
+                    isRunning -> scheme.primary
                     selected -> scheme.onPrimary
                     enabled -> scheme.tertiary
                     else -> scheme.onSurfaceVariant.copy(alpha = 0.35f)

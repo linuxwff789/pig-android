@@ -641,6 +641,22 @@ func (s *session) tagResponse(a *agentProc, payload []byte) []byte {
 	return out
 }
 
+// agentDraftKey returns the map key in s.agents for an agent whose session has
+// not yet been assigned a file path. PiG keeps "" for backward compatibility;
+// each ACP backend gets its own draft key so PiG, AGY, and DSH can stay open
+// simultaneously without overwriting each other.
+func agentDraftKey(backend string) string {
+	b := normalizeBackendID(backend)
+	if b == backendPiG {
+		return ""
+	}
+	return "\x00draft:" + b
+}
+
+func isDraftAgentKey(path string) bool {
+	return path == "" || strings.HasPrefix(path, "\x00")
+}
+
 func (s *session) mapAgentPath(a *agentProc, path string) {
 	if path == "" {
 		return
@@ -649,6 +665,10 @@ func (s *session) mapAgentPath(a *agentProc, path string) {
 	old := a.path
 	if old != "" && old != path && s.agents[old] == a {
 		delete(s.agents, old)
+	}
+	dk := agentDraftKey(a.backendName())
+	if s.agents[dk] == a {
+		delete(s.agents, dk)
 	}
 	if s.agents[""] == a {
 		delete(s.agents, "")
@@ -659,6 +679,11 @@ func (s *session) mapAgentPath(a *agentProc, path string) {
 		s.activePath = path
 	}
 	s.agentMu.Unlock()
+	if s.lastBackendPath != nil {
+		s.acpPoolMu.Lock()
+		s.lastBackendPath[a.backendName()] = path
+		s.acpPoolMu.Unlock()
+	}
 }
 
 // secretSystemPrompt explains the placeholders the agent extension puts into
@@ -818,6 +843,10 @@ func (s *session) startAgentForBackend(backend, path string, load bool) (*agentP
 		if a.path != "" && s.agents[a.path] == a {
 			delete(s.agents, a.path)
 		}
+		dk := agentDraftKey(a.backendName())
+		if s.agents[dk] == a {
+			delete(s.agents, dk)
+		}
 		if s.agents[""] == a {
 			delete(s.agents, "")
 		}
@@ -892,15 +921,19 @@ func (s *session) ensureAgent(path string, load bool) (*agentProc, error) {
 	if keyPath == "" {
 		keyPath = path
 	}
+	mapKey := keyPath
+	if mapKey == "" {
+		mapKey = agentDraftKey(a.backendName())
+	}
 	s.agentMu.Lock()
 	old := s.active
 	if keyPath == "" {
-		if stale := s.agents[""]; stale != nil && stale != a {
-			delete(s.agents, "")
+		if stale := s.agents[mapKey]; stale != nil && stale != a && !stale.isBusy() {
+			delete(s.agents, mapKey)
 			go stale.stopProc()
 		}
 	}
-	s.agents[keyPath] = a
+	s.agents[mapKey] = a
 	s.active = a
 	s.activePath = keyPath
 	s.agentMu.Unlock()
@@ -917,6 +950,10 @@ func (s *session) stopAgent(a *agentProc) {
 	s.agentMu.Lock()
 	if a.path != "" && s.agents[a.path] == a {
 		delete(s.agents, a.path)
+	}
+	dk := agentDraftKey(a.backendName())
+	if s.agents[dk] == a {
+		delete(s.agents, dk)
 	}
 	if s.agents[""] == a {
 		delete(s.agents, "")
@@ -943,7 +980,7 @@ func (s *session) stopEmptyParked() {
 	s.agentMu.Lock()
 	var stale []*agentProc
 	for path, a := range s.agents {
-		if a == s.active || path == "" || a.isBusy() || sessionHasContent(path) {
+		if a == s.active || isDraftAgentKey(path) || a.isBusy() || sessionHasContent(path) {
 			continue
 		}
 		delete(s.agents, path)
@@ -962,7 +999,10 @@ func (s *session) promoteEmptyParked() *agentProc {
 	s.agentMu.Lock()
 	var toStop *agentProc
 	for path, a := range s.agents {
-		if a == s.active || a.isBusy() || path == "" || sessionHasContent(path) {
+		if a == s.active || a.isBusy() || isDraftAgentKey(path) || sessionHasContent(path) {
+			continue
+		}
+		if a.backendName() != backendPiG {
 			continue
 		}
 		delete(s.agents, path)
@@ -989,23 +1029,105 @@ func (s *session) promoteEmptyParked() *agentProc {
 	return nil
 }
 
+// parkedAgentForBackend finds the best already-running/parked agent for a
+// backend: a busy agent first, then its last active session path, then any
+// parked agent of that backend (preferring one with a session file).
+func (s *session) parkedAgentForBackend(backend string) *agentProc {
+	target := normalizeBackendID(backend)
+	var lastPath string
+	if s.lastBackendPath != nil {
+		s.acpPoolMu.Lock()
+		lastPath = s.lastBackendPath[target]
+		s.acpPoolMu.Unlock()
+	}
+	s.agentMu.Lock()
+	defer s.agentMu.Unlock()
+	if s.active != nil && s.active.backendName() == target && s.active.isBusy() {
+		return s.active
+	}
+	for _, a := range s.agents {
+		if a != nil && a.backendName() == target && a.isBusy() {
+			return a
+		}
+	}
+	if lastPath != "" {
+		if a := s.agents[lastPath]; a != nil && a.backendName() == target {
+			return a
+		}
+	}
+	if s.active != nil && s.active.backendName() == target {
+		return s.active
+	}
+	var fallback *agentProc
+	for k, a := range s.agents {
+		if a == nil || a.backendName() != target {
+			continue
+		}
+		if !isDraftAgentKey(k) {
+			return a
+		}
+		fallback = a
+	}
+	return fallback
+}
+
+// busyBackends returns the sorted list of backend ids that currently have at
+// least one running turn (active or parked in background).
+func (s *session) busyBackends() []string {
+	seen := map[string]bool{}
+	s.agentMu.Lock()
+	if s.active != nil && s.active.isBusy() {
+		seen[s.active.backendName()] = true
+	}
+	for _, a := range s.agents {
+		if a != nil && a.isBusy() {
+			seen[a.backendName()] = true
+		}
+	}
+	s.agentMu.Unlock()
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for b := range seen {
+		out = append(out, b)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // switchTo makes path active, reusing a parked agent when it exists. Idle
-// agents of the previous session are stopped; history sessions stay read-only.
-// An agent whose session was never written to disk (a new conversation the user
-// switched away from without sending anything) is parked instead: it is the
-// only copy of that session.
+// same-backend agents of the previous session are stopped; busy agents and
+// agents belonging to another backend stay parked so PiG/AGY/DSH can run
+// concurrently.
 func (s *session) switchTo(path string) *agentProc {
+	targetBackend := backendForSessionPath(path)
+	if path != "" && s.backends != nil {
+		_ = s.backends.setActiveBackend(targetBackend)
+	}
 	s.agentMu.Lock()
 	old := s.active
 	a := s.agents[path]
 	s.active = a
 	s.activePath = path
 	s.agentMu.Unlock()
+	if path != "" && s.lastBackendPath != nil {
+		s.acpPoolMu.Lock()
+		s.lastBackendPath[targetBackend] = path
+		s.acpPoolMu.Unlock()
+	}
 	if old != nil && old != a {
+		oldBackend := old.backendName()
+		oldPath := s.agentPath(old)
+		if oldPath != "" && s.lastBackendPath != nil {
+			s.acpPoolMu.Lock()
+			s.lastBackendPath[oldBackend] = oldPath
+			s.acpPoolMu.Unlock()
+		}
 		// The app is leaving this session's view attachment behind; the
 		// carrier allows one per connection, and a busy parked pig comes back.
 		old.sendViewDetach()
-		if !old.isBusy() && sessionHasContent(s.agentPath(old)) {
+		if !old.isBusy() && oldBackend == targetBackend && sessionHasContent(oldPath) {
 			s.stopAgent(old)
 		}
 	}
@@ -1146,6 +1268,7 @@ func (s *session) attach(conn net.Conn) (*connWriter, uint64, error) {
 		"pigCompatVersion": pigCompatVersion,
 		"backends":         s.listBackends(),
 		"activeBackend":    s.currentBackend(),
+		"busyBackends":     s.busyBackends(),
 	})
 	// What the relay said before this client existed: a failed extension
 	// build, a pig crash, a refused payload. Without this the app only saw

@@ -747,6 +747,8 @@ data class AppUiState(
     val supportsBackends: Boolean = false,
     val backends: List<BackendInfo> = emptyList(),
     val activeBackend: String = "pig",
+    /** Backends currently running a turn (active or parked in background). */
+    val busyBackends: Set<String> = emptySet(),
     val marketPlugins: List<MarketPlugin> = emptyList(),
     val marketLoaded: Boolean = false,
     val marketLoading: Boolean = false,
