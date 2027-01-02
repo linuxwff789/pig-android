@@ -192,13 +192,13 @@ class BackendSwitchTest {
         assertEquals(agySession.path, forkReq!!.optString("path"))
 
         val diffMeta = JSONObject().put("details", JSONObject().put("diff", "--- a/foo.go\n+++ b/foo.go\n@@ -1,1 +1,1 @@\n-old\n+new")).toString()
-        val pres = presentTool(
-            tool = "edit_file",
+        val pres = toolPresentation(
+            name = "edit_file",
             argsJson = """{"path":"foo.go"}""",
             result = "",
             detailsJson = diffMeta,
             isError = false,
-            text = { _, fb -> fb },
+            running = false,
         )
         assertTrue(pres.diff.contains("+new"))
         assertTrue(pres.metrics.contains("+1"))
