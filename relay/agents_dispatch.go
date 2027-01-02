@@ -417,6 +417,7 @@ func (s *session) handleClientLine(line []byte) {
 		Provider    string         `json:"provider"`
 		Model       string         `json:"model"`
 		Backend     string         `json:"backend"`
+		Action      string         `json:"action"`
 		AutoApprove *bool          `json:"autoApprove"`
 		Command     *string        `json:"command"`
 		Window      *int           `json:"contextWindow"`
@@ -507,6 +508,8 @@ func (s *session) handleClientLine(line []byte) {
 		})
 	case "relay_backend_usage":
 		go s.sendBackendUsage(head.ID, head.Backend, head.Force)
+	case "relay_backend_init":
+		go s.sendBackendInit(head.ID, head.Backend, head.Action)
 	case "relay_backend_select":
 		if !isValidBackendID(head.Backend) {
 			_ = s.send(frame{"type": "relay_error", "id": head.ID, "message": "unknown backend: " + head.Backend})

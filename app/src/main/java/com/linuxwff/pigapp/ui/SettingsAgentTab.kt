@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.linuxwff.pigapp.AgyInitState
 import com.linuxwff.pigapp.AgyUsageBucket
 import com.linuxwff.pigapp.AgyUsageState
 import com.linuxwff.pigapp.AppUiState
@@ -732,8 +733,13 @@ private fun ACPAgentSettingsPane(
         ui.sessions.count { it.backend == info.id }
     }
     LaunchedEffect(isAgy, info.available, ui.connected) {
-        if (isAgy && info.available && ui.connected && ui.agyUsage == null && !ui.agyUsageLoading) {
-            vm.requestAgyUsage(force = false)
+        if (isAgy && ui.connected) {
+            if (ui.agyInit == null && !ui.agyInitBusy) {
+                vm.requestAgyInitStatus()
+            }
+            if (info.available && ui.agyUsage == null && !ui.agyUsageLoading) {
+                vm.requestAgyUsage(force = false)
+            }
         }
     }
     val capabilities = remember(info.id, info.supportsImages) {
@@ -762,7 +768,11 @@ private fun ACPAgentSettingsPane(
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            info.name,
+                            if (isAgy && !ui.agyInit?.version.isNullOrBlank()) {
+                                "${info.name} v${ui.agyInit!!.version}"
+                            } else {
+                                info.name
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = scheme.onSurface,
@@ -823,6 +833,20 @@ private fun ACPAgentSettingsPane(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+
+        // AGY initialization & environment setup card
+        if (isAgy) {
+            AgyInitCard(
+                state = ui.agyInit,
+                busy = ui.agyInitBusy,
+                error = ui.agyInitError,
+                connected = ui.connected,
+                onCheck = vm::requestAgyInitStatus,
+                onInit = vm::runAgyInit,
+                onLogin = vm::openAgyLoginInTermux,
+                onUpdate = vm::runAgyUpdate,
+            )
         }
 
         // AGY account quota usage card
@@ -929,6 +953,199 @@ private fun ACPAgentSettingsPane(
                 actionLabel = packText("settings.restartAction", "重启"),
                 enabled = ui.connected && isActive && !ui.busy,
                 onClick = vm::restartAgentNow,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AgyInitCard(
+    state: AgyInitState?,
+    busy: Boolean,
+    error: String?,
+    connected: Boolean,
+    onCheck: () -> Unit,
+    onInit: () -> Unit,
+    onLogin: () -> Unit,
+    onUpdate: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val allReady = state != null &&
+        state.installed &&
+        state.signedIn &&
+        state.workspaceTrusted &&
+        state.chineseRuleReady &&
+        state.metadataReady
+    SettingsGroupCard(title = packText("backend.agyInitTitle", "AGY 初始化与环境")) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SettingsIconBadge(
+                icon = Icons.Default.Build,
+                tint = if (allReady) scheme.tertiary else scheme.primary,
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (allReady) {
+                        packText("backend.agyReady", "环境已就绪")
+                    } else {
+                        packText("backend.agyInitHeader", "一键初始化 AGY 环境")
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = scheme.onSurface,
+                )
+                Text(
+                    when {
+                        busy -> packText("backend.agyInitWorking", "正在执行环境检测 / 初始化…")
+                        state == null -> packText("backend.agyInitHint", "配置 PATH、信任工作区、中文规则并预热模型列表")
+                        !state.installed -> packText("backend.agyNotInstalled", "未找到 agy，请先在 Termux 安装 Antigravity CLI")
+                        !state.signedIn -> packText("backend.agyNotSignedIn", "尚未登录 Google 账号，点击下方「登录账号」授权")
+                        state.account.isNotBlank() -> state.account
+                        else -> packText("backend.agySignedIn", "AGY 账号已登录")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (state != null && (!state.installed || !state.signedIn)) {
+                        scheme.error
+                    } else {
+                        scheme.onSurfaceVariant
+                    },
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            SettingsPillButton(
+                label = if (busy) {
+                    packText("backend.agyInitBusy", "处理中…")
+                } else {
+                    packText("backend.agyInitBtn", "一键初始化")
+                },
+                enabled = connected && !busy,
+                filled = !allReady,
+                onClick = onInit,
+            )
+        }
+
+        if (busy) {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(CircleShape),
+                color = scheme.primary,
+                trackColor = scheme.surfaceVariant,
+            )
+        }
+
+        if (state != null) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                SettingsStatusPill(
+                    label = if (state.installed) {
+                        if (state.version.isNotBlank()) "CLI v${state.version}" else "CLI 已安装"
+                    } else {
+                        "CLI 未安装"
+                    },
+                    color = if (state.installed) scheme.tertiary else scheme.error,
+                    dot = true,
+                )
+                SettingsStatusPill(
+                    label = if (state.signedIn) "已登录" else "未登录",
+                    color = if (state.signedIn) scheme.tertiary else scheme.error,
+                    dot = true,
+                )
+                SettingsStatusPill(
+                    label = if (state.workspaceTrusted) "工作区已信任" else "待信任工作区",
+                    color = if (state.workspaceTrusted) scheme.tertiary else scheme.secondary,
+                    dot = true,
+                )
+                SettingsStatusPill(
+                    label = if (state.chineseRuleReady) "中文思考已配" else "未配中文规则",
+                    color = if (state.chineseRuleReady) scheme.tertiary else scheme.secondary,
+                    dot = true,
+                )
+                SettingsStatusPill(
+                    label = if (state.metadataReady) "${state.modelCount} 个模型" else "模型待预热",
+                    color = if (state.metadataReady) scheme.primary else scheme.secondary,
+                    dot = true,
+                )
+            }
+        }
+
+        if (!error.isNullOrBlank()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(scheme.error.copy(alpha = 0.10f))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                androidx.compose.material3.Icon(
+                    Icons.Default.Warning,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp),
+                    tint = scheme.error,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    error,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.error,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        if (state != null && state.steps.isNotEmpty()) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(scheme.surfaceVariant.copy(alpha = 0.35f))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                state.steps.forEach { step ->
+                    Text(
+                        step,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (step.startsWith("⚠")) scheme.secondary else scheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        SettingsInlineDivider()
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SettingsPillButton(
+                label = if (state?.signedIn == true) {
+                    packText("backend.agyRelogin", "重新登录")
+                } else {
+                    packText("backend.agyLogin", "登录账号")
+                },
+                enabled = !busy,
+                filled = state?.signedIn == false,
+                onClick = onLogin,
+            )
+            SettingsPillButton(
+                label = packText("backend.agyCheck", "重新检测"),
+                enabled = connected && !busy,
+                filled = false,
+                onClick = onCheck,
+            )
+            SettingsPillButton(
+                label = packText("backend.agyUpdate", "更新 CLI"),
+                enabled = connected && !busy && (state?.installed != false),
+                filled = false,
+                onClick = onUpdate,
             )
         }
     }

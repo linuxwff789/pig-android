@@ -1295,3 +1295,73 @@ func TestReplayAgentSyncsThinkingStatusStartedAtAndToolArgs(t *testing.T) {
 		t.Fatalf("missing replay frames: resume=%v tool=%v plan=%v", sawResume, sawTool, sawPlan)
 	}
 }
+
+func TestAGYInitStatusAndWorkspaceTrust(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not available")
+	}
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	mockAGY := filepath.Join(tmp, "mock-agy-init")
+	script := "#!" + py + `
+import json, sys
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("1.6.7")
+elif args == ["login", "--status"]:
+    print("Signed in as tester@example.com (Google OAuth).")
+elif args[:1] == ["install"]:
+    print("installed ok")
+elif args[:1] == ["acp"]:
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        req = json.loads(line)
+        rid = req.get("id")
+        m = req.get("method")
+        if m == "initialize":
+            print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{},"close":{}}}}}), flush=True)
+        elif m == "session/new":
+            print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"sessionId":"init-s1","models":{"currentModelId":"gemini-4-neon","availableModels":[{"modelId":"gemini-4-neon","name":"Gemini Neon"}]}}}), flush=True)
+        elif m == "session/close":
+            print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{}}), flush=True)
+`
+	if err := os.WriteFile(mockAGY, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	sessionsDir := filepath.Join(tmp, "agent", "sessions")
+	s := newSession("tok", tmp, filepath.Join(tmp, "ui"), sessionsDir, filepath.Join(tmp, "missing-pig"))
+	defer s.stop()
+	close(s.extReady)
+	s.install.finish()
+	s.backends.mu.Lock()
+	s.backends.cfg.Commands[backendAGY] = mockAGY
+	s.backends.mu.Unlock()
+
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	s.conn, s.out, s.connGen = server, &connWriter{conn: server}, 1
+	reader := bufio.NewReader(client)
+
+	go s.handleClientLine([]byte(`{"type":"relay_backend_init","id":"init1","backend":"agy","action":"init"}`))
+	_ = client.SetReadDeadline(time.Now().Add(10 * time.Second))
+	line, err := reader.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("read relay_backend_init: %v", err)
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(line, &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	st, _ := resp["status"].(map[string]any)
+	if resp["type"] != "relay_backend_init" || st == nil {
+		t.Fatalf("unexpected resp: %+v", resp)
+	}
+	if st["installed"] != true || st["signedIn"] != true || st["account"] != "tester@example.com" || st["workspaceTrusted"] != true || st["chineseRuleReady"] != true {
+		t.Fatalf("unexpected agy init status: %+v", st)
+	}
+}

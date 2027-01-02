@@ -3817,6 +3817,50 @@ class AppViewModel @JvmOverloads constructor(
         )
     }
 
+    /** Inspect AGY installation/auth/workspace readiness (`action=status`). */
+    fun requestAgyInitStatus() = sendAgyInitAction("status")
+
+    /** Run one-tap AGY initialization (`agy install`, trust workspace, Chinese rule, warm models). */
+    fun runAgyInit() = sendAgyInitAction("init")
+
+    /** Run `agy update` via relay and re-check status. */
+    fun runAgyUpdate() = sendAgyInitAction("update")
+
+    private fun sendAgyInitAction(action: String) {
+        if (client is RelayClient && !client.connected.value) {
+            ui = ui.copy(
+                agyInitBusy = false,
+                agyInitError = str("backend.initOffline", "未连接 relay，无法初始化 AGY"),
+            )
+            return
+        }
+        ui = ui.copy(agyInitBusy = true, agyInitError = null)
+        client.send(
+            JSONObject()
+                .put("type", "relay_backend_init")
+                .put("id", "init-${nextId++}")
+                .put("backend", "agy")
+                .put("action", action),
+        )
+    }
+
+    /** Launch `agy login` in foreground Termux so the user can complete OAuth sign-in. */
+    fun openAgyLoginInTermux() {
+        val ctx = getApplication<Application>()
+        val agyBin = ui.backends.firstOrNull { it.id == "agy" }?.command.orEmpty().ifBlank { "agy" }
+        val err = RelayLauncher.loginAgy(ctx, cwd, agyBin)
+        if (err != null) {
+            ui = ui.copy(
+                agyInitError = err,
+                toast = err,
+            )
+        } else {
+            ui = ui.copy(
+                toast = str("backend.agyLoginOpened", "已在 Termux 打开 agy login，完成授权后返回点「检测」或「一键初始化」"),
+            )
+        }
+    }
+
     /** Switch ACP session mode (e.g. AGY `default`, `accept-edits`, `plan`). */
     fun setAgentMode(modeId: String) {
         val target = modeId.trim()

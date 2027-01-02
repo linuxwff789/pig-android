@@ -364,6 +364,35 @@ internal fun AppViewModel.handle(event: JSONObject) {
                 busyBackends = busySet,
             )
         }
+        "relay_backend_init" -> {
+            val backend = event.optString("backend", "agy").lowercase()
+            if (backend == "agy") {
+                val action = event.optString("action", "status")
+                val err = event.optString("error").trim()
+                val statusObj = event.optJSONObject("status")
+                val parsed = statusObj?.let { parseAgyInitStatus(it) }
+                ui = ui.copy(
+                    agyInit = parsed ?: ui.agyInit,
+                    agyInitBusy = false,
+                    agyInitError = err.takeIf { it.isNotBlank() },
+                    toast = when {
+                        err.isNotBlank() && action != "status" -> err
+                        action == "init" && parsed?.signedIn == true ->
+                            str("backend.agyInitDone", "AGY 初始化完成")
+                        action == "update" ->
+                            str("backend.agyUpdateDone", "AGY 更新检查完成")
+                        else -> ui.toast
+                    },
+                )
+                if (action == "init" || action == "update") {
+                    refreshBackends()
+                    if (parsed?.signedIn == true) {
+                        requestSessions(force = true)
+                        requestAgyUsage(force = false)
+                    }
+                }
+            }
+        }
         "relay_backend_usage" -> {
             val backend = event.optString("backend", "agy").lowercase()
             if (backend == "agy") {
@@ -466,6 +495,14 @@ internal fun AppViewModel.handle(event: JSONObject) {
                         "需要新版 relay 才能管理供应商：重装 Termux 组件后重启 relay",
                     ),
                     providerMessageError = true,
+                )
+            } else if (message.contains("relay_backend_init")) {
+                ui = ui.copy(
+                    agyInitBusy = false,
+                    agyInitError = str(
+                        "backend.initNeedRelay",
+                        "需要新版 relay 才能执行 AGY 初始化，请更新并重启 relay",
+                    ),
                 )
             } else if (message.contains("relay_backend_usage")) {
                 ui = ui.copy(
@@ -2017,5 +2054,27 @@ internal fun parseAgyUsage(obj: JSONObject): AgyUsageState {
         groups = groups,
         rawText = obj.optString("rawText"),
         fetchedAt = obj.optLong("fetchedAt", 0L),
+    )
+}
+
+internal fun parseAgyInitStatus(obj: JSONObject): AgyInitState {
+    val steps = mutableListOf<String>()
+    obj.optJSONArray("steps")?.let { arr ->
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i).trim()
+            if (s.isNotEmpty()) steps += s
+        }
+    }
+    return AgyInitState(
+        installed = obj.optBoolean("installed", false),
+        binaryPath = obj.optString("binaryPath"),
+        version = obj.optString("version"),
+        signedIn = obj.optBoolean("signedIn", false),
+        account = obj.optString("account"),
+        workspaceTrusted = obj.optBoolean("workspaceTrusted", false),
+        chineseRuleReady = obj.optBoolean("chineseRuleReady", false),
+        metadataReady = obj.optBoolean("metadataReady", false),
+        modelCount = obj.optInt("modelCount", 0),
+        steps = steps,
     )
 }

@@ -294,6 +294,21 @@ object RelayLauncher {
         )
     }
 
+    /** Opens Termux in the foreground to run `agy login` for OAuth sign-in. */
+    fun loginAgy(context: Context, cwd: String, command: String = "agy"): String? {
+        val bin = command.trim().ifBlank { "agy" }
+        val script = "${shellQuote(bin)} login; echo ''; echo '登录完成后可切回 Pig App 点击刷新状态'; read -r _"
+        return runCommand(
+            context = context,
+            cwd = cwd,
+            command = script,
+            kind = RunCommandReceiver.KIND_BOOTSTRAP,
+            requestCode = RunCommandReceiver.REQUEST_BOOTSTRAP,
+            label = "AGY login",
+            background = false,
+        )
+    }
+
     private fun relayCommand(port: Int, token: String, cwd: String): String =
         "exec \"$RELAY_BIN\" --port $port --token ${shellQuote(token)} --cwd ${shellQuote(cwd)}"
 
@@ -321,6 +336,7 @@ object RelayLauncher {
         kind: String,
         requestCode: Int,
         label: String,
+        background: Boolean = true,
     ): String? {
         if (!hasPermission(context)) {
             return AppViewModel.packString("relay.noPermission", "没有 Termux RUN_COMMAND 权限")
@@ -334,7 +350,7 @@ object RelayLauncher {
             putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/sh")
             putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("-c", command))
             putExtra("com.termux.RUN_COMMAND_WORKDIR", cwd)
-            putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
+            putExtra("com.termux.RUN_COMMAND_BACKGROUND", background)
             putExtra("com.termux.RUN_COMMAND_COMMAND_LABEL", label)
             putExtra(
                 "com.termux.RUN_COMMAND_PENDING_INTENT",

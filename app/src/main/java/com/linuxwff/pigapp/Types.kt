@@ -753,6 +753,10 @@ data class AppUiState(
     val agyUsage: AgyUsageState? = null,
     val agyUsageLoading: Boolean = false,
     val agyUsageError: String? = null,
+    /** AGY environment / auth / initialization status via `relay_backend_init`. */
+    val agyInit: AgyInitState? = null,
+    val agyInitBusy: Boolean = false,
+    val agyInitError: String? = null,
     val marketPlugins: List<MarketPlugin> = emptyList(),
     val marketLoaded: Boolean = false,
     val marketLoading: Boolean = false,
@@ -924,4 +928,17 @@ data class AgyUsageState(
     val groups: List<AgyUsageGroup> = emptyList(),
     val rawText: String = "",
     val fetchedAt: Long = 0L,
+)
+
+data class AgyInitState(
+    val installed: Boolean = false,
+    val binaryPath: String = "",
+    val version: String = "",
+    val signedIn: Boolean = false,
+    val account: String = "",
+    val workspaceTrusted: Boolean = false,
+    val chineseRuleReady: Boolean = false,
+    val metadataReady: Boolean = false,
+    val modelCount: Int = 0,
+    val steps: List<String> = emptyList(),
 )

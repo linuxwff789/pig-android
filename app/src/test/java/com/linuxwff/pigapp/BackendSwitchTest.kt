@@ -363,4 +363,44 @@ class BackendSwitchTest {
         idleUntil { vm.ui.sessionFile == "/tmp/sessions/acp-agy/live.jsonl" }
         assertTrue("replayed plan widget must survive get_state", vm.ui.widgets.any { it.key == "plan" })
     }
+
+    @Test
+    fun agyInitRequestAndResponseUpdateSettingsState() {
+        val relay = FakeRelay()
+        val vm = AppViewModel(app, relay)
+
+        vm.runAgyInit()
+        assertTrue(vm.ui.agyInitBusy)
+        val req = relay.last("relay_backend_init")
+        assertNotNull(req)
+        assertEquals("agy", req!!.optString("backend"))
+        assertEquals("init", req.optString("action"))
+
+        relay.emit(
+            JSONObject()
+                .put("type", "relay_backend_init")
+                .put("id", req.optString("id"))
+                .put("backend", "agy")
+                .put("action", "init")
+                .put(
+                    "status",
+                    JSONObject()
+                        .put("installed", true)
+                        .put("version", "1.6.7")
+                        .put("signedIn", true)
+                        .put("account", "tester@example.com")
+                        .put("workspaceTrusted", true)
+                        .put("chineseRuleReady", true)
+                        .put("metadataReady", true)
+                        .put("modelCount", 8)
+                        .put("steps", JSONArray().put("✓ 初始化完成")),
+                ),
+        )
+        idleUntil { !vm.ui.agyInitBusy && vm.ui.agyInit != null }
+        val st = vm.ui.agyInit!!
+        assertTrue(st.installed && st.signedIn && st.workspaceTrusted && st.chineseRuleReady && st.metadataReady)
+        assertEquals("1.6.7", st.version)
+        assertEquals("tester@example.com", st.account)
+        assertEquals(8, st.modelCount)
+    }
 }
