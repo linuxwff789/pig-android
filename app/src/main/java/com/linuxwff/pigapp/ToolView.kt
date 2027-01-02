@@ -295,12 +295,22 @@ fun toolPresentation(
                 action.isNotBlank() -> action
                 else -> tool
             }
-            val body = result.ifBlank { prettyArgs(argsJson) }
+            val body = buildString {
+                if (prompt.isNotBlank()) {
+                    append("任务内容：\n").append(prompt)
+                    if (result.isNotBlank()) append("\n\n结果：\n")
+                }
+                if (result.isNotBlank()) {
+                    append(result)
+                } else if (prompt.isBlank()) {
+                    append(prettyArgs(argsJson))
+                }
+            }
             ToolPresentation(
                 headline = headline,
                 metrics = text("tool.metrics.lines", "{count} 行")
                     .replace("{count}", lineCount(body).toString()),
-                summary = body.lineSequence().take(4).joinToString("\n"),
+                summary = result.ifBlank { prompt }.lineSequence().take(4).joinToString("\n"),
                 expanded = body,
                 error = isError,
             )
