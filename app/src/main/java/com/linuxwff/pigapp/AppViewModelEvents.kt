@@ -1906,7 +1906,7 @@ internal fun AppViewModel.applyCommandsArray(array: org.json.JSONArray?, checkMi
     }.distinctBy { it.name }
     AppLog.event("cmds", "${list.size}: " + list.joinToString(" ") { it.name })
     ui = ui.copy(commands = list)
-    if (!checkMissing) return
+    if (!checkMissing || ui.activeBackend != "pig") return
     // The UI pack's own buttons (nav.json, windows) call extension
     // commands. pig degrades to built-ins silently when its packages
     // cannot be installed, and then "/provider-ui" is sent as a
@@ -1915,5 +1915,12 @@ internal fun AppViewModel.applyCommandsArray(array: org.json.JSONArray?, checkMi
         .map { it.command.substringBefore(' ').trim() }
         .filter { it.isNotBlank() && list.none { c -> c.name == it } }
         .distinct()
-    if (missing.isNotEmpty()) warnMissingExtensions(missing)
+    if (missing.isNotEmpty()) {
+        warnMissingExtensions(missing)
+    } else if (warnedMissingExtensions.isNotEmpty()) {
+        warnedMissingExtensions = ""
+        if (ui.error?.contains("扩展没加载") == true || ui.error?.contains("extensions") == true) {
+            ui = ui.copy(error = null)
+        }
+    }
 }

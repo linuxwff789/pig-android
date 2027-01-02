@@ -104,6 +104,13 @@ func (s *session) handleAgentFrame(line []byte, typ string, id any, sessionPath 
 			_ = a.writeLine(line)
 		} else {
 			backend := s.currentBackend()
+			if backend == backendPiG {
+				activePath := s.activePathValue()
+				if a, err := s.ensureAgent(activePath, activePath != ""); err == nil {
+					_ = a.writeLine(line)
+					return
+				}
+			}
 			cmds := []map[string]any{}
 			if backend != backendPiG {
 				if meta := s.getACPMeta(backend); meta != nil && len(meta.Commands) > 0 {
@@ -225,6 +232,12 @@ func (s *session) handleAgentFrame(line []byte, typ string, id any, sessionPath 
 				})
 			}
 		} else {
+			if backend == backendPiG {
+				if a, err := s.ensureAgent("", false); err == nil {
+					_ = a.writeLine(line)
+					return
+				}
+			}
 			_ = s.send(frame{
 				"type": "response", "id": id, "command": command,
 				"success": true, "data": empty,
@@ -543,6 +556,14 @@ func (s *session) handleClientLine(line []byte) {
 			s.activePath = ""
 		}
 		s.agentMu.Unlock()
+		// PiG loads its providers, models, and extensions (e.g. /provider-ui)
+		// from the local pig RPC process without creating a blank session file
+		// on disk until the first prompt. Start it eagerly when switching to
+		// PiG so get_state/get_available_models/get_commands succeed immediately;
+		// ACP backends stay in lazy standby to avoid blank remote sessions.
+		if target == backendPiG && reused == nil {
+			_, _ = s.ensureAgent("", false)
+		}
 		_ = s.send(frame{
 			"type":          "relay_backend_selected",
 			"id":            head.ID,

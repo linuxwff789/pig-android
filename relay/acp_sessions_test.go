@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -518,8 +520,9 @@ for line in sys.stdin:
 	}
 
 	sessionsDir := filepath.Join(tmp, "agent", "sessions")
-	s := newSession("tok", tmp, filepath.Join(tmp, "ui"), sessionsDir, "pig")
+	s := newSession("tok", tmp, filepath.Join(tmp, "ui"), sessionsDir, filepath.Join(tmp, "missing-pig"))
 	defer s.stop()
+	close(s.extReady)
 	s.install.finish()
 	s.backends.mu.Lock()
 	s.backends.cfg.Commands[backendAGY] = mockBin
@@ -629,8 +632,9 @@ for line in sys.stdin:
 	}
 
 	sessionsDir := filepath.Join(tmp, "agent", "sessions")
-	s := newSession("tok", tmp, filepath.Join(tmp, "ui"), sessionsDir, "pig")
+	s := newSession("tok", tmp, filepath.Join(tmp, "ui"), sessionsDir, filepath.Join(tmp, "missing-pig"))
 	defer s.stop()
+	close(s.extReady)
 	s.install.finish()
 	s.backends.mu.Lock()
 	s.backends.cfg.Commands[backendAGY] = mockBin
@@ -743,5 +747,89 @@ func TestACPTrackedSubagentsAndBackgroundTasks(t *testing.T) {
 	stAfter := tr.statusText()
 	if strings.Contains(stAfter, "子代理") || strings.Contains(stAfter, "后台任务") || !strings.Contains(stAfter, "1 定时") {
 		t.Fatalf("unexpected statusText after kills: %q", stAfter)
+	}
+}
+
+func TestSwitchFromACPToPiGStartsPiGAndLoadsModelsAndCommands(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not available")
+	}
+	tmp := t.TempDir()
+	mockPiG := filepath.Join(tmp, "mock-pig")
+	script := "#!" + py + `
+import json, sys
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req.get("id")
+    typ = req.get("type")
+    if typ == "get_available_models":
+        sys.stdout.write(json.dumps({"id":rid,"type":"response","command":typ,"success":True,"data":{"models":[{"provider":"eu","id":"deepseek-v4","name":"DeepSeek V4"}]}}) + "\n")
+    elif typ == "get_commands":
+        sys.stdout.write(json.dumps({"id":rid,"type":"response","command":typ,"success":True,"data":{"commands":[{"name":"provider-ui","description":"Manage providers"}]}}) + "\n")
+    elif typ == "get_state":
+        sys.stdout.write(json.dumps({"id":rid,"type":"response","command":typ,"success":True,"data":{"model":{"provider":"eu","id":"deepseek-v4"}}}) + "\n")
+    else:
+        sys.stdout.write(json.dumps({"id":rid,"type":"response","command":typ,"success":True,"data":{}}) + "\n")
+    sys.stdout.flush()
+`
+	if err := os.WriteFile(mockPiG, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	sessionsDir := filepath.Join(tmp, "agent", "sessions")
+	s := newSession("tok", tmp, filepath.Join(tmp, "ui"), sessionsDir, mockPiG)
+	defer s.stop()
+	close(s.extReady)
+	s.install.finish()
+
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	s.conn, s.out, s.connGen = server, &connWriter{conn: server}, 1
+	reader := bufio.NewReader(client)
+
+	readUntil := func(match func(map[string]any) bool) map[string]any {
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			_ = client.SetReadDeadline(deadline)
+			raw, err := reader.ReadBytes('\n')
+			if err != nil {
+				t.Fatalf("readUntil failed: %v", err)
+			}
+			var m map[string]any
+			if json.Unmarshal(raw, &m) == nil && match(m) {
+				return m
+			}
+		}
+		t.Fatal("readUntil timed out")
+		return nil
+	}
+
+	// Start on AGY, then switch back to PiG.
+	go func() {
+		s.handleClientLine([]byte(`{"type":"relay_backend_select","id":"b1","backend":"agy"}`))
+		s.handleClientLine([]byte(`{"type":"relay_backend_select","id":"b2","backend":"pig"}`))
+		s.handleClientLine([]byte(`{"type":"get_available_models","id":"m1"}`))
+		s.handleClientLine([]byte(`{"type":"get_commands","id":"c1"}`))
+	}()
+
+	_ = readUntil(func(m map[string]any) bool { return m["type"] == "relay_backend_selected" && m["id"] == "b2" })
+	modelsResp := readUntil(func(m map[string]any) bool { return m["type"] == "response" && m["id"] == "m1" })
+	cmdsResp := readUntil(func(m map[string]any) bool { return m["type"] == "response" && m["id"] == "c1" })
+
+	mData, _ := modelsResp["data"].(map[string]any)
+	mList, _ := mData["models"].([]any)
+	if len(mList) != 1 {
+		t.Fatalf("expected 1 PiG model after switching from ACP, got %+v", modelsResp)
+	}
+	cData, _ := cmdsResp["data"].(map[string]any)
+	cList, _ := cData["commands"].([]any)
+	if len(cList) != 1 {
+		t.Fatalf("expected provider-ui command after switching from ACP, got %+v", cmdsResp)
 	}
 }

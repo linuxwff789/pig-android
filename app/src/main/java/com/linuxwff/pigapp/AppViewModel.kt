@@ -3539,6 +3539,7 @@ class AppViewModel @JvmOverloads constructor(
         clearLive()
         resetTurnStats()
         pendingToolPartials.clear()
+        warnedMissingExtensions = ""
         prefs.edit().remove("lastSessionFile").apply()
         desiredSessionPath = null
         restorePending = false
@@ -3640,6 +3641,7 @@ class AppViewModel @JvmOverloads constructor(
         clearLive()
         resetTurnStats()
         pendingToolPartials.clear()
+        warnedMissingExtensions = ""
         prefs.edit().remove("lastSessionFile").apply()
         desiredSessionPath = null
         restorePending = false
