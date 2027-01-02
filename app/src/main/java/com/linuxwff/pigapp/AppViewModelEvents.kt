@@ -232,6 +232,7 @@ internal fun AppViewModel.handle(event: JSONObject) {
                 supportsBackends = supportsBackends,
                 backends = backends,
                 activeBackend = activeBackend,
+                defaultModel = defaultModelForBackend(activeBackend),
                 busyBackends = busyBackends,
                 status = if (ui.status == "switching") "" else ui.status,
                 relayVersion = relayVersion,
@@ -358,6 +359,7 @@ internal fun AppViewModel.handle(event: JSONObject) {
                 supportsBackends = true,
                 backends = if (list.isNotEmpty()) list else ui.backends,
                 activeBackend = active,
+                defaultModel = defaultModelForBackend(active),
                 busyBackends = busySet,
             )
         }
@@ -377,6 +379,7 @@ internal fun AppViewModel.handle(event: JSONObject) {
                 supportsBackends = true,
                 backends = if (list.isNotEmpty()) list else ui.backends,
                 activeBackend = active,
+                defaultModel = defaultModelForBackend(active),
                 busyBackends = busySet,
                 sessionFile = sessionPath,
                 busy = isBusy,

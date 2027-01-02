@@ -2109,7 +2109,7 @@ class AppViewModel @JvmOverloads constructor(
         // pinned default model before the turn starts. A restored transcript
         // keeps the model its session was using.
         if (ui.sessionId.isBlank() && !ui.busy) {
-            if (ui.defaultModel.isNotBlank() && savedSession() == null) {
+            if (!userPickedModelForDraft && ui.defaultModel.isNotBlank() && savedSession() == null) {
                 applyDefaultModel()
             }
             // The session pig is about to create starts on its settings default;
@@ -2409,8 +2409,15 @@ class AppViewModel @JvmOverloads constructor(
         )
     }
 
+    internal var userPickedModelForDraft = false
+
     fun selectModel(model: ModelInfo) {
+        selectModelInternal(model, markUserPick = true)
+    }
+
+    internal fun selectModelInternal(model: ModelInfo, markUserPick: Boolean) {
         AppLog.event("model", "switch to ${model.provider}/${model.id}")
+        if (markUserPick) userPickedModelForDraft = true
         // A new session is being created: remember the pick so it is re-sent
         // once the fresh runtime is up instead of dying with the old one.
         if (awaitingNewSession) modelPickedWhileStarting = "${model.provider}/${model.id}"
@@ -2435,14 +2442,26 @@ class AppViewModel @JvmOverloads constructor(
         )
     }
 
-    fun selectModelById(provider: String, id: String) {
+    fun selectModelById(provider: String, id: String, markUserPick: Boolean = true) {
         val known = models.firstOrNull { it.provider == provider && it.id == id }
-        selectModel(known ?: ModelInfo(provider, id, id, 0, 0, false, false))
+        selectModelInternal(
+            known ?: ModelInfo(provider, id, id, 0, 0, false, false),
+            markUserPick = markUserPick,
+        )
     }
 
+    internal fun defaultModelPrefKey(backend: String): String {
+        val b = backend.trim().lowercase().ifBlank { "pig" }
+        return if (b == "pig") "defaultModel" else "defaultModel_$b"
+    }
+
+    internal fun defaultModelForBackend(backend: String): String =
+        prefs.getString(defaultModelPrefKey(backend), "").orEmpty()
+
     /**
-     * Mark a model as the one every new session starts with. Tapping the star
-     * on the current default clears it; the running session is left alone.
+     * Mark a model as the one every new session on the active backend starts
+     * with. Tapping the star on the current default clears it; the running
+     * session is left alone.
      */
     fun toggleDefaultModel(model: ModelInfo) {
         val key = "${model.provider}/${model.id}"
@@ -2450,10 +2469,11 @@ class AppViewModel @JvmOverloads constructor(
         setDefaultModelKey(next)
     }
 
-    /** Clear the pinned default without touching the running session. */
+    /** Clear the pinned default for the active backend without touching the running session. */
     fun clearDefaultModel() = setDefaultModelKey("")
 
     internal fun setDefaultModelKey(key: String) {
+        val prefKey = defaultModelPrefKey(ui.activeBackend)
         ui = ui.copy(
             defaultModel = key,
             toast = if (key.isBlank()) {
@@ -2463,17 +2483,20 @@ class AppViewModel @JvmOverloads constructor(
                     .replace("{model}", key)
             },
         )
-        prefs.edit().putString("defaultModel", key).apply()
+        prefs.edit().putString(prefKey, key).apply()
     }
 
-    /** Applied right after new_session so the fresh session uses the pinned model. */
+    /** Applied right after new_session so the fresh session uses the active backend's pinned model. */
     internal fun applyDefaultModel() {
-        val key = ui.defaultModel.trim()
+        val key = defaultModelForBackend(ui.activeBackend).trim()
         if (key.isBlank()) return
         val provider = key.substringBefore('/')
         val id = key.substringAfter('/', "")
         if (provider.isBlank() || id.isBlank()) return
-        selectModelById(provider, id)
+        // Never send a model that does not belong to the active backend's
+        // model list (e.g. a PiG provider/model onto AGY/DSH).
+        if (models.isNotEmpty() && models.none { it.provider == provider && it.id == id }) return
+        selectModelById(provider, id, markUserPick = false)
     }
 
     fun setSettingsSize(size: String) {
@@ -3543,6 +3566,7 @@ class AppViewModel @JvmOverloads constructor(
         resetTurnStats()
         pendingToolPartials.clear()
         warnedMissingExtensions = ""
+        userPickedModelForDraft = false
         prefs.edit().remove("lastSessionFile").apply()
         desiredSessionPath = null
         restorePending = false
@@ -3655,6 +3679,7 @@ class AppViewModel @JvmOverloads constructor(
         resetTurnStats()
         pendingToolPartials.clear()
         warnedMissingExtensions = ""
+        userPickedModelForDraft = false
         prefs.edit().remove("lastSessionFile").apply()
         desiredSessionPath = null
         restorePending = false
@@ -3671,6 +3696,7 @@ class AppViewModel @JvmOverloads constructor(
         models = emptyList()
         ui = ui.copy(
             activeBackend = target,
+            defaultModel = defaultModelForBackend(target),
             error = null,
             readOnly = false,
             busy = false,

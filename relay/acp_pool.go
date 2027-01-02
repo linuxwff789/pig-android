@@ -87,6 +87,19 @@ func (s *session) loadACPMetaCache() {
 	s.acpPoolMu.Lock()
 	for k, v := range loaded {
 		if v != nil {
+			// Self-heal any poisoned CurrentModel that is not in Models.
+			if len(v.Models) > 0 && v.CurrentModel.ID != "" {
+				found := false
+				for _, m := range v.Models {
+					if m.ID == v.CurrentModel.ID {
+						found = true
+						break
+					}
+				}
+				if !found {
+					v.CurrentModel = v.Models[0]
+				}
+			}
 			s.acpMeta[k] = v
 		}
 	}

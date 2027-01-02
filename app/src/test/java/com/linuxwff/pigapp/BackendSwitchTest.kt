@@ -203,4 +203,60 @@ class BackendSwitchTest {
         assertTrue(pres.diff.contains("+new"))
         assertTrue(pres.metrics.contains("+1"))
     }
+
+    @Test
+    fun defaultModelIsScopedPerBackendAndNeverBleedsFromPigIntoAgy() {
+        val relay = FakeRelay()
+        val vm = AppViewModel(app, relay)
+
+        relay.emit(
+            JSONObject()
+                .put("type", "relay_hello")
+                .put("features", JSONArray().put("backends"))
+                .put("activeBackend", "pig")
+                .put("backends", sampleBackends()),
+        )
+        idleUntil { vm.ui.activeBackend == "pig" }
+
+        // Pin a PiG default model.
+        vm.toggleDefaultModel(ModelInfo("eu", "deepseek-v4", "DeepSeek V4", 128000, 8192, true, false))
+        assertEquals("eu/deepseek-v4", vm.ui.defaultModel)
+
+        // Switch to AGY and start a new session: PiG's default model must NOT be sent to AGY.
+        vm.selectBackend("agy")
+        relay.emit(
+            JSONObject()
+                .put("type", "relay_backend_selected")
+                .put("backend", "agy")
+                .put("activeBackend", "agy")
+                .put("backends", sampleBackends()),
+        )
+        idleUntil { vm.ui.activeBackend == "agy" && vm.ui.status.isEmpty() }
+        assertEquals("", vm.ui.defaultModel)
+
+        relay.sent.clear()
+        vm.newSession()
+        relay.emit(
+            JSONObject()
+                .put("type", "response")
+                .put("command", "new_session")
+                .put("success", true)
+                .put("data", JSONObject().put("backend", "agy")),
+        )
+        idleUntil { !vm.awaitingNewSession || relay.sent.any { it.optString("type") == "get_state" } }
+        assertTrue(
+            "expected no PiG set_model sent on AGY new_session, got: ${relay.sent}",
+            relay.sent.none { it.optString("type") == "set_model" && it.optString("provider") == "eu" },
+        )
+
+        // Pin an AGY default model; switching back to PiG preserves both independently.
+        vm.toggleDefaultModel(ModelInfo("agy", "gemini-4-neon", "Gemini Neon", 1048576, 65536, true, true))
+        assertEquals("agy/gemini-4-neon", vm.ui.defaultModel)
+
+        vm.selectBackend("pig")
+        assertEquals("eu/deepseek-v4", vm.ui.defaultModel)
+
+        vm.selectBackend("agy")
+        assertEquals("agy/gemini-4-neon", vm.ui.defaultModel)
+    }
 }

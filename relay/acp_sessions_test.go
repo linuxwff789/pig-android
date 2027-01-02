@@ -1158,3 +1158,17 @@ func TestSwitchSessionCrossBackendUpdatesActiveBackend(t *testing.T) {
 		t.Fatalf("expected switchTo(acp-agy) to update activeBackend to agy, got %q", got)
 	}
 }
+
+func TestACPSetModelRejectsForeignBackendModel(t *testing.T) {
+	b := &acpBridge{
+		backend: backendAGY,
+		models: []acpModel{
+			{Provider: backendAGY, ID: "gemini-4-neon", Name: "Gemini Neon", ContextWindow: 1048576},
+		},
+		currentModel: acpModel{Provider: backendAGY, ID: "gemini-4-neon", Name: "Gemini Neon", ContextWindow: 1048576},
+	}
+	b.handleSetModel("m1", "eu", "cheap/deepseek-v4.1-flash-1214")
+	if b.currentModel.Provider != backendAGY || b.currentModel.ID != "gemini-4-neon" {
+		t.Fatalf("foreign PiG model overwrote AGY currentModel: %+v", b.currentModel)
+	}
+}

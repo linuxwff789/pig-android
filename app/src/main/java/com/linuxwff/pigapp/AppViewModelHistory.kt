@@ -91,11 +91,13 @@ internal fun AppViewModel.doSwitch(path: String) {
     saveDrafts(force = true)
     toolPartialRaw.clear()
     resetTurnStats()
+    userPickedModelForDraft = false
     val targetBackend = ui.sessions.firstOrNull { it.path == path }?.backend
         ?.takeIf { it.isNotBlank() }
         ?: ui.activeBackend
     ui = ui.copy(
         activeBackend = targetBackend,
+        defaultModel = defaultModelForBackend(targetBackend),
         status = "switching",
         // Another conversation: the composer loads that session's draft.
         draftEpoch = ui.draftEpoch + 1,

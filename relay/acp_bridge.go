@@ -1021,7 +1021,25 @@ func (b *acpBridge) handleSetModel(id any, provider, modelID string) {
 	b.mu.Lock()
 	sid := b.acpSessionID
 	cfgID := b.modelConfigID
+	hasKnownModels := len(b.models) > 0
+	knownModel := false
+	for _, m := range b.models {
+		if m.ID == modelID {
+			knownModel = true
+			break
+		}
+	}
 	b.mu.Unlock()
+
+	// Reject foreign backend models (e.g. a PiG default model sent to AGY/DSH)
+	// before they can corrupt b.currentModel or acp_meta_cache.json.
+	if hasKnownModels && !knownModel {
+		b.emit(frame{
+			"type": "response", "id": id, "command": "set_model",
+			"success": false, "error": "model not available on " + b.backend + ": " + modelID,
+		})
+		return
+	}
 
 	if sid != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
