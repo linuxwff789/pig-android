@@ -291,17 +291,15 @@ internal fun MessageList(
     var pullArmed by remember { mutableStateOf(true) }
     val pullThreshold = with(LocalDensity.current) { 120.dp.toPx() }
     val last = messages.lastOrNull()
-    val showTyping = busy && (
-        last == null ||
-            last.role == Role.USER ||
-            (last.role == Role.ASSISTANT && last.text.isBlank() && last.thinking.isBlank() &&
-                last.images.isEmpty())
-        )
-    // The waiting pill counts from the moment the turn began waiting, not from
-    // every recomposition, so the elapsed label ticks up instead of resetting.
+    // Keep the live activity step row visible inside the transcript throughout
+    // the entire running turn (not only before the first chunk/tool) so the
+    // user can always see the current step + elapsed timer in the message list.
+    val showTyping = busy
+    // The waiting pill counts from the moment the turn began, not from every
+    // recomposition, so the elapsed label ticks up smoothly across steps.
     var typingStart by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(showTyping) {
-        if (showTyping) typingStart = System.currentTimeMillis()
+    LaunchedEffect(busy) {
+        if (busy) typingStart = System.currentTimeMillis()
     }
     // Follow new output only while the reader is parked at the bottom. Only a
     // real drag from the user pauses following. Watching isScrollInProgress
@@ -1959,6 +1957,11 @@ private fun TypingRow(
     } else {
         0L
     }
+    val elapsedText = when {
+        seconds >= 60L -> "${seconds / 60L}m ${"%02d".format(seconds % 60L)}s"
+        seconds > 0L -> "${seconds}s"
+        else -> ""
+    }
     val caption = formatActivityStatus(status).ifBlank { packText("status.thinking", "思考中") }
     GlassSurface(
         tier = GlassTier.Card,
@@ -1985,18 +1988,20 @@ private fun TypingRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(1.dp))
-                ShimmerText(
+                Text(
                     text = caption,
                     style = MaterialTheme.typography.labelMedium,
                     color = scheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (seconds > 0L) {
+            if (elapsedText.isNotEmpty()) {
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    "${seconds}s",
+                    elapsedText,
                     style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant.copy(alpha = 0.78f),
+                    color = scheme.primary,
                     maxLines = 1,
                 )
             }

@@ -22,7 +22,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -31,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import com.linuxwff.pigapp.ChatMsg
 import com.linuxwff.pigapp.Role
 import com.linuxwff.pigapp.toolPresentation
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 /** One live task row, modelled after Beautiful UI's task rows. */
@@ -45,6 +50,8 @@ data class TaskRowState(
     val progress: Float = 0f,
     /** subagent | task | schedule | workflow */
     val kind: String = "task",
+    /** Epoch ms when the task started (for live elapsed timer). */
+    val startedAtMs: Long = 0L,
 )
 
 private val TASK_WIDGET_KEYS = setOf("tasks", "subagents", "jobs", "background-tasks")
@@ -76,6 +83,7 @@ fun parseTaskWidget(key: String, lines: List<String>): List<TaskRowState>? {
                 meta = item.optString("meta").trim(),
                 progress = if (state == "running") 0.55f else 0f,
                 kind = item.optString("kind", "task").trim().lowercase().ifBlank { "task" },
+                startedAtMs = item.optLong("startedAt", 0L),
             ),
         )
     }
@@ -112,9 +120,18 @@ fun TaskRowsCard(
     val subagentCount = rows.count { it.kind == "subagent" || it.kind == "workflow" }
     val bgTaskCount = rows.size - subagentCount
     val headerTitle = when {
-        subagentCount > 0 && bgTaskCount > 0 -> "子代理与后台任务 · ${rows.size} 项"
-        subagentCount > 0 -> "子代理 · $subagentCount 项"
-        else -> packText("task.header", "后台任务 · {count} 项").replace("{count}", rows.size.toString())
+        subagentCount > 0 && bgTaskCount > 0 -> "子代理与后台任务 · ${rows.size} 运行中"
+        subagentCount > 0 -> "子代理 · $subagentCount 运行中"
+        else -> packText("task.header", "后台任务 · {count} 运行中").replace("{count}", rows.size.toString())
+    }
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(running > 0) {
+        if (running > 0) {
+            while (true) {
+                nowMs = System.currentTimeMillis()
+                delay(1_000)
+            }
+        }
     }
     GlassSurface(
         tier = GlassTier.Card,
@@ -207,15 +224,26 @@ fun TaskRowsCard(
                         .height(1.dp)
                         .background(scheme.outline.copy(alpha = 0.45f)),
                 )
-                TaskRow(row)
+                TaskRow(row, nowMs)
             }
         }
     }
 }
 
 @Composable
-private fun TaskRow(row: TaskRowState) {
+private fun TaskRow(row: TaskRowState, nowMs: Long = 0L) {
     val scheme = MaterialTheme.colorScheme
+    val elapsedLabel = if (row.state == "running" && row.startedAtMs > 0L && nowMs > row.startedAtMs) {
+        val sec = (nowMs - row.startedAtMs) / 1000L
+        when {
+            sec >= 60L -> "${sec / 60L}m ${"%02d".format(sec % 60L)}s"
+            sec > 0L -> "${sec}s"
+            else -> ""
+        }
+    } else {
+        ""
+    }
+    val rightMeta = listOf(row.meta, elapsedLabel).filter { it.isNotBlank() }.joinToString(" · ")
     Row(
         Modifier
             .fillMaxWidth()
@@ -273,10 +301,10 @@ private fun TaskRow(row: TaskRowState) {
                 TaskProgressLine(row.progress)
             }
         }
-        if (row.meta.isNotBlank()) {
+        if (rightMeta.isNotBlank()) {
             Spacer(Modifier.width(6.dp))
             Text(
-                row.meta,
+                rightMeta,
                 style = MaterialTheme.typography.labelSmall,
                 color = when (row.state) {
                     "done" -> scheme.tertiary
@@ -463,6 +491,7 @@ fun subagentTaskRowsFrom(messages: List<ChatMsg>, max: Int = 8): List<TaskRowSta
             },
             progress = if (msg.running) 0.55f else 0f,
             kind = kind,
+            startedAtMs = msg.at,
         )
     }
 }

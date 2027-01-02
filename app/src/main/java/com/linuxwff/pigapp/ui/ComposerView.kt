@@ -1001,37 +1001,22 @@ internal fun StatusBar(
     extensionStatuses: Map<String, String>,
     busy: Boolean = false,
 ) {
-    val activity = formatActivityStatus(status)
-    var busyStart by remember { mutableStateOf(0L) }
-    var now by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(busy) {
-        if (busy) {
-            busyStart = System.currentTimeMillis()
-            while (true) {
-                now = System.currentTimeMillis()
-                kotlinx.coroutines.delay(1_000)
-            }
-        } else {
-            busyStart = 0L
-        }
-    }
-    val elapsedLabel = if (busy && busyStart > 0L) {
-        val sec = ((now - busyStart).coerceAtLeast(0L) / 1000L)
-        if (sec > 0L) "${sec}s" else ""
-    } else {
-        ""
-    }
+    // Per-turn live activity steps (thinking / tool:... / writing / working)
+    // live inside the message list (TypingRow) so they stay readable and never
+    // crowd or flash past the TPS / mode / plan / tasks telemetry pill.
+    val isTurnStep = status.startsWith("tool:") ||
+        status in setOf("thinking", "writing", "working")
+    val systemActivity = if (isTurnStep) "" else formatActivityStatus(status)
     // Extension lines (⏱ rate, 📋 plan progress, 🔒 permission mode, ...) outlive
-    // the turn they were written in. Keep them ordered predictably so plan & mode
-    // appear alongside live activity and TPS.
+    // the turn they were written in. Keep them ordered predictably so mode, plan,
+    // tasks, and TPS stay clean and uncluttered.
     val orderedExtras = listOf("mode", "plan", "tasks", "model-speed")
         .mapNotNull { key -> extensionStatuses[key]?.takeIf { it.isNotBlank() } } +
         extensionStatuses.entries
             .filter { (k, v) -> k !in setOf("mode", "plan", "tasks", "model-speed") && v.isNotBlank() }
             .map { it.value }
-    val extras = orderedExtras.filter { it != activity }.distinct()
-    val head = listOf(activity, elapsedLabel).filter { it.isNotBlank() }.joinToString(" · ")
-    val label = (listOf(head) + extras).filter { it.isNotBlank() }.joinToString(" · ")
+    val extras = orderedExtras.filter { it != systemActivity }.distinct()
+    val label = (listOf(systemActivity) + extras).filter { it.isNotBlank() }.joinToString(" · ")
     if (label.isBlank()) return
     val chrome = LocalUiPack.current.layout.chrome
     GlassSurface(
@@ -1047,34 +1032,24 @@ internal fun StatusBar(
             ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (activity.isNotBlank()) {
+            if (systemActivity.isNotBlank()) {
                 ThinkingOrb(
                     color = packColor(chrome.statusSpinnerColor),
                     size = 14.dp,
                 )
                 Spacer(Modifier.width(8.dp))
-                ShimmerText(
-                    text = label,
-                    style = if (chrome.statusSize > 0) {
-                        MaterialTheme.typography.labelSmall.copy(fontSize = chrome.statusSize.sp)
-                    } else {
-                        MaterialTheme.typography.labelSmall
-                    },
-                    color = packColor(chrome.statusColor),
-                )
-            } else {
-                Text(
-                    label,
-                    style = if (chrome.statusSize > 0) {
-                        MaterialTheme.typography.labelSmall.copy(fontSize = chrome.statusSize.sp)
-                    } else {
-                        MaterialTheme.typography.labelSmall
-                    },
-                    color = packColor(chrome.statusColor),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
+            Text(
+                label,
+                style = if (chrome.statusSize > 0) {
+                    MaterialTheme.typography.labelSmall.copy(fontSize = chrome.statusSize.sp)
+                } else {
+                    MaterialTheme.typography.labelSmall
+                },
+                color = packColor(chrome.statusColor),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // acpToolEvent captures all fields of an ACP `tool_call` or `tool_call_update`
@@ -659,6 +660,9 @@ func (t *acpTaskTracker) upsert(item acpTrackedTask) {
 		return
 	}
 	cp := item
+	if cp.StartedAt == 0 {
+		cp.StartedAt = time.Now().UnixMilli()
+	}
 	t.tasks[cp.ID] = &cp
 	t.order = append(t.order, cp.ID)
 }
