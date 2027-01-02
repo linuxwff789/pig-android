@@ -20,11 +20,13 @@ import (
 const (
 	acpSyncTTL              = 15 * time.Second
 	dshInlineHydrateMaxSize = 512 * 1024
+	currentACPMirrorRev     = 2
 )
 
 type acpSessionHeader struct {
 	Type            string `json:"type"`
 	Version         int    `json:"version"`
+	MirrorRev       int    `json:"mirrorRev,omitempty"`
 	ID              string `json:"id"`
 	ACPSessionID    string `json:"acpSessionId"`
 	Backend         string `json:"backend"`
@@ -32,6 +34,7 @@ type acpSessionHeader struct {
 	CWD             string `json:"cwd"`
 	Model           string `json:"model,omitempty"`
 	ThinkingLevel   string `json:"thinkingLevel,omitempty"`
+	ContextWindow   int    `json:"contextWindow,omitempty"`
 	DSHSource       string `json:"dshSource,omitempty"`
 	RemoteUpdatedAt string `json:"remoteUpdatedAt,omitempty"`
 	External        bool   `json:"external,omitempty"`
@@ -125,48 +128,12 @@ type acpListedSession struct {
 }
 
 func (s *session) listACPSessionsRemote(ctx context.Context, backend string) ([]acpListedSession, error) {
-	// Reuse a live ACP client for this backend if one is already running.
-	var liveClient *acpClient
-	s.agentMu.Lock()
-	for _, a := range s.agents {
-		if a != nil && a.acp != nil && a.acp.backend == backend && a.acp.client != nil && !a.acp.isStopping() {
-			liveClient = a.acp.client
-			break
-		}
+	client, err := s.acquireACPClient(ctx, backend)
+	if err != nil {
+		return nil, err
 	}
-	s.agentMu.Unlock()
-
-	var (
-		client    = liveClient
-		ephemeral bool
-		err       error
-	)
-	if client == nil {
-		bin, args := s.resolveBackendCommand(backend)
-		if bin == "" {
-			return nil, nil
-		}
-		client, err = startACPClient(bin, args, s.cwd, nil, nil, nil, nil)
-		if err != nil {
-			return nil, err
-		}
-		ephemeral = true
-		defer client.Stop()
-
-		if _, err := client.Call(ctx, "initialize", map[string]any{
-			"protocolVersion":    1,
-			"clientCapabilities": map[string]any{},
-			"clientInfo":         map[string]any{"name": "pig-relay", "version": buildVersion},
-		}); err != nil {
-			return nil, err
-		}
-	}
-
 	raw, err := client.Call(ctx, "session/list", map[string]any{})
 	if err != nil {
-		if ephemeral {
-			return nil, err
-		}
 		return nil, err
 	}
 	var resp struct {
@@ -401,12 +368,15 @@ func (s *session) discoverDSHSourceFiles() map[string]dshSourceFile {
 
 func (s *session) syncDSHExternalSessions(ctx context.Context) {
 	sources := s.discoverDSHSourceFiles()
-	// Also consult ACP session/list if available, to catch sessions outside default root.
+	// Only consult DSH ACP `session/list` if a live DSH client is already
+	// running or no local .zstd sessions exist, avoiding an extra subprocess.
 	listedCWD := map[string]string{}
-	if listed, err := s.listACPSessionsRemote(ctx, backendDSH); err == nil {
-		for _, item := range listed {
-			if item.SessionID != "" {
-				listedCWD[item.SessionID] = item.CWD
+	if len(sources) == 0 || s.getLiveACPClient(backendDSH) != nil {
+		if listed, err := s.listACPSessionsRemote(ctx, backendDSH); err == nil {
+			for _, item := range listed {
+				if item.SessionID != "" {
+					listedCWD[item.SessionID] = item.CWD
+				}
 			}
 		}
 	}
@@ -427,8 +397,10 @@ func (s *session) syncDSHExternalSessions(ctx context.Context) {
 		mirrorPath := acpSessionFilePath(s.sessionsDir, backendDSH, src.sessionID)
 		if info, err := os.Stat(mirrorPath); err == nil {
 			hdr := readACPSessionHeaderInfo(mirrorPath)
-			// Skip if mirror is already up-to-date with the .zstd source.
-			if !src.info.ModTime().After(info.ModTime().Add(time.Second)) && (hdr.Hydrated || hdr.DSHSource == src.path) {
+			// Skip if mirror is already up-to-date with the .zstd source and mirrorRev.
+			if !src.info.ModTime().After(info.ModTime().Add(time.Second)) &&
+				hdr.MirrorRev >= currentACPMirrorRev &&
+				(hdr.Hydrated || hdr.DSHSource == src.path) {
 				continue
 			}
 		}
@@ -518,12 +490,13 @@ func (s *session) syncDSHExternalSessions(ctx context.Context) {
 }
 
 type dshMeta struct {
-	ID       string
-	CWD      string
-	Title    string
-	Preview  string
-	Model    string
-	Thinking string
+	ID            string
+	CWD           string
+	Title         string
+	Preview       string
+	Model         string
+	Thinking      string
+	ContextWindow int
 }
 
 func peekDSHZstdMeta(ctx context.Context, zstdPath string) (dshMeta, error) {
@@ -636,7 +609,7 @@ func (s *session) hydrateACPSession(path string) {
 	hdr := readACPSessionHeaderInfo(path)
 	switch backend {
 	case backendAGY:
-		if hdr.Hydrated && sessionHasMessages(path) {
+		if hdr.Hydrated && hdr.MirrorRev >= currentACPMirrorRev && sessionHasMessages(path) {
 			return
 		}
 		if hdr.ACPSessionID == "" {
@@ -664,6 +637,7 @@ func (s *session) hydrateACPSession(path string) {
 			return
 		}
 		if minfo, err := os.Stat(path); err == nil && hdr.Hydrated &&
+			hdr.MirrorRev >= currentACPMirrorRev &&
 			!zinfo.ModTime().After(minfo.ModTime().Add(time.Second)) && sessionHasMessages(path) {
 			return
 		}
@@ -689,9 +663,10 @@ func sessionHasMessages(path string) bool {
 // acpReplayCollector converts ACP `session/load` replayed `session/update`
 // notifications into PiG-compatible JSONL message records.
 type acpReplayCollector struct {
-	mu       sync.Mutex
-	backend  string
-	messages []frame
+	mu            sync.Mutex
+	backend       string
+	messages      []frame
+	contextWindow int
 
 	userBuf  strings.Builder
 	asstText strings.Builder
@@ -701,7 +676,9 @@ type acpReplayCollector struct {
 	toolOut  map[string]*strings.Builder
 	toolDiff map[string]string
 	toolImgs map[string][]frame
+	toolExit map[string]*int
 	toolSent map[string]bool
+	toolDone map[string]bool
 	seq      int
 }
 
@@ -713,7 +690,9 @@ func newACPReplayCollector(backend string) *acpReplayCollector {
 		toolOut:  map[string]*strings.Builder{},
 		toolDiff: map[string]string{},
 		toolImgs: map[string][]frame{},
+		toolExit: map[string]*int{},
 		toolSent: map[string]bool{},
+		toolDone: map[string]bool{},
 	}
 }
 
@@ -811,88 +790,20 @@ func (c *acpReplayCollector) handleNotify(method string, params json.RawMessage)
 			c.asstText.WriteString(u.Content.Text)
 		}
 
-	case "tool_call":
-		var u struct {
-			ToolCallID string          `json:"toolCallId"`
-			Title      string          `json:"title"`
-			Kind       string          `json:"kind"`
-			RawInput   json.RawMessage `json:"rawInput"`
-		}
-		if json.Unmarshal(env.Update, &u) != nil || u.ToolCallID == "" {
+	case "tool_call", "tool_call_update":
+		ev, ok := parseACPToolEvent(env.Update)
+		if !ok {
 			return
 		}
-		c.flushUserLocked()
-		c.flushAssistantLocked()
-		name := u.Kind
-		if name == "" {
-			name = u.Title
+		name := ev.resolvedName(c.toolName[ev.ToolCallID])
+		c.toolName[ev.ToolCallID] = name
+		if ev.HasInput || len(c.toolArgs[ev.ToolCallID]) == 0 {
+			c.toolArgs[ev.ToolCallID] = ev.Args
 		}
-		if name == "" {
-			name = "tool"
-		}
-		args := normalizeToolArgs(u.RawInput, u.Title)
-		c.toolName[u.ToolCallID] = name
-		c.toolArgs[u.ToolCallID] = args
-		if !c.toolSent[u.ToolCallID] {
-			c.toolSent[u.ToolCallID] = true
-			c.seq++
-			c.messages = append(c.messages, frame{
-				"id":         fmt.Sprintf("acp-%s-tc%d", c.backend, c.seq),
-				"role":       "assistant",
-				"stopReason": "toolUse",
-				"timestamp":  time.Now().UTC().Format(time.RFC3339Nano),
-				"content": []any{frame{
-					"type":      "toolCall",
-					"id":        u.ToolCallID,
-					"name":      name,
-					"arguments": json.RawMessage(args),
-				}},
-			})
-		}
-
-	case "tool_call_update":
-		var u struct {
-			ToolCallID string          `json:"toolCallId"`
-			Title      string          `json:"title"`
-			Kind       string          `json:"kind"`
-			Status     string          `json:"status"`
-			RawInput   json.RawMessage `json:"rawInput"`
-			RawOutput  json.RawMessage `json:"rawOutput"`
-			Content    []struct {
-				Type     string `json:"type"`
-				Text     string `json:"text"`
-				Path     string `json:"path"`
-				OldText  string `json:"oldText"`
-				NewText  string `json:"newText"`
-				Data     string `json:"data"`
-				MimeType string `json:"mimeType"`
-				Content  *struct {
-					Type     string `json:"type"`
-					Text     string `json:"text"`
-					Data     string `json:"data"`
-					MimeType string `json:"mimeType"`
-				} `json:"content"`
-			} `json:"content"`
-		}
-		if json.Unmarshal(env.Update, &u) != nil || u.ToolCallID == "" {
-			return
-		}
-		name := c.toolName[u.ToolCallID]
-		if name == "" {
-			name = u.Kind
-			if name == "" {
-				name = u.Title
-			}
-			if name == "" {
-				name = "tool"
-			}
-			c.toolName[u.ToolCallID] = name
-		}
-		if !c.toolSent[u.ToolCallID] {
+		if !c.toolSent[ev.ToolCallID] {
 			c.flushUserLocked()
 			c.flushAssistantLocked()
-			args := normalizeToolArgs(u.RawInput, u.Title)
-			c.toolSent[u.ToolCallID] = true
+			c.toolSent[ev.ToolCallID] = true
 			c.seq++
 			c.messages = append(c.messages, frame{
 				"id":         fmt.Sprintf("acp-%s-tc%d", c.backend, c.seq),
@@ -901,88 +812,82 @@ func (c *acpReplayCollector) handleNotify(method string, params json.RawMessage)
 				"timestamp":  time.Now().UTC().Format(time.RFC3339Nano),
 				"content": []any{frame{
 					"type":      "toolCall",
-					"id":        u.ToolCallID,
+					"id":        ev.ToolCallID,
 					"name":      name,
-					"arguments": json.RawMessage(args),
+					"arguments": json.RawMessage(c.toolArgs[ev.ToolCallID]),
 				}},
 			})
 		}
-		var chunk strings.Builder
-		for _, item := range u.Content {
-			switch item.Type {
-			case "diff":
-				if item.OldText != "" || item.NewText != "" {
-					d := buildUnifiedDiff(item.Path, item.OldText, item.NewText)
-					if prev := c.toolDiff[u.ToolCallID]; prev != "" {
-						c.toolDiff[u.ToolCallID] = prev + "\n" + d
-					} else {
-						c.toolDiff[u.ToolCallID] = d
-					}
-				}
-			case "image":
-				if item.Data != "" {
-					c.toolImgs[u.ToolCallID] = append(c.toolImgs[u.ToolCallID], frame{
-						"type": "image", "data": item.Data, "mimeType": firstNonEmpty(item.MimeType, "image/png"),
-					})
-				}
-			default:
-				if item.Text != "" {
-					chunk.WriteString(item.Text)
-				} else if item.Content != nil {
-					if item.Content.Type == "image" && item.Content.Data != "" {
-						c.toolImgs[u.ToolCallID] = append(c.toolImgs[u.ToolCallID], frame{
-							"type": "image", "data": item.Content.Data, "mimeType": firstNonEmpty(item.Content.MimeType, "image/png"),
-						})
-					} else if item.Content.Text != "" {
-						chunk.WriteString(item.Content.Text)
-					}
-				}
-			}
-		}
-		if chunk.Len() == 0 && len(u.RawOutput) > 0 {
-			var str string
-			if json.Unmarshal(u.RawOutput, &str) == nil {
-				chunk.WriteString(str)
+		if ev.Diff != "" {
+			if prev := c.toolDiff[ev.ToolCallID]; prev != "" {
+				c.toolDiff[ev.ToolCallID] = prev + "\n" + ev.Diff
 			} else {
-				chunk.Write(u.RawOutput)
+				c.toolDiff[ev.ToolCallID] = ev.Diff
 			}
 		}
-		if chunk.Len() > 0 {
-			sb := c.toolOut[u.ToolCallID]
+		if len(ev.Images) > 0 {
+			c.toolImgs[ev.ToolCallID] = append(c.toolImgs[ev.ToolCallID], ev.Images...)
+		}
+		if ev.ExitCode != nil {
+			c.toolExit[ev.ToolCallID] = ev.ExitCode
+		}
+		if ev.Text != "" {
+			sb := c.toolOut[ev.ToolCallID]
 			if sb == nil {
 				sb = &strings.Builder{}
-				c.toolOut[u.ToolCallID] = sb
+				c.toolOut[ev.ToolCallID] = sb
 			}
-			sb.WriteString(chunk.String())
+			sb.WriteString(ev.Text)
 		}
-		st := strings.ToLower(u.Status)
-		if st == "completed" || st == "failed" || st == "error" || st == "cancelled" {
+		if ev.isTerminal() && !c.toolDone[ev.ToolCallID] {
+			c.toolDone[ev.ToolCallID] = true
 			full := ""
-			if sb := c.toolOut[u.ToolCallID]; sb != nil {
+			if sb := c.toolOut[ev.ToolCallID]; sb != nil {
 				full = sb.String()
+			}
+			diff := c.toolDiff[ev.ToolCallID]
+			if diff == "" {
+				diff = synthesizeDiffFromToolArgs(name, c.toolArgs[ev.ToolCallID])
 			}
 			blocks := []any{}
 			if full != "" {
 				blocks = append(blocks, frame{"type": "text", "text": full})
 			}
-			for _, img := range c.toolImgs[u.ToolCallID] {
+			for _, img := range c.toolImgs[ev.ToolCallID] {
 				blocks = append(blocks, img)
 			}
 			rec := frame{
 				"role":       "toolResult",
-				"toolCallId": u.ToolCallID,
+				"toolCallId": ev.ToolCallID,
 				"toolName":   name,
-				"isError":    st == "failed" || st == "error",
+				"isError":    ev.isError(),
 				"timestamp":  time.Now().UTC().Format(time.RFC3339Nano),
 				"content":    blocks,
 			}
-			if diff := c.toolDiff[u.ToolCallID]; diff != "" {
+			if diff != "" {
 				rec["details"] = frame{"diff": diff}
 			}
+			if exitCode := c.toolExit[ev.ToolCallID]; exitCode != nil {
+				rec["structured"] = frame{"exit_code": *exitCode}
+			}
 			c.messages = append(c.messages, rec)
-			delete(c.toolOut, u.ToolCallID)
-			delete(c.toolDiff, u.ToolCallID)
-			delete(c.toolImgs, u.ToolCallID)
+			delete(c.toolOut, ev.ToolCallID)
+			delete(c.toolDiff, ev.ToolCallID)
+			delete(c.toolImgs, ev.ToolCallID)
+			delete(c.toolExit, ev.ToolCallID)
+		}
+
+	case "usage_update":
+		var u struct {
+			Size          int `json:"size"`
+			ContextWindow int `json:"contextWindow"`
+		}
+		if json.Unmarshal(env.Update, &u) == nil {
+			if u.Size > 0 {
+				c.contextWindow = u.Size
+			} else if u.ContextWindow > 0 {
+				c.contextWindow = u.ContextWindow
+			}
 		}
 	}
 }
@@ -1018,24 +923,13 @@ func normalizeToolArgs(raw json.RawMessage, title string) json.RawMessage {
 }
 
 func (s *session) hydrateAGYViaLoad(ctx context.Context, path string, hdr acpSessionHeader) error {
-	bin, args := s.resolveBackendCommand(backendAGY)
-	if bin == "" {
-		return fmt.Errorf("agy binary not found")
-	}
-	collector := newACPReplayCollector(backendAGY)
-	client, err := startACPClient(bin, args, s.cwd, collector.handleNotify, nil, nil, nil)
+	client, err := s.acquireACPClient(ctx, backendAGY)
 	if err != nil {
 		return err
 	}
-	defer client.Stop()
-
-	if _, err := client.Call(ctx, "initialize", map[string]any{
-		"protocolVersion":    1,
-		"clientCapabilities": map[string]any{},
-		"clientInfo":         map[string]any{"name": "pig-relay", "version": buildVersion},
-	}); err != nil {
-		return err
-	}
+	collector := newACPReplayCollector(backendAGY)
+	client.RegisterSessionListener(hdr.ACPSessionID, collector.handleNotify)
+	defer client.UnregisterSessionListener(hdr.ACPSessionID)
 
 	sessionCwd := hdr.CWD
 	if sessionCwd == "" {
@@ -1048,6 +942,9 @@ func (s *session) hydrateAGYViaLoad(ctx context.Context, path string, hdr acpSes
 	})
 	if err != nil {
 		return err
+	}
+	if client.initCaps.CanClose {
+		_, _ = client.Call(ctx, "session/close", map[string]any{"sessionId": hdr.ACPSessionID})
 	}
 
 	var loadResp struct {
@@ -1081,10 +978,19 @@ func (s *session) hydrateAGYViaLoad(ctx context.Context, path string, hdr acpSes
 		}
 	}
 
+	cw := collector.contextWindow
+	if cw == 0 {
+		cw = hdr.ContextWindow
+	}
+	if cw == 0 {
+		cw = defaultACPContextWindow(backendAGY, modelID)
+	}
+
 	msgs := collector.finish()
 	return writeHydratedMirror(path, acpSessionHeader{
 		Type:            "session",
 		Version:         3,
+		MirrorRev:       currentACPMirrorRev,
 		ID:              hdr.ACPSessionID,
 		ACPSessionID:    hdr.ACPSessionID,
 		Backend:         backendAGY,
@@ -1092,6 +998,7 @@ func (s *session) hydrateAGYViaLoad(ctx context.Context, path string, hdr acpSes
 		CWD:             sessionCwd,
 		Model:           modelID,
 		ThinkingLevel:   thinking,
+		ContextWindow:   cw,
 		RemoteUpdatedAt: hdr.RemoteUpdatedAt,
 		External:        true,
 		Hydrated:        true,
@@ -1165,9 +1072,14 @@ func (s *session) hydrateDSHFromZstd(mirrorPath, sessionID, zstdPath, fallbackCW
 		ts = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 	title := firstNonEmpty(meta.Title, meta.Preview)
+	cw := meta.ContextWindow
+	if cw == 0 {
+		cw = defaultACPContextWindow(backendDSH, meta.Model)
+	}
 	return writeHydratedMirror(mirrorPath, acpSessionHeader{
 		Type:            "session",
 		Version:         3,
+		MirrorRev:       currentACPMirrorRev,
 		ID:              sid,
 		ACPSessionID:    sid,
 		Backend:         backendDSH,
@@ -1175,6 +1087,7 @@ func (s *session) hydrateDSHFromZstd(mirrorPath, sessionID, zstdPath, fallbackCW
 		CWD:             cwd,
 		Model:           meta.Model,
 		ThinkingLevel:   meta.Thinking,
+		ContextWindow:   cw,
 		DSHSource:       zstdPath,
 		RemoteUpdatedAt: ts,
 		External:        true,
@@ -1190,6 +1103,7 @@ func convertDSHV4Stream(r io.Reader) (dshMeta, []frame, error) {
 		msgs      []frame
 		seenUsers = map[string]bool{}
 		toolNames = map[string]string{}
+		toolArgs  = map[string]json.RawMessage{}
 	)
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 32*1024*1024)
@@ -1234,6 +1148,19 @@ func convertDSHV4Stream(r io.Reader) (dshMeta, []frame, error) {
 					meta.Thinking = d.ReasoningEffort
 				}
 			}
+		case "request/context":
+			var d struct {
+				Model         string `json:"model"`
+				ContextWindow int    `json:"contextWindow"`
+			}
+			if json.Unmarshal(rec.Data, &d) == nil {
+				if d.ContextWindow > 0 {
+					meta.ContextWindow = d.ContextWindow
+				}
+				if d.Model != "" && meta.Model == "" {
+					meta.Model = d.Model
+				}
+			}
 		case "user/message":
 			var d struct {
 				ID     string `json:"id"`
@@ -1273,6 +1200,14 @@ func convertDSHV4Stream(r io.Reader) (dshMeta, []frame, error) {
 
 		case "assistant/message":
 			var d struct {
+				Usage *struct {
+					InputTokens      int64   `json:"inputTokens"`
+					OutputTokens     int64   `json:"outputTokens"`
+					CacheReadTokens  int64   `json:"cacheReadTokens"`
+					CacheWriteTokens int64   `json:"cacheWriteTokens"`
+					TotalTokens      int64   `json:"totalTokens"`
+					Cost             float64 `json:"cost"`
+				} `json:"usage"`
 				Message struct {
 					Content []struct {
 						Type string `json:"type"`
@@ -1297,12 +1232,30 @@ func convertDSHV4Stream(r io.Reader) (dshMeta, []frame, error) {
 				}
 			}
 			if len(blocks) > 0 {
-				msgs = append(msgs, frame{
+				msg := frame{
 					"role":       "assistant",
 					"stopReason": "stop",
 					"timestamp":  ts,
 					"content":    blocks,
-				})
+				}
+				if d.Usage != nil && (d.Usage.InputTokens > 0 || d.Usage.OutputTokens > 0 || d.Usage.TotalTokens > 0 || d.Usage.CacheReadTokens > 0) {
+					totalTok := d.Usage.TotalTokens
+					if totalTok == 0 {
+						totalTok = d.Usage.InputTokens + d.Usage.OutputTokens + d.Usage.CacheReadTokens + d.Usage.CacheWriteTokens
+					}
+					u := frame{
+						"input":       d.Usage.InputTokens,
+						"output":      d.Usage.OutputTokens,
+						"cacheRead":   d.Usage.CacheReadTokens,
+						"cacheWrite":  d.Usage.CacheWriteTokens,
+						"totalTokens": totalTok,
+					}
+					if d.Usage.Cost > 0 {
+						u["cost"] = frame{"total": d.Usage.Cost}
+					}
+					msg["usage"] = u
+				}
+				msgs = append(msgs, msg)
 			}
 
 		case "tool/call":
@@ -1317,6 +1270,7 @@ func convertDSHV4Stream(r io.Reader) (dshMeta, []frame, error) {
 			name := firstNonEmpty(d.Name, "tool")
 			toolNames[d.CallID] = name
 			args := normalizeToolArgs(d.Arguments, name)
+			toolArgs[d.CallID] = args
 			callBlock := frame{
 				"type":      "toolCall",
 				"id":        d.CallID,
@@ -1354,14 +1308,19 @@ func convertDSHV4Stream(r io.Reader) (dshMeta, []frame, error) {
 					blocks = append(blocks, frame{"type": "text", "text": b.Text})
 				}
 			}
-			msgs = append(msgs, frame{
+			tName := firstNonEmpty(toolNames[d.Message.ToolCallID], "tool")
+			rec := frame{
 				"role":       "toolResult",
 				"toolCallId": d.Message.ToolCallID,
-				"toolName":   firstNonEmpty(toolNames[d.Message.ToolCallID], "tool"),
+				"toolName":   tName,
 				"isError":    isErr,
 				"timestamp":  ts,
 				"content":    blocks,
-			})
+			}
+			if diff := synthesizeDiffFromToolArgs(tName, toolArgs[d.Message.ToolCallID]); diff != "" {
+				rec["details"] = frame{"diff": diff}
+			}
+			msgs = append(msgs, rec)
 		}
 	}
 	return meta, msgs, sc.Err()
@@ -1403,35 +1362,9 @@ func (s *session) forkACPSession(path string) (string, string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	var liveClient *acpClient
-	s.agentMu.Lock()
-	for _, a := range s.agents {
-		if a != nil && a.acp != nil && a.acp.backend == backend && a.acp.client != nil && !a.acp.isStopping() {
-			liveClient = a.acp.client
-			break
-		}
-	}
-	s.agentMu.Unlock()
-
-	client := liveClient
-	if client == nil {
-		bin, args := s.resolveBackendCommand(backend)
-		if bin == "" {
-			return "", "", fmt.Errorf("%s binary not found", backend)
-		}
-		var err error
-		client, err = startACPClient(bin, args, s.cwd, nil, nil, nil, nil)
-		if err != nil {
-			return "", "", err
-		}
-		defer client.Stop()
-		if _, err := client.Call(ctx, "initialize", map[string]any{
-			"protocolVersion":    1,
-			"clientCapabilities": map[string]any{},
-			"clientInfo":         map[string]any{"name": "pig-relay", "version": buildVersion},
-		}); err != nil {
-			return "", "", err
-		}
+	client, err := s.acquireACPClient(ctx, backend)
+	if err != nil {
+		return "", "", err
 	}
 
 	raw, err := client.Call(ctx, "session/fork", map[string]any{
@@ -1467,6 +1400,7 @@ func (s *session) forkACPSession(path string) (string, string, error) {
 	newHdr := acpSessionHeader{
 		Type:            "session",
 		Version:         3,
+		MirrorRev:       currentACPMirrorRev,
 		ID:              newID,
 		ACPSessionID:    newID,
 		Backend:         backend,
@@ -1474,6 +1408,7 @@ func (s *session) forkACPSession(path string) (string, string, error) {
 		CWD:             sessionCwd,
 		Model:           hdr.Model,
 		ThinkingLevel:   hdr.ThinkingLevel,
+		ContextWindow:   hdr.ContextWindow,
 		RemoteUpdatedAt: ts,
 		External:        false,
 		Hydrated:        true,

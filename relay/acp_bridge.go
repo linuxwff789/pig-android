@@ -96,28 +96,33 @@ type acpBridge struct {
 	commands         []map[string]any
 
 	// Streaming turn accumulator & queued prompts.
-	turnActive       bool
-	turnSeq          int
-	turnStartAt      time.Time
-	stepStartAt      time.Time
-	turnOutputTokens int64
-	assistantOpen    bool
-	assistantID      string
-	assistantText    strings.Builder
-	assistantThink   strings.Builder
-	activeToolName   map[string]string
-	activeToolArgs   map[string]json.RawMessage
-	activeToolOut    map[string]*strings.Builder
-	activeToolDiff   map[string]string
-	activeToolImages map[string][]frame
-	activeToolStart  map[string]time.Time
-	pendingPerms     map[string]acpPermissionPending
-	permCounter      int
-	cancelPrompt     context.CancelFunc
-	steerQueue       []acpQueuedPrompt
-	followUpQueue    []acpQueuedPrompt
-	steerInterrupt   bool
-	stats            acpSessionStats
+	turnActive           bool
+	turnSeq              int
+	turnStartAt          time.Time
+	stepStartAt          time.Time
+	turnInputTokens      int64
+	turnOutputTokens     int64
+	turnCacheReadTokens  int64
+	turnCacheWriteTokens int64
+	turnCost             float64
+	assistantOpen        bool
+	assistantID          string
+	assistantText        strings.Builder
+	assistantThink       strings.Builder
+	activeToolName       map[string]string
+	activeToolArgs       map[string]json.RawMessage
+	activeToolOut        map[string]*strings.Builder
+	activeToolDiff       map[string]string
+	activeToolImages     map[string][]frame
+	activeToolExit       map[string]*int
+	activeToolStart      map[string]time.Time
+	pendingPerms         map[string]acpPermissionPending
+	permCounter          int
+	cancelPrompt         context.CancelFunc
+	steerQueue           []acpQueuedPrompt
+	followUpQueue        []acpQueuedPrompt
+	steerInterrupt       bool
+	stats                acpSessionStats
 
 	fileMu sync.Mutex
 }
@@ -125,10 +130,6 @@ type acpBridge struct {
 func (s *session) startACPAgent(backend, path string, load bool) (*agentProc, error) {
 	if !s.install.isReady() {
 		return nil, errors.New("install in progress")
-	}
-	bin, args := s.resolveBackendCommand(backend)
-	if bin == "" {
-		return nil, fmt.Errorf("%s binary not found in PATH", backend)
 	}
 
 	a := &agentProc{
@@ -150,13 +151,42 @@ func (s *session) startACPAgent(backend, path string, load bool) (*agentProc, er
 		activeToolOut:    map[string]*strings.Builder{},
 		activeToolDiff:   map[string]string{},
 		activeToolImages: map[string][]frame{},
+		activeToolExit:   map[string]*int{},
 		activeToolStart:  map[string]time.Time{},
 		pendingPerms:     map[string]acpPermissionPending{},
 	}
 	a.acp = b
 
-	client, err := startACPClient(
-		bin, args, s.cwd,
+	if cached := s.getACPMeta(backend); cached != nil {
+		b.models = cached.Models
+		b.currentModel = cached.CurrentModel
+		b.modelConfigID = cached.ModelConfigID
+		b.thinkingConfigID = cached.ThinkingConfigID
+		b.thinkingLevels = cached.ThinkingLevels
+		b.thinkingLevel = cached.ThinkingLevel
+		b.modes = cached.Modes
+		b.currentMode = cached.CurrentMode
+		b.commands = cached.Commands
+		b.stats.contextWindow = cached.ContextWindow
+	}
+	if backend == backendDSH && len(b.commands) == 0 {
+		b.commands = s.discoverDSHCommands()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	client, err := s.acquireACPClient(ctx, backend)
+	if err != nil {
+		return nil, err
+	}
+	b.client = client
+	b.supportsImages = client.initCaps.SupportsImages
+	b.canResume = client.initCaps.CanResume
+	b.canLoad = client.initCaps.CanLoad
+	b.canFork = client.initCaps.CanFork
+	b.canClose = client.initCaps.CanClose
+
+	client.SetHandlers(
 		b.onNotify,
 		b.onRequest,
 		func(line string) {
@@ -164,41 +194,9 @@ func (s *session) startACPAgent(backend, path string, load bool) (*agentProc, er
 			s.emitLog(backend, logLevel(line), line)
 			log.Printf("%s stderr: %s", backend, line)
 		},
-		func(code int, exitErr error) {
-			s.agentMu.Lock()
-			if a.path != "" && s.agents[a.path] == a {
-				delete(s.agents, a.path)
-			}
-			if s.agents[""] == a {
-				delete(s.agents, "")
-			}
-			wasActive := s.active == a
-			if wasActive {
-				s.active = nil
-			}
-			s.agentMu.Unlock()
-			if wasActive {
-				_ = s.send(frame{
-					"type":   "relay_exit",
-					"code":   code,
-					"stderr": a.stderrTail(),
-					"reason": a.lastStderr(),
-				})
-			}
-			if !b.client.stopping.Load() {
-				logf("%s exited: code=%d err=%v path=%q", backend, code, exitErr, s.agentPath(a))
-			}
-		},
 	)
-	if err != nil {
-		return nil, err
-	}
-	b.client = client
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
 	if err := b.initialize(ctx, path, load); err != nil {
-		client.Stop()
 		return nil, err
 	}
 	a.path = b.sessionFile
@@ -206,44 +204,8 @@ func (s *session) startACPAgent(backend, path string, load bool) (*agentProc, er
 }
 
 func (b *acpBridge) initialize(ctx context.Context, existingPath string, load bool) error {
-	initRaw, err := b.client.Call(ctx, "initialize", map[string]any{
-		"protocolVersion":    1,
-		"clientCapabilities": map[string]any{},
-		"clientInfo": map[string]any{
-			"name":    "pig-relay",
-			"version": buildVersion,
-		},
-	})
-	if err != nil {
-		return fmt.Errorf("acp initialize: %w", err)
-	}
-	var initResp struct {
-		AgentCapabilities struct {
-			LoadSession        bool `json:"loadSession"`
-			PromptCapabilities struct {
-				Image bool `json:"image"`
-			} `json:"promptCapabilities"`
-			SessionCapabilities struct {
-				Resume any `json:"resume"`
-				Load   any `json:"load"`
-				Fork   any `json:"fork"`
-				Close  any `json:"close"`
-			} `json:"sessionCapabilities"`
-		} `json:"agentCapabilities"`
-	}
-	if json.Unmarshal(initRaw, &initResp) == nil {
-		b.supportsImages = initResp.AgentCapabilities.PromptCapabilities.Image
-		b.canResume = initResp.AgentCapabilities.SessionCapabilities.Resume != nil
-		b.canLoad = initResp.AgentCapabilities.LoadSession || initResp.AgentCapabilities.SessionCapabilities.Load != nil
-		b.canFork = initResp.AgentCapabilities.SessionCapabilities.Fork != nil
-		b.canClose = initResp.AgentCapabilities.SessionCapabilities.Close != nil
-	}
-
 	if load && existingPath != "" {
-		if err := b.openOrResumeSession(ctx, existingPath); err != nil {
-			return err
-		}
-		return nil
+		return b.openOrResumeSession(ctx, existingPath)
 	}
 	return b.createNewACPSession(ctx)
 }
@@ -255,10 +217,15 @@ func (b *acpBridge) openOrResumeSession(ctx context.Context, path string) error 
 	savedModel := hdr.Model
 	savedThinking := hdr.ThinkingLevel
 	sessionCwd := firstNonEmpty(hdr.CWD, b.session.cwd)
+	restoredStats := scanACPSessionStats(path)
 
 	b.mu.Lock()
 	b.sessionFile = path
 	b.headerWritten = true
+	b.stats = restoredStats
+	if b.stats.contextWindow == 0 && hdr.ContextWindow > 0 {
+		b.stats.contextWindow = hdr.ContextWindow
+	}
 	b.mu.Unlock()
 
 	if savedID != "" && b.canResume {
@@ -274,7 +241,11 @@ func (b *acpBridge) openOrResumeSession(ctx context.Context, path string) error 
 			b.applySessionMetadata(raw)
 			if savedModel != "" && b.currentModel.ID == "" {
 				b.mu.Lock()
-				b.currentModel = acpModel{Provider: b.backend, ID: savedModel, Name: savedModel}
+				cw := defaultACPContextWindow(b.backend, savedModel)
+				if b.stats.contextWindow > 0 {
+					cw = b.stats.contextWindow
+				}
+				b.currentModel = acpModel{Provider: b.backend, ID: savedModel, Name: savedModel, ContextWindow: cw}
 				b.mu.Unlock()
 			}
 			if savedThinking != "" && b.thinkingLevel == "" {
@@ -345,7 +316,6 @@ func (b *acpBridge) applySessionMetadata(raw json.RawMessage) {
 		return
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if resp.SessionID != "" {
 		b.acpSessionID = resp.SessionID
 	}
@@ -364,12 +334,17 @@ func (b *acpBridge) applySessionMetadata(raw json.RawMessage) {
 			if name == "" {
 				name = m.ModelID
 			}
+			cw := b.stats.contextWindow
+			if cw == 0 {
+				cw = defaultACPContextWindow(b.backend, m.ModelID)
+			}
 			models = append(models, acpModel{
-				Provider:  b.backend,
-				ID:        m.ModelID,
-				Name:      name,
-				Reasoning: true,
-				Images:    b.supportsImages,
+				Provider:      b.backend,
+				ID:            m.ModelID,
+				Name:          name,
+				Reasoning:     true,
+				Images:        b.supportsImages,
+				ContextWindow: cw,
 			})
 		}
 		b.models = models
@@ -387,6 +362,58 @@ func (b *acpBridge) applySessionMetadata(raw json.RawMessage) {
 	}
 	if len(resp.ConfigOptions) > 0 {
 		b.applyConfigOptionsLocked(resp.ConfigOptions)
+	}
+	if b.currentModel.ContextWindow == 0 && b.currentModel.ID != "" {
+		cw := b.stats.contextWindow
+		if cw == 0 {
+			cw = defaultACPContextWindow(b.backend, b.currentModel.ID)
+		}
+		b.currentModel.ContextWindow = cw
+	}
+	if b.stats.contextWindow == 0 && b.currentModel.ContextWindow > 0 {
+		b.stats.contextWindow = b.currentModel.ContextWindow
+	}
+	snapModels := append([]acpModel(nil), b.models...)
+	snapCurModel := b.currentModel
+	snapModelCfg := b.modelConfigID
+	snapThinkCfg := b.thinkingConfigID
+	snapThinkLvls := append([]string(nil), b.thinkingLevels...)
+	snapThink := b.thinkingLevel
+	snapModes := append([]acpModeInfo(nil), b.modes...)
+	snapCurMode := b.currentMode
+	snapCtxWin := b.stats.contextWindow
+	b.mu.Unlock()
+
+	if b.session != nil {
+		b.session.updateACPMeta(b.backend, func(c *acpBackendCache) {
+			if len(snapModels) > 0 {
+				c.Models = snapModels
+			}
+			if snapCurModel.ID != "" {
+				c.CurrentModel = snapCurModel
+			}
+			if snapModelCfg != "" {
+				c.ModelConfigID = snapModelCfg
+			}
+			if snapThinkCfg != "" {
+				c.ThinkingConfigID = snapThinkCfg
+			}
+			if len(snapThinkLvls) > 0 {
+				c.ThinkingLevels = snapThinkLvls
+			}
+			if snapThink != "" {
+				c.ThinkingLevel = snapThink
+			}
+			if len(snapModes) > 0 {
+				c.Modes = snapModes
+			}
+			if snapCurMode != "" {
+				c.CurrentMode = snapCurMode
+			}
+			if snapCtxWin > 0 {
+				c.ContextWindow = snapCtxWin
+			}
+		})
 	}
 }
 
@@ -473,12 +500,17 @@ func (b *acpBridge) applyConfigOptionsLocked(opts []acpConfigOption) {
 				if name == "" {
 					name = it.Value
 				}
+				cw := b.stats.contextWindow
+				if cw == 0 {
+					cw = defaultACPContextWindow(b.backend, it.Value)
+				}
 				models = append(models, acpModel{
-					Provider:  provider,
-					ID:        it.Value,
-					Name:      name,
-					Reasoning: hasThought,
-					Images:    b.supportsImages,
+					Provider:      provider,
+					ID:            it.Value,
+					Name:          name,
+					Reasoning:     hasThought,
+					Images:        b.supportsImages,
+					ContextWindow: cw,
 				})
 			}
 			if len(models) > 0 {
@@ -494,7 +526,11 @@ func (b *acpBridge) applyConfigOptionsLocked(opts []acpConfigOption) {
 				}
 			}
 			if !matched && cur != "" {
-				b.currentModel = acpModel{Provider: b.backend, ID: cur, Name: cur, Reasoning: hasThought, Images: b.supportsImages}
+				cw := b.stats.contextWindow
+				if cw == 0 {
+					cw = defaultACPContextWindow(b.backend, cur)
+				}
+				b.currentModel = acpModel{Provider: b.backend, ID: cur, Name: cur, Reasoning: hasThought, Images: b.supportsImages, ContextWindow: cw}
 			}
 		}
 	}
@@ -543,8 +579,10 @@ func (b *acpBridge) stop() {
 		cancel()
 	}
 	b.closeCurrentACPSession()
+	// Keep the shared per-backend warm acpClient alive in the pool so switching
+	// sessions or backends never spawns redundant child processes.
 	if b.client != nil {
-		b.client.Stop()
+		b.client.SetHandlers(nil, nil, nil)
 	}
 }
 
@@ -621,6 +659,8 @@ func (b *acpBridge) write(line []byte) error {
 		b.handleSetSessionName(req.ID, req.Name)
 	case "clear_queue":
 		b.handleClearQueue(req.ID, req.Kind)
+	case "compact":
+		go b.handleCompact(req.ID)
 	case "prompt", "steer", "follow_up":
 		go b.handlePrompt(req.ID, req.Type, req.StreamingBehavior, req.Message, req.Images)
 	case "abort":
@@ -683,12 +723,21 @@ func (b *acpBridge) handleGetState(id any) {
 		"autoRetryEnabled":      false,
 	}
 	if cur.ID != "" {
+		cw := cur.ContextWindow
+		if cw == 0 {
+			b.mu.Lock()
+			cw = b.stats.contextWindow
+			b.mu.Unlock()
+		}
+		if cw == 0 {
+			cw = defaultACPContextWindow(backend, cur.ID)
+		}
 		data["model"] = frame{
 			"provider":      cur.Provider,
 			"id":            cur.ID,
 			"name":          cur.Name,
 			"reasoning":     cur.Reasoning,
-			"contextWindow": cur.ContextWindow,
+			"contextWindow": cw,
 		}
 	}
 	b.emit(frame{
@@ -700,40 +749,39 @@ func (b *acpBridge) handleGetState(id any) {
 func (b *acpBridge) handleGetSessionStats(id any) {
 	b.mu.Lock()
 	st := b.stats
-	ctxWin := st.contextWindow
-	if ctxWin == 0 {
-		ctxWin = b.currentModel.ContextWindow
+	fallbackWin := b.currentModel.ContextWindow
+	if fallbackWin == 0 {
+		fallbackWin = defaultACPContextWindow(b.backend, b.currentModel.ID)
 	}
 	b.mu.Unlock()
 
-	total := st.inputTokens + st.outputTokens + st.cacheReadTokens + st.cacheWriteTokens
-	data := frame{
-		"tokens": frame{
-			"input":      st.inputTokens,
-			"output":     st.outputTokens,
-			"cacheRead":  st.cacheReadTokens,
-			"cacheWrite": st.cacheWriteTokens,
-			"total":      total,
-		},
-		"cost":              st.cost,
-		"userMessages":      st.userMessages,
-		"assistantMessages": st.assistantMessages,
-		"toolCalls":         st.toolCalls,
-		"toolResults":       st.toolResults,
-		"totalMessages":     st.userMessages + st.assistantMessages + st.toolResults,
-	}
-	if st.contextTokens > 0 && ctxWin > 0 {
-		pct := float64(st.contextTokens) * 100.0 / float64(ctxWin)
-		data["contextUsage"] = frame{
-			"tokens":        st.contextTokens,
-			"contextWindow": ctxWin,
-			"percent":       pct,
-		}
-	}
 	b.emit(frame{
 		"type": "response", "id": id, "command": "get_session_stats",
-		"success": true, "data": data,
+		"success": true, "data": buildACPStatsFrame(st, fallbackWin),
 	})
+}
+
+func (b *acpBridge) handleCompact(id any) {
+	b.mu.Lock()
+	supportsCompact := b.backend == backendAGY
+	for _, c := range b.commands {
+		if strings.EqualFold(fmt.Sprint(c["name"]), "compact") {
+			supportsCompact = true
+			break
+		}
+	}
+	b.mu.Unlock()
+
+	if !supportsCompact {
+		b.emit(frame{
+			"type": "response", "id": id, "command": "compact",
+			"success": false, "error": "当前后端不支持 /compact",
+		})
+		return
+	}
+	b.emit(frame{"type": "compaction_start"})
+	b.handlePrompt(id, "compact", "", "/compact", nil)
+	b.emit(frame{"type": "compaction_end", "aborted": false})
 }
 
 func (b *acpBridge) handleSetMode(id any, modeID string) {
@@ -749,21 +797,28 @@ func (b *acpBridge) handleSetMode(id any, modeID string) {
 	sid := b.acpSessionID
 	b.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	if _, err := b.client.Call(ctx, "session/set_mode", map[string]any{
-		"sessionId": sid,
-		"modeId":    modeID,
-	}); err != nil {
-		b.emit(frame{
-			"type": "response", "id": id, "command": "set_mode",
-			"success": false, "error": err.Error(),
-		})
-		return
+	if sid != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if _, err := b.client.Call(ctx, "session/set_mode", map[string]any{
+			"sessionId": sid,
+			"modeId":    modeID,
+		}); err != nil {
+			b.emit(frame{
+				"type": "response", "id": id, "command": "set_mode",
+				"success": false, "error": err.Error(),
+			})
+			return
+		}
 	}
 	b.mu.Lock()
 	b.currentMode = modeID
 	b.mu.Unlock()
+	if b.session != nil {
+		b.session.updateACPMeta(b.backend, func(c *acpBackendCache) {
+			c.CurrentMode = modeID
+		})
+	}
 	b.emit(frame{
 		"type": "response", "id": id, "command": "set_mode",
 		"success": true, "data": frame{"mode": modeID},
@@ -861,13 +916,20 @@ func (b *acpBridge) handleGetModels(id any) {
 		if m.Images {
 			inputs = append(inputs, "image")
 		}
+		cw := m.ContextWindow
+		if cw == 0 {
+			cw = b.stats.contextWindow
+		}
+		if cw == 0 {
+			cw = defaultACPContextWindow(b.backend, m.ID)
+		}
 		models = append(models, frame{
 			"provider":      m.Provider,
 			"id":            m.ID,
 			"name":          m.Name,
 			"reasoning":     m.Reasoning,
 			"input":         inputs,
-			"contextWindow": m.ContextWindow,
+			"contextWindow": cw,
 		})
 	}
 	b.mu.Unlock()
@@ -883,32 +945,34 @@ func (b *acpBridge) handleSetModel(id any, provider, modelID string) {
 	cfgID := b.modelConfigID
 	b.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	var (
-		raw json.RawMessage
-		err error
-	)
-	if cfgID != "" {
-		raw, err = b.client.Call(ctx, "session/set_config_option", map[string]any{
-			"sessionId": sid,
-			"configId":  cfgID,
-			"value":     modelID,
-		})
-	} else {
-		raw, err = b.client.Call(ctx, "session/set_model", map[string]any{
-			"sessionId": sid,
-			"modelId":   modelID,
-		})
+	if sid != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		var (
+			raw json.RawMessage
+			err error
+		)
+		if cfgID != "" {
+			raw, err = b.client.Call(ctx, "session/set_config_option", map[string]any{
+				"sessionId": sid,
+				"configId":  cfgID,
+				"value":     modelID,
+			})
+		} else {
+			raw, err = b.client.Call(ctx, "session/set_model", map[string]any{
+				"sessionId": sid,
+				"modelId":   modelID,
+			})
+		}
+		if err != nil {
+			b.emit(frame{
+				"type": "response", "id": id, "command": "set_model",
+				"success": false, "error": err.Error(),
+			})
+			return
+		}
+		b.applySessionMetadata(raw)
 	}
-	if err != nil {
-		b.emit(frame{
-			"type": "response", "id": id, "command": "set_model",
-			"success": false, "error": err.Error(),
-		})
-		return
-	}
-	b.applySessionMetadata(raw)
 	b.mu.Lock()
 	matched := false
 	for _, m := range b.models {
@@ -923,18 +987,25 @@ func (b *acpBridge) handleSetModel(id any, provider, modelID string) {
 		if prov == "" {
 			prov = b.backend
 		}
-		b.currentModel = acpModel{Provider: prov, ID: modelID, Name: modelID, Images: b.supportsImages}
+		cw := defaultACPContextWindow(b.backend, modelID)
+		b.currentModel = acpModel{Provider: prov, ID: modelID, Name: modelID, Images: b.supportsImages, ContextWindow: cw}
 	}
 	cur := b.currentModel
 	b.mu.Unlock()
+	if b.session != nil {
+		b.session.updateACPMeta(b.backend, func(c *acpBackendCache) {
+			c.CurrentModel = cur
+		})
+	}
 
 	b.emit(frame{
 		"type": "response", "id": id, "command": "set_model",
 		"success": true,
 		"data": frame{
-			"provider": cur.Provider,
-			"id":       cur.ID,
-			"name":     cur.Name,
+			"provider":      cur.Provider,
+			"id":            cur.ID,
+			"name":          cur.Name,
+			"contextWindow": cur.ContextWindow,
 		},
 	})
 }
@@ -945,7 +1016,7 @@ func (b *acpBridge) handleSetThinkingLevel(id any, level string) {
 	cfgID := b.thinkingConfigID
 	b.mu.Unlock()
 
-	if cfgID != "" {
+	if cfgID != "" && sid != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		raw, err := b.client.Call(ctx, "session/set_config_option", map[string]any{
@@ -965,6 +1036,11 @@ func (b *acpBridge) handleSetThinkingLevel(id any, level string) {
 	b.mu.Lock()
 	b.thinkingLevel = level
 	b.mu.Unlock()
+	if b.session != nil {
+		b.session.updateACPMeta(b.backend, func(c *acpBackendCache) {
+			c.ThinkingLevel = level
+		})
+	}
 	b.emit(frame{
 		"type": "response", "id": id, "command": "set_thinking_level",
 		"success": true, "data": frame{"level": level},
@@ -972,25 +1048,34 @@ func (b *acpBridge) handleSetThinkingLevel(id any, level string) {
 }
 
 func (b *acpBridge) handleNewSession(id any) {
+	// Close the previous remote session and enter lazy draft state: do NOT
+	// call remote `session/new` until the user actually sends a prompt.
 	b.closeCurrentACPSession()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	if err := b.createNewACPSession(ctx); err != nil {
-		b.emit(frame{
-			"type": "response", "id": id, "command": "new_session",
-			"success": false, "error": err.Error(),
-		})
-		return
-	}
 	b.mu.Lock()
-	b.stats = acpSessionStats{}
+	ctxWin := b.stats.contextWindow
+	if ctxWin == 0 {
+		ctxWin = b.currentModel.ContextWindow
+	}
+	b.acpSessionID = ""
+	b.sessionFile = ""
+	b.headerWritten = false
+	b.stats = acpSessionStats{contextWindow: ctxWin}
 	b.steerQueue = nil
 	b.followUpQueue = nil
 	b.mu.Unlock()
-	b.session.mapAgentPath(b.agent, b.sessionFile)
+	b.session.agentMu.Lock()
+	if b.agent.path != "" && b.session.agents[b.agent.path] == b.agent {
+		delete(b.session.agents, b.agent.path)
+	}
+	b.agent.path = ""
+	b.session.agents[""] = b.agent
+	if b.session.active == b.agent {
+		b.session.activePath = ""
+	}
+	b.session.agentMu.Unlock()
 	b.emit(frame{
 		"type": "response", "id": id, "command": "new_session",
-		"success": true, "data": frame{},
+		"success": true, "data": frame{"backend": b.backend},
 	})
 }
 
@@ -1082,16 +1167,59 @@ func (b *acpBridge) runOnePromptTurn(text string, images []acpPromptImage) (abor
 	b.turnSeq++
 	b.turnStartAt = time.Now()
 	b.stepStartAt = b.turnStartAt
+	b.turnInputTokens = 0
 	b.turnOutputTokens = 0
+	b.turnCacheReadTokens = 0
+	b.turnCacheWriteTokens = 0
+	b.turnCost = 0
 	b.assistantOpen = false
 	b.assistantText.Reset()
 	b.assistantThink.Reset()
 	b.stats.userMessages++
 	sid := b.acpSessionID
+	wantModel := b.currentModel.ID
+	wantModelCfg := b.modelConfigID
+	wantMode := b.currentMode
+	wantThinking := b.thinkingLevel
+	wantThinkCfg := b.thinkingConfigID
 	supportsImg := b.supportsImages
 	ctx, cancel := context.WithCancel(context.Background())
 	b.cancelPrompt = cancel
 	b.mu.Unlock()
+
+	// Lazy materialization: only create the remote ACP session when the user
+	// actually sends a prompt, then apply any draft model/mode/thinking choices.
+	if sid == "" {
+		if err := b.createNewACPSession(ctx); err != nil {
+			cancel()
+			b.finalizeAssistantIfOpen(err, false)
+			return false, false
+		}
+		b.mu.Lock()
+		sid = b.acpSessionID
+		b.mu.Unlock()
+		if wantModel != "" && wantModel != b.currentModel.ID {
+			if wantModelCfg != "" {
+				_, _ = b.client.Call(ctx, "session/set_config_option", map[string]any{
+					"sessionId": sid, "configId": wantModelCfg, "value": wantModel,
+				})
+			} else {
+				_, _ = b.client.Call(ctx, "session/set_model", map[string]any{
+					"sessionId": sid, "modelId": wantModel,
+				})
+			}
+		}
+		if wantMode != "" && wantMode != b.currentMode {
+			_, _ = b.client.Call(ctx, "session/set_mode", map[string]any{
+				"sessionId": sid, "modeId": wantMode,
+			})
+		}
+		if wantThinking != "" && wantThinkCfg != "" && wantThinking != b.thinkingLevel {
+			_, _ = b.client.Call(ctx, "session/set_config_option", map[string]any{
+				"sessionId": sid, "configId": wantThinkCfg, "value": wantThinking,
+			})
+		}
+	}
 
 	userBlocks := []any{}
 	acpBlocks := []any{}
@@ -1199,7 +1327,12 @@ func (b *acpBridge) finalizeAssistantIfOpen(promptErr error, cancelled bool) {
 	if startAt.IsZero() {
 		startAt = b.turnStartAt
 	}
+	inTok := b.turnInputTokens
 	outTok := b.turnOutputTokens
+	cacheR := b.turnCacheReadTokens
+	cacheW := b.turnCacheWriteTokens
+	turnCost := b.turnCost
+	ctxTok := b.stats.contextTokens
 	b.assistantOpen = false
 	b.assistantText.Reset()
 	b.assistantThink.Reset()
@@ -1236,8 +1369,22 @@ func (b *acpBridge) finalizeAssistantIfOpen(promptErr error, cancelled bool) {
 		"content":    content,
 		"durationMs": durMs,
 	}
-	if outTok > 0 {
-		msg["usage"] = frame{"output": outTok}
+	if inTok > 0 || outTok > 0 || cacheR > 0 || cacheW > 0 || ctxTok > 0 || turnCost > 0 {
+		totalTok := int64(ctxTok)
+		if totalTok == 0 {
+			totalTok = inTok + outTok + cacheR + cacheW
+		}
+		u := frame{
+			"input":       inTok,
+			"output":      outTok,
+			"cacheRead":   cacheR,
+			"cacheWrite":  cacheW,
+			"totalTokens": totalTok,
+		}
+		if turnCost > 0 {
+			u["cost"] = frame{"total": turnCost}
+		}
+		msg["usage"] = u
 	}
 	if errMsg != "" {
 		msg["stopReason"] = "error"
@@ -1314,8 +1461,17 @@ func (b *acpBridge) applyUsagePayload(raw json.RawMessage) {
 	b.stats.outputTokens += outTok
 	b.stats.cacheReadTokens += cacheR
 	b.stats.cacheWriteTokens += cacheW
+	if inTok > 0 {
+		b.turnInputTokens += inTok
+	}
 	if outTok > 0 {
 		b.turnOutputTokens += outTok
+	}
+	if cacheR > 0 {
+		b.turnCacheReadTokens += cacheR
+	}
+	if cacheW > 0 {
+		b.turnCacheWriteTokens += cacheW
 	}
 	if ctxUsed > 0 {
 		b.stats.contextTokens = ctxUsed
@@ -1324,14 +1480,41 @@ func (b *acpBridge) applyUsagePayload(raw json.RawMessage) {
 	}
 	if ctxWin > 0 {
 		b.stats.contextWindow = ctxWin
-		if b.currentModel.ContextWindow == 0 {
-			b.currentModel.ContextWindow = ctxWin
+		b.currentModel.ContextWindow = ctxWin
+		for i := range b.models {
+			if b.models[i].ContextWindow == 0 || b.models[i].ID == b.currentModel.ID {
+				b.models[i].ContextWindow = ctxWin
+			}
 		}
 	}
 	if cost > 0 {
 		b.stats.cost += cost
+		b.turnCost += cost
+	}
+	stSnap := b.stats
+	fallbackWin := b.currentModel.ContextWindow
+	if fallbackWin == 0 {
+		fallbackWin = defaultACPContextWindow(b.backend, b.currentModel.ID)
 	}
 	b.mu.Unlock()
+
+	if ctxWin > 0 && b.session != nil {
+		b.session.updateACPMeta(b.backend, func(c *acpBackendCache) {
+			c.ContextWindow = ctxWin
+			if c.CurrentModel.ID != "" {
+				c.CurrentModel.ContextWindow = ctxWin
+			}
+			for i := range c.Models {
+				if c.Models[i].ContextWindow == 0 || c.Models[i].ID == c.CurrentModel.ID {
+					c.Models[i].ContextWindow = ctxWin
+				}
+			}
+		})
+	}
+	b.emit(frame{
+		"type": "stats_update",
+		"data": buildACPStatsFrame(stSnap, fallbackWin),
+	})
 }
 
 func jsonInt64(m map[string]any, keys ...string) int64 {
@@ -1359,39 +1542,97 @@ func jsonFloat64(m map[string]any, keys ...string) float64 {
 	return 0
 }
 
-// buildUnifiedDiff produces a compact unified diff suitable for Pig's ToolCards DiffBlock.
-func buildUnifiedDiff(path, oldText, newText string) string {
-	var sb strings.Builder
-	if path != "" {
-		sb.WriteString("--- a/")
-		sb.WriteString(path)
-		sb.WriteByte('\n')
-		sb.WriteString("+++ b/")
-		sb.WriteString(path)
-		sb.WriteByte('\n')
-	}
-	oldLines := splitNonEmptyLines(oldText)
-	newLines := splitNonEmptyLines(newText)
-	sb.WriteString(fmt.Sprintf("@@ -1,%d +1,%d @@\n", len(oldLines), len(newLines)))
-	for _, l := range oldLines {
-		sb.WriteByte('-')
-		sb.WriteString(l)
-		sb.WriteByte('\n')
-	}
-	for _, l := range newLines {
-		sb.WriteByte('+')
-		sb.WriteString(l)
-		sb.WriteByte('\n')
-	}
-	return strings.TrimRight(sb.String(), "\n")
-}
-
 func splitNonEmptyLines(s string) []string {
 	if s == "" {
 		return nil
 	}
 	s = strings.TrimSuffix(s, "\n")
 	return strings.Split(s, "\n")
+}
+
+func (b *acpBridge) finishActiveTool(toolCallID, title string, isErr bool) {
+	b.mu.Lock()
+	name := b.activeToolName[toolCallID]
+	if name == "" {
+		name = firstNonEmpty(title, "tool")
+	}
+	fullOut := ""
+	if sb := b.activeToolOut[toolCallID]; sb != nil {
+		fullOut = sb.String()
+	}
+	fullDiff := b.activeToolDiff[toolCallID]
+	fullImgs := b.activeToolImages[toolCallID]
+	toolArgs := b.activeToolArgs[toolCallID]
+	toolExit := b.activeToolExit[toolCallID]
+	toolStart := b.activeToolStart[toolCallID]
+	b.stats.toolResults++
+	delete(b.activeToolName, toolCallID)
+	delete(b.activeToolArgs, toolCallID)
+	delete(b.activeToolOut, toolCallID)
+	delete(b.activeToolDiff, toolCallID)
+	delete(b.activeToolImages, toolCallID)
+	delete(b.activeToolExit, toolCallID)
+	delete(b.activeToolStart, toolCallID)
+	b.mu.Unlock()
+
+	normArgs := normalizeToolArgs(toolArgs, title)
+	if fullDiff == "" {
+		fullDiff = synthesizeDiffFromToolArgs(name, normArgs)
+	}
+
+	toolDurMs := int64(0)
+	if !toolStart.IsZero() {
+		toolDurMs = time.Since(toolStart).Milliseconds()
+	}
+	resultBlocks := []any{}
+	if fullOut != "" {
+		resultBlocks = append(resultBlocks, frame{"type": "text", "text": fullOut})
+	}
+	for _, img := range fullImgs {
+		resultBlocks = append(resultBlocks, img)
+	}
+	resultPayload := frame{"content": resultBlocks}
+	if fullDiff != "" {
+		resultPayload["details"] = frame{"diff": fullDiff}
+	}
+	if toolExit != nil {
+		resultPayload["structured"] = frame{"exit_code": *toolExit}
+	}
+	b.emit(frame{
+		"type":       "tool_execution_end",
+		"toolCallId": toolCallID,
+		"toolName":   name,
+		"isError":    isErr,
+		"durationMs": toolDurMs,
+		"result":     resultPayload,
+	})
+	b.appendMessageRecord(frame{
+		"role":       "assistant",
+		"stopReason": "toolUse",
+		"timestamp":  time.Now().UTC().Format(time.RFC3339Nano),
+		"content": []any{frame{
+			"type":      "toolCall",
+			"id":        toolCallID,
+			"name":      name,
+			"arguments": json.RawMessage(normArgs),
+		}},
+	})
+	toolResultRecord := frame{
+		"role":       "toolResult",
+		"toolCallId": toolCallID,
+		"toolName":   name,
+		"isError":    isErr,
+		"durationMs": toolDurMs,
+		"timestamp":  time.Now().UTC().Format(time.RFC3339Nano),
+		"content":    resultBlocks,
+	}
+	if fullDiff != "" {
+		toolResultRecord["details"] = frame{"diff": fullDiff}
+	}
+	if toolExit != nil {
+		toolResultRecord["structured"] = frame{"exit_code": *toolExit}
+	}
+	b.appendMessageRecord(toolResultRecord)
 }
 
 func (b *acpBridge) onNotify(method string, params json.RawMessage) {
@@ -1456,211 +1697,88 @@ func (b *acpBridge) onNotify(method string, params json.RawMessage) {
 		}
 
 	case "tool_call":
-		var u struct {
-			ToolCallID string          `json:"toolCallId"`
-			Title      string          `json:"title"`
-			Kind       string          `json:"kind"`
-			Status     string          `json:"status"`
-			RawInput   json.RawMessage `json:"rawInput"`
-		}
-		if json.Unmarshal(env.Update, &u) != nil || u.ToolCallID == "" {
+		ev, ok := parseACPToolEvent(env.Update)
+		if !ok {
 			return
 		}
-		name := u.Kind
-		if name == "" {
-			name = u.Title
-		}
-		if name == "" {
-			name = "tool"
-		}
-		args := u.RawInput
-		if len(args) == 0 {
-			args, _ = json.Marshal(frame{"title": u.Title})
-		}
+		name := ev.resolvedName("")
 		b.mu.Lock()
-		b.activeToolName[u.ToolCallID] = name
-		b.activeToolArgs[u.ToolCallID] = args
-		b.activeToolStart[u.ToolCallID] = time.Now()
+		b.activeToolName[ev.ToolCallID] = name
+		b.activeToolArgs[ev.ToolCallID] = ev.Args
+		b.activeToolStart[ev.ToolCallID] = time.Now()
 		b.stats.toolCalls++
+		if ev.Text != "" {
+			sb := b.activeToolOut[ev.ToolCallID]
+			if sb == nil {
+				sb = &strings.Builder{}
+				b.activeToolOut[ev.ToolCallID] = sb
+			}
+			sb.WriteString(ev.Text)
+		}
+		if ev.Diff != "" {
+			b.activeToolDiff[ev.ToolCallID] = ev.Diff
+		}
+		if len(ev.Images) > 0 {
+			b.activeToolImages[ev.ToolCallID] = append(b.activeToolImages[ev.ToolCallID], ev.Images...)
+		}
+		if ev.ExitCode != nil {
+			b.activeToolExit[ev.ToolCallID] = ev.ExitCode
+		}
 		b.mu.Unlock()
 		b.emit(frame{
 			"type":       "tool_execution_start",
-			"toolCallId": u.ToolCallID,
+			"toolCallId": ev.ToolCallID,
 			"toolName":   name,
-			"args":       json.RawMessage(args),
+			"args":       json.RawMessage(ev.Args),
 		})
+		if ev.isTerminal() {
+			b.finishActiveTool(ev.ToolCallID, ev.Title, ev.isError())
+		}
 
 	case "tool_call_update":
-		var u struct {
-			ToolCallID string          `json:"toolCallId"`
-			Title      string          `json:"title"`
-			Kind       string          `json:"kind"`
-			Status     string          `json:"status"`
-			RawInput   json.RawMessage `json:"rawInput"`
-			RawOutput  json.RawMessage `json:"rawOutput"`
-			Content    []struct {
-				Type     string `json:"type"`
-				Text     string `json:"text"`
-				Path     string `json:"path"`
-				OldText  string `json:"oldText"`
-				NewText  string `json:"newText"`
-				Data     string `json:"data"`
-				MimeType string `json:"mimeType"`
-				Content  *struct {
-					Type     string `json:"type"`
-					Text     string `json:"text"`
-					Data     string `json:"data"`
-					MimeType string `json:"mimeType"`
-				} `json:"content"`
-			} `json:"content"`
-		}
-		if json.Unmarshal(env.Update, &u) != nil || u.ToolCallID == "" {
+		ev, ok := parseACPToolEvent(env.Update)
+		if !ok {
 			return
 		}
-		var chunkText strings.Builder
-		var chunkDiff strings.Builder
-		var chunkImages []frame
-		for _, c := range u.Content {
-			switch c.Type {
-			case "diff":
-				if c.OldText != "" || c.NewText != "" {
-					if chunkDiff.Len() > 0 {
-						chunkDiff.WriteByte('\n')
-					}
-					chunkDiff.WriteString(buildUnifiedDiff(c.Path, c.OldText, c.NewText))
-				}
-			case "image":
-				if c.Data != "" {
-					mime := firstNonEmpty(c.MimeType, "image/png")
-					chunkImages = append(chunkImages, frame{"type": "image", "data": c.Data, "mimeType": mime})
-				}
-			default:
-				if c.Text != "" {
-					chunkText.WriteString(c.Text)
-				} else if c.Content != nil {
-					if c.Content.Type == "image" && c.Content.Data != "" {
-						mime := firstNonEmpty(c.Content.MimeType, "image/png")
-						chunkImages = append(chunkImages, frame{"type": "image", "data": c.Content.Data, "mimeType": mime})
-					} else if c.Content.Text != "" {
-						chunkText.WriteString(c.Content.Text)
-					}
-				}
-			}
-		}
-		if chunkText.Len() == 0 && len(u.RawOutput) > 0 {
-			var s string
-			if json.Unmarshal(u.RawOutput, &s) == nil {
-				chunkText.WriteString(s)
-			} else {
-				chunkText.Write(u.RawOutput)
-			}
-		}
-
 		b.mu.Lock()
-		name := b.activeToolName[u.ToolCallID]
-		if name == "" {
-			name = u.Kind
-			if name == "" {
-				name = u.Title
-			}
-			if name == "" {
-				name = "tool"
-			}
-			b.activeToolName[u.ToolCallID] = name
+		name := ev.resolvedName(b.activeToolName[ev.ToolCallID])
+		b.activeToolName[ev.ToolCallID] = name
+		if ev.HasInput && len(b.activeToolArgs[ev.ToolCallID]) == 0 {
+			b.activeToolArgs[ev.ToolCallID] = ev.Args
 		}
-		if chunkText.Len() > 0 {
-			sb := b.activeToolOut[u.ToolCallID]
+		if ev.Text != "" {
+			sb := b.activeToolOut[ev.ToolCallID]
 			if sb == nil {
 				sb = &strings.Builder{}
-				b.activeToolOut[u.ToolCallID] = sb
+				b.activeToolOut[ev.ToolCallID] = sb
 			}
-			sb.WriteString(chunkText.String())
+			sb.WriteString(ev.Text)
 		}
-		if chunkDiff.Len() > 0 {
-			if prev := b.activeToolDiff[u.ToolCallID]; prev != "" {
-				b.activeToolDiff[u.ToolCallID] = prev + "\n" + chunkDiff.String()
+		if ev.Diff != "" {
+			if prev := b.activeToolDiff[ev.ToolCallID]; prev != "" {
+				b.activeToolDiff[ev.ToolCallID] = prev + "\n" + ev.Diff
 			} else {
-				b.activeToolDiff[u.ToolCallID] = chunkDiff.String()
+				b.activeToolDiff[ev.ToolCallID] = ev.Diff
 			}
 		}
-		if len(chunkImages) > 0 {
-			b.activeToolImages[u.ToolCallID] = append(b.activeToolImages[u.ToolCallID], chunkImages...)
+		if len(ev.Images) > 0 {
+			b.activeToolImages[ev.ToolCallID] = append(b.activeToolImages[ev.ToolCallID], ev.Images...)
+		}
+		if ev.ExitCode != nil {
+			b.activeToolExit[ev.ToolCallID] = ev.ExitCode
 		}
 		fullOut := ""
-		if sb := b.activeToolOut[u.ToolCallID]; sb != nil {
+		if sb := b.activeToolOut[ev.ToolCallID]; sb != nil {
 			fullOut = sb.String()
 		}
-		fullDiff := b.activeToolDiff[u.ToolCallID]
-		fullImgs := b.activeToolImages[u.ToolCallID]
 		b.mu.Unlock()
 
-		status := strings.ToLower(u.Status)
-		if status == "completed" || status == "failed" || status == "error" || status == "cancelled" {
-			isErr := status == "failed" || status == "error"
-			resultBlocks := []any{}
-			if fullOut != "" {
-				resultBlocks = append(resultBlocks, frame{"type": "text", "text": fullOut})
-			}
-			for _, img := range fullImgs {
-				resultBlocks = append(resultBlocks, img)
-			}
-			b.mu.Lock()
-			toolArgs := b.activeToolArgs[u.ToolCallID]
-			toolStart := b.activeToolStart[u.ToolCallID]
-			b.stats.toolResults++
-			b.mu.Unlock()
-			toolDurMs := int64(0)
-			if !toolStart.IsZero() {
-				toolDurMs = time.Since(toolStart).Milliseconds()
-			}
-			resultPayload := frame{"content": resultBlocks}
-			if fullDiff != "" {
-				resultPayload["details"] = frame{"diff": fullDiff}
-			}
-			b.emit(frame{
-				"type":       "tool_execution_end",
-				"toolCallId": u.ToolCallID,
-				"toolName":   name,
-				"isError":    isErr,
-				"durationMs": toolDurMs,
-				"result":     resultPayload,
-			})
-			b.appendMessageRecord(frame{
-				"role":       "assistant",
-				"stopReason": "toolUse",
-				"timestamp":  time.Now().UTC().Format(time.RFC3339Nano),
-				"content": []any{frame{
-					"type":      "toolCall",
-					"id":        u.ToolCallID,
-					"name":      name,
-					"arguments": json.RawMessage(normalizeToolArgs(toolArgs, u.Title)),
-				}},
-			})
-			toolResultRecord := frame{
-				"role":       "toolResult",
-				"toolCallId": u.ToolCallID,
-				"toolName":   name,
-				"isError":    isErr,
-				"durationMs": toolDurMs,
-				"timestamp":  time.Now().UTC().Format(time.RFC3339Nano),
-				"content":    resultBlocks,
-			}
-			if fullDiff != "" {
-				toolResultRecord["details"] = frame{"diff": fullDiff}
-			}
-			b.appendMessageRecord(toolResultRecord)
-			b.mu.Lock()
-			delete(b.activeToolName, u.ToolCallID)
-			delete(b.activeToolArgs, u.ToolCallID)
-			delete(b.activeToolOut, u.ToolCallID)
-			delete(b.activeToolDiff, u.ToolCallID)
-			delete(b.activeToolImages, u.ToolCallID)
-			delete(b.activeToolStart, u.ToolCallID)
-			b.mu.Unlock()
+		if ev.isTerminal() {
+			b.finishActiveTool(ev.ToolCallID, ev.Title, ev.isError())
 		} else if fullOut != "" {
 			b.emit(frame{
 				"type":          "tool_execution_update",
-				"toolCallId":    u.ToolCallID,
+				"toolCallId":    ev.ToolCallID,
 				"toolName":      name,
 				"partialResult": frame{"content": []any{frame{"type": "text", "text": fullOut}}},
 			})
@@ -1717,14 +1835,26 @@ func (b *acpBridge) onNotify(method string, params json.RawMessage) {
 		if json.Unmarshal(env.Update, &u) == nil {
 			cmds := make([]map[string]any, 0, len(u.AvailableCommands))
 			for _, c := range u.AvailableCommands {
+				if strings.TrimSpace(c.Name) == "" {
+					continue
+				}
 				cmds = append(cmds, map[string]any{
-					"name":        c.Name,
+					"name":        strings.TrimPrefix(strings.TrimSpace(c.Name), "/"),
 					"description": c.Description,
 				})
 			}
 			b.mu.Lock()
 			b.commands = cmds
 			b.mu.Unlock()
+			if b.session != nil {
+				b.session.updateACPMeta(b.backend, func(c *acpBackendCache) {
+					c.Commands = cmds
+				})
+			}
+			b.emit(frame{
+				"type":     "commands_updated",
+				"commands": cmds,
+			})
 		}
 
 	case "config_option_update":
@@ -1857,9 +1987,17 @@ func (b *acpBridge) ensureHeaderLocked() error {
 	if err := os.MkdirAll(filepath.Dir(b.sessionFile), 0o700); err != nil {
 		return err
 	}
+	cw := b.stats.contextWindow
+	if cw == 0 {
+		cw = b.currentModel.ContextWindow
+	}
+	if cw == 0 {
+		cw = defaultACPContextWindow(b.backend, b.currentModel.ID)
+	}
 	hdr := frame{
 		"type":          "session",
 		"version":       3,
+		"mirrorRev":     currentACPMirrorRev,
 		"id":            b.acpSessionID,
 		"acpSessionId":  b.acpSessionID,
 		"backend":       b.backend,
@@ -1867,6 +2005,7 @@ func (b *acpBridge) ensureHeaderLocked() error {
 		"cwd":           b.session.cwd,
 		"model":         b.currentModel.ID,
 		"thinkingLevel": b.thinkingLevel,
+		"contextWindow": cw,
 		"hydrated":      true,
 	}
 	data, err := json.Marshal(hdr)

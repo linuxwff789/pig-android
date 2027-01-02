@@ -16,6 +16,15 @@ import (
 	"time"
 )
 
+// acpInitCaps records capabilities advertised by an ACP agent during `initialize`.
+type acpInitCaps struct {
+	SupportsImages bool
+	CanResume      bool
+	CanLoad        bool
+	CanFork        bool
+	CanClose       bool
+}
+
 // acpClient speaks standard ACP v1 (JSON-RPC 2.0 NDJSON over stdio) to an
 // external coding agent such as `agy acp --stdio` or `dsh-termux acp`.
 type acpClient struct {
@@ -24,15 +33,20 @@ type acpClient struct {
 	writeMu  sync.Mutex
 	dead     chan struct{}
 	stopping atomic.Bool
+	lastUsed atomic.Int64 // unix nanos
+
+	initCaps acpInitCaps
 
 	nextID    atomic.Int64
 	pendingMu sync.Mutex
 	pending   map[string]chan acpRPCResult
 
-	onNotify  func(method string, params json.RawMessage)
-	onRequest func(id json.RawMessage, method string, params json.RawMessage)
-	onStderr  func(line string)
-	onExit    func(code int, err error)
+	cbMu             sync.RWMutex
+	onNotify         func(method string, params json.RawMessage)
+	onRequest        func(id json.RawMessage, method string, params json.RawMessage)
+	onStderr         func(line string)
+	onExit           func(code int, err error)
+	sessionListeners map[string]func(method string, params json.RawMessage)
 }
 
 type acpRPCResult struct {
@@ -95,15 +109,17 @@ func startACPClient(
 	}
 
 	c := &acpClient{
-		cmd:       cmd,
-		stdin:     stdin,
-		dead:      make(chan struct{}),
-		pending:   map[string]chan acpRPCResult{},
-		onNotify:  onNotify,
-		onRequest: onRequest,
-		onStderr:  onStderr,
-		onExit:    onExit,
+		cmd:              cmd,
+		stdin:            stdin,
+		dead:             make(chan struct{}),
+		pending:          map[string]chan acpRPCResult{},
+		onNotify:         onNotify,
+		onRequest:        onRequest,
+		onStderr:         onStderr,
+		onExit:           onExit,
+		sessionListeners: map[string]func(method string, params json.RawMessage){},
 	}
+	c.lastUsed.Store(time.Now().UnixNano())
 
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -128,8 +144,13 @@ func startACPClient(
 		scanner.Buffer(make([]byte, 16*1024), 4*1024*1024)
 		for scanner.Scan() {
 			line := scanner.Text()
-			if line != "" && c.onStderr != nil {
-				c.onStderr(line)
+			if line != "" {
+				c.cbMu.RLock()
+				fn := c.onStderr
+				c.cbMu.RUnlock()
+				if fn != nil {
+					fn(line)
+				}
 			}
 		}
 	}()
@@ -148,8 +169,11 @@ func startACPClient(
 				code = -1
 			}
 		}
-		if c.onExit != nil {
-			c.onExit(code, err)
+		c.cbMu.RLock()
+		fn := c.onExit
+		c.cbMu.RUnlock()
+		if fn != nil {
+			fn(code, err)
 		}
 	}()
 
@@ -195,14 +219,96 @@ func (c *acpClient) dispatch(line []byte) {
 		return
 	}
 	if env.Method != "" && idKey != "" {
-		if c.onRequest != nil {
-			go c.onRequest(env.ID, env.Method, env.Params)
+		c.cbMu.RLock()
+		reqFn := c.onRequest
+		c.cbMu.RUnlock()
+		if reqFn != nil {
+			go reqFn(env.ID, env.Method, env.Params)
 		}
 		return
 	}
-	if env.Method != "" && c.onNotify != nil {
-		c.onNotify(env.Method, env.Params)
+	if env.Method != "" {
+		if env.Method == "session/update" && len(env.Params) > 0 {
+			var sidEnv struct {
+				SessionID string `json:"sessionId"`
+			}
+			if json.Unmarshal(env.Params, &sidEnv) == nil && sidEnv.SessionID != "" {
+				c.cbMu.RLock()
+				listener := c.sessionListeners[sidEnv.SessionID]
+				c.cbMu.RUnlock()
+				if listener != nil {
+					listener(env.Method, env.Params)
+					return
+				}
+			}
+		}
+		c.cbMu.RLock()
+		notifyFn := c.onNotify
+		c.cbMu.RUnlock()
+		if notifyFn != nil {
+			notifyFn(env.Method, env.Params)
+		}
 	}
+}
+
+func (c *acpClient) SetHandlers(
+	onNotify func(method string, params json.RawMessage),
+	onRequest func(id json.RawMessage, method string, params json.RawMessage),
+	onStderr func(line string),
+) {
+	if c == nil {
+		return
+	}
+	c.cbMu.Lock()
+	c.onNotify = onNotify
+	c.onRequest = onRequest
+	if onStderr != nil {
+		c.onStderr = onStderr
+	}
+	c.cbMu.Unlock()
+}
+
+func (c *acpClient) RegisterSessionListener(sessionID string, fn func(method string, params json.RawMessage)) {
+	if c == nil || sessionID == "" {
+		return
+	}
+	c.cbMu.Lock()
+	c.sessionListeners[sessionID] = fn
+	c.cbMu.Unlock()
+}
+
+func (c *acpClient) UnregisterSessionListener(sessionID string) {
+	if c == nil || sessionID == "" {
+		return
+	}
+	c.cbMu.Lock()
+	delete(c.sessionListeners, sessionID)
+	c.cbMu.Unlock()
+}
+
+func (c *acpClient) IsAlive() bool {
+	if c == nil || c.stopping.Load() {
+		return false
+	}
+	select {
+	case <-c.dead:
+		return false
+	default:
+		return true
+	}
+}
+
+func (c *acpClient) Touch() {
+	if c != nil {
+		c.lastUsed.Store(time.Now().UnixNano())
+	}
+}
+
+func (c *acpClient) LastUsed() time.Time {
+	if c == nil {
+		return time.Time{}
+	}
+	return time.Unix(0, c.lastUsed.Load())
 }
 
 func (c *acpClient) failAllPending(err error) {
@@ -232,6 +338,7 @@ func (c *acpClient) writeJSON(v any) error {
 }
 
 func (c *acpClient) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	c.Touch()
 	id := c.nextID.Add(1)
 	key := fmt.Sprintf("n:%d", id)
 	ch := make(chan acpRPCResult, 1)

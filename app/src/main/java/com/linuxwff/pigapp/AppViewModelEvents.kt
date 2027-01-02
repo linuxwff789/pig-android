@@ -370,6 +370,7 @@ internal fun AppViewModel.handle(event: JSONObject) {
             requestState()
             requestModels()
             requestSessions()
+            requestStats()
             refreshCommands(true)
         }
         "relay_resume" -> handleResumeText(event.optString("text", ""))
@@ -1026,6 +1027,12 @@ internal fun AppViewModel.handle(event: JSONObject) {
             val mode = event.optString("mode")
             if (mode.isNotBlank()) ui = ui.copy(agentMode = mode)
         }
+        "stats_update" -> {
+            event.optJSONObject("data")?.let { applySessionStats(it) }
+        }
+        "commands_updated" -> {
+            applyCommandsArray(event.optJSONArray("commands"), checkMissing = false)
+        }
         "compaction_start" -> ui = ui.copy(status = "compacting")
         "compaction_end" -> {
             ui = ui.copy(status = "", contextCompacted = true)
@@ -1373,6 +1380,7 @@ internal fun AppViewModel.handleResponse(event: JSONObject) {
         // The relay starts pig for this session, and the picker may have
         // been opened while it was still down.
         requestModels()
+        refreshCommands(true)
         refreshDataSources("session_switch")
         return
     }
@@ -1616,67 +1624,9 @@ internal fun AppViewModel.handleResponse(event: JSONObject) {
             if (streaming) bindResumedAssistant()
         }
         "get_session_stats" -> {
-            if (ui.readOnly) return
-            val usage = data.optJSONObject("contextUsage")
-            val rawPercent = usage?.opt("percent")
-            val hasContext = usage != null &&
-                rawPercent != null && rawPercent != JSONObject.NULL &&
-                usage.opt("tokens") != null && usage.opt("tokens") != JSONObject.NULL
-            ui = if (hasContext) {
-                val tokens = usage!!.optInt("tokens")
-                val actual = usage.optInt("contextWindow", ui.contextWindowActual)
-                val window = effectiveContextWindow(actual, ui.model)
-                val override = ui.contextOverrides[ui.model]?.takeIf { it > 0 }
-                ui.copy(
-                    contextPercent = if (override != null && window > 0) {
-                        tokens * 100.0 / window
-                    } else {
-                        usage.optDouble("percent")
-                    },
-                    contextTokens = tokens,
-                    contextWindow = window,
-                    contextWindowActual = actual,
-                    contextCompacted = false,
-                )
-            } else {
-                // PiG returns null contextUsage right after compaction; don't
-                // render that as 0% or keep the stale pre-compaction token count.
-                ui.copy(
-                    contextPercent = null,
-                    contextTokens = 0,
-                    contextCompacted = ui.contextCompacted,
-                )
-            }
-            val totals = data.optJSONObject("tokens")
-            if (totals != null) {
-                val input = totals.optLong("input")
-                val cacheRead = totals.optLong("cacheRead")
-                val cacheWrite = totals.optLong("cacheWrite")
-                val denominator = input + cacheRead + cacheWrite
-                val usage = SessionUsage(
-                    input = input,
-                    output = totals.optLong("output"),
-                    cacheRead = cacheRead,
-                    cacheWrite = cacheWrite,
-                    total = totals.optLong("total"),
-                    cost = data.optDouble("cost", 0.0),
-                    userMessages = data.optInt("userMessages", 0),
-                    assistantMessages = data.optInt("assistantMessages", 0),
-                    toolCalls = data.optInt("toolCalls", 0),
-                    toolResults = data.optInt("toolResults", 0),
-                    totalMessages = data.optInt("totalMessages", 0),
-                )
-                ui = ui.copy(
-                    usage = usage,
-                    cacheReadTokens = cacheRead,
-                    cacheInputTokens = input + cacheWrite,
-                    cacheHitRate = if (denominator > 0) {
-                        cacheRead * 100.0 / denominator
-                    } else {
-                        null
-                    },
-                )
-            }
+            val hasPayload = data.has("contextUsage") || data.has("tokens")
+            if (ui.readOnly && !hasPayload) return
+            applySessionStats(data)
         }
         "get_messages" -> data.optJSONArray("messages")?.let { history ->
             // A new session is being created and the fresh one has no file
@@ -1798,29 +1748,7 @@ internal fun AppViewModel.handleResponse(event: JSONObject) {
             }
         }
         "get_commands" -> {
-            val array = data.optJSONArray("commands")
-            val list = buildList {
-                addAll(builtinCommands())
-                if (array != null) {
-                    for (index in 0 until array.length()) {
-                        val item = array.optJSONObject(index) ?: continue
-                        val name = item.optString("name").trim()
-                        if (name.isBlank()) continue
-                        add(UiCommand(name, item.optString("description").take(200)))
-                    }
-                }
-            }.distinctBy { it.name }
-            AppLog.event("cmds", "${list.size}: " + list.joinToString(" ") { it.name })
-            ui = ui.copy(commands = list)
-            // The UI pack's own buttons (nav.json, windows) call extension
-            // commands. pig degrades to built-ins silently when its packages
-            // cannot be installed, and then "/provider-ui" is sent as a
-            // chat message (pig answers "No API key found").
-            val missing = ui.uiPack.nav
-                .map { it.command.substringBefore(' ').trim() }
-                .filter { it.isNotBlank() && list.none { c -> c.name == it } }
-                .distinct()
-            if (missing.isNotEmpty()) warnMissingExtensions(missing)
+            applyCommandsArray(data.optJSONArray("commands"), checkMissing = ui.activeBackend == "pig")
         }
         "get_available_models" -> {
             val array = data.optJSONArray("models")
@@ -1893,4 +1821,95 @@ internal fun AppViewModel.handleResponse(event: JSONObject) {
             requestStats()
         }
     }
+}
+
+internal fun AppViewModel.applySessionStats(data: JSONObject) {
+    val usage = data.optJSONObject("contextUsage")
+    val rawPercent = usage?.opt("percent")
+    val hasContext = usage != null &&
+        rawPercent != null && rawPercent != JSONObject.NULL &&
+        usage.opt("tokens") != null && usage.opt("tokens") != JSONObject.NULL
+    ui = if (hasContext) {
+        val tokens = usage!!.optInt("tokens")
+        val actual = usage.optInt("contextWindow", ui.contextWindowActual)
+        val window = effectiveContextWindow(actual, ui.model)
+        val override = ui.contextOverrides[ui.model]?.takeIf { it > 0 }
+        ui.copy(
+            contextPercent = if (override != null && window > 0) {
+                tokens * 100.0 / window
+            } else {
+                usage.optDouble("percent")
+            },
+            contextTokens = tokens,
+            contextWindow = window,
+            contextWindowActual = actual,
+            contextCompacted = false,
+        )
+    } else if (data.has("contextUsage")) {
+        // PiG returns null contextUsage right after compaction; don't
+        // render that as 0% or keep the stale pre-compaction token count.
+        ui.copy(
+            contextPercent = null,
+            contextTokens = 0,
+            contextCompacted = ui.contextCompacted,
+        )
+    } else {
+        ui
+    }
+    val totals = data.optJSONObject("tokens")
+    if (totals != null) {
+        val input = totals.optLong("input")
+        val cacheRead = totals.optLong("cacheRead")
+        val cacheWrite = totals.optLong("cacheWrite")
+        val denominator = input + cacheRead + cacheWrite
+        val sessionUsage = SessionUsage(
+            input = input,
+            output = totals.optLong("output"),
+            cacheRead = cacheRead,
+            cacheWrite = cacheWrite,
+            total = totals.optLong("total"),
+            cost = data.optDouble("cost", 0.0),
+            userMessages = data.optInt("userMessages", 0),
+            assistantMessages = data.optInt("assistantMessages", 0),
+            toolCalls = data.optInt("toolCalls", 0),
+            toolResults = data.optInt("toolResults", 0),
+            totalMessages = data.optInt("totalMessages", 0),
+        )
+        ui = ui.copy(
+            usage = sessionUsage,
+            cacheReadTokens = cacheRead,
+            cacheInputTokens = input + cacheWrite,
+            cacheHitRate = if (denominator > 0) {
+                cacheRead * 100.0 / denominator
+            } else {
+                null
+            },
+        )
+    }
+}
+
+internal fun AppViewModel.applyCommandsArray(array: org.json.JSONArray?, checkMissing: Boolean) {
+    val list = buildList {
+        addAll(builtinCommands())
+        if (array != null) {
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
+                val name = item.optString("name").trim().removePrefix("/")
+                if (name.isBlank()) continue
+                add(UiCommand(name, item.optString("description").take(200)))
+            }
+        }
+    }.distinctBy { it.name }
+    AppLog.event("cmds", "${list.size}: " + list.joinToString(" ") { it.name })
+    ui = ui.copy(commands = list)
+    if (!checkMissing) return
+    // The UI pack's own buttons (nav.json, windows) call extension
+    // commands. pig degrades to built-ins silently when its packages
+    // cannot be installed, and then "/provider-ui" is sent as a
+    // chat message (pig answers "No API key found").
+    val missing = ui.uiPack.nav
+        .map { it.command.substringBefore(' ').trim() }
+        .filter { it.isNotBlank() && list.none { c -> c.name == it } }
+        .distinct()
+    if (missing.isNotEmpty()) warnMissingExtensions(missing)
 }

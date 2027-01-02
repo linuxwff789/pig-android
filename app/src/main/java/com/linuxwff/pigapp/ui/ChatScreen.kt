@@ -120,14 +120,40 @@ fun PigApp(vm: AppViewModel) {
     val commandQuery = remember(draft) {
         val trimmed = draft.trimStart()
         if (!trimmed.startsWith("/")) return@remember null
-        val rest = trimmed.removePrefix("/")
-        if (rest.contains(' ')) null else rest
+        trimmed.removePrefix("/")
     }
-    LaunchedEffect(commandQuery != null) {
-        if (commandQuery != null) vm.refreshCommands()
+    LaunchedEffect(commandQuery != null, ui.activeBackend) {
+        if (commandQuery != null) vm.refreshCommands(force = true)
     }
-    val commandMatches = remember(commandQuery, ui.commands) {
+    val commandMatches = remember(commandQuery, ui.commands, ui.availableModes, ui.thinkingLevels) {
         if (commandQuery == null) {
+            emptyList()
+        } else if (commandQuery.startsWith("mode ", ignoreCase = true)) {
+            val argQuery = commandQuery.substringAfter(' ').trim()
+            ui.availableModes
+                .filter {
+                    argQuery.isEmpty() ||
+                        it.id.contains(argQuery, true) ||
+                        it.name.contains(argQuery, true)
+                }
+                .map {
+                    com.linuxwff.pigapp.UiCommand(
+                        name = "mode ${it.id}",
+                        description = it.description.ifBlank { it.name },
+                    )
+                }
+        } else if (commandQuery.startsWith("thinking ", ignoreCase = true)) {
+            val argQuery = commandQuery.substringAfter(' ').trim()
+            val levels = ui.thinkingLevels.ifEmpty { listOf("off", "low", "medium", "high") }
+            levels
+                .filter { argQuery.isEmpty() || it.contains(argQuery, true) }
+                .map {
+                    com.linuxwff.pigapp.UiCommand(
+                        name = "thinking $it",
+                        description = "思考档位：$it",
+                    )
+                }
+        } else if (commandQuery.contains(' ')) {
             emptyList()
         } else {
             val matches = ui.commands.filter {
@@ -419,7 +445,11 @@ fun PigApp(vm: AppViewModel) {
                         }
                         if (commandQuery != null && commandMatches.isNotEmpty()) {
                             CommandPalette(commandMatches) { command ->
-                                draft = "/${command.name} "
+                                draft = if (command.name.contains(' ')) {
+                                    "/${command.name}"
+                                } else {
+                                    "/${command.name} "
+                                }
                             }
                         }
                         // A pack may style these, but it must not be able to

@@ -469,11 +469,18 @@ internal fun StatsDialog(
                 )
                 ContextMap(ui)
                 ContextCards(usage = ui.usage, contextTokens = ui.contextTokens, contextWindow = ui.contextWindow)
-                Text(
+                val statsHint = if (ui.activeBackend == "pig") {
                     packText(
                         "stats.hint",
                         "数字来自 pig 的会话统计，覆盖整个会话文件，不受当前已加载历史窗口的限制。",
-                    ),
+                    )
+                } else {
+                    val bLabel = ui.backends.firstOrNull { it.id == ui.activeBackend }?.name
+                        ?: ui.activeBackend.uppercase()
+                    "数字来自 $bLabel（ACP）会话实时上报与本地镜像统计。"
+                }
+                Text(
+                    statsHint,
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.onSurfaceVariant,
                 )

@@ -171,6 +171,11 @@ type session struct {
 	abortForceDelay time.Duration
 	// backends stores detected/configured agent backends (pig, agy, dsh).
 	backends *backendStore
+	// Persistent ACP subprocess pool & per-backend metadata cache.
+	acpPoolMu       sync.Mutex
+	acpClients      map[string]*acpClient
+	acpMeta         map[string]*acpBackendCache
+	lastBackendPath map[string]string
 	// External ACP session discovery & on-demand hydration state.
 	acpSyncMu            sync.Mutex
 	acpSyncAt            time.Time
@@ -251,11 +256,15 @@ func newSession(token, cwd, uiDir, sessionsDir, pigBin string) *session {
 		historyLimits: map[string]int{},
 		imageModes:    map[string]string{},
 		stopped:       make(chan struct{}),
-		extReady:      make(chan struct{}),
-		install:       newInstallGate(),
-		safeMode:      readSafeMode(cwd),
-		backends:      newBackendStore(filepath.Dir(sessionsDir)),
+		extReady:        make(chan struct{}),
+		install:         newInstallGate(),
+		safeMode:        readSafeMode(cwd),
+		backends:        newBackendStore(filepath.Dir(sessionsDir)),
+		acpClients:      map[string]*acpClient{},
+		acpMeta:         map[string]*acpBackendCache{},
+		lastBackendPath: map[string]string{},
 	}
+	s.loadACPMetaCache()
 	// Every logf() now also reaches the app (see logs.go). One session per
 	// process, so a package-level sink is enough.
 	setRelayLogSink(func(source, level, message string) {
@@ -278,6 +287,7 @@ func (s *session) stop() {
 		for _, a := range agents {
 			a.stopProc()
 		}
+		s.stopAllACPClients()
 		s.mu.Lock()
 		conn := s.conn
 		s.conn = nil

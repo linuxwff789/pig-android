@@ -155,10 +155,71 @@ func scanMessages(path string, offset int64) ([]json.RawMessage, error) {
 func (s *session) syntheticState(id any) frame {
 	path := s.activePathValue()
 	sid, provider, model, thinking, count := readSessionSummary(path)
-	if thinking == "" {
+	backend := s.currentBackend()
+	if path != "" {
+		backend = backendForSessionPath(path)
+	}
+	contextWindow := 0
+	var modes []acpModeInfo
+	curMode := ""
+	canFork := false
+	if path != "" && backend != backendPiG {
+		hdr := readACPSessionHeaderInfo(path)
+		if hdr.ContextWindow > 0 {
+			contextWindow = hdr.ContextWindow
+		}
+	}
+	if backend != backendPiG {
+		if meta := s.getACPMeta(backend); meta != nil {
+			if model == "" && meta.CurrentModel.ID != "" {
+				provider = meta.CurrentModel.Provider
+				model = meta.CurrentModel.ID
+			}
+			if thinking == "" && meta.ThinkingLevel != "" {
+				thinking = meta.ThinkingLevel
+			}
+			if contextWindow == 0 && meta.ContextWindow > 0 {
+				contextWindow = meta.ContextWindow
+			}
+			if contextWindow == 0 && meta.CurrentModel.ContextWindow > 0 {
+				contextWindow = meta.CurrentModel.ContextWindow
+			}
+			modes = meta.Modes
+			curMode = meta.CurrentMode
+			canFork = meta.CanFork
+		}
+		if contextWindow == 0 {
+			contextWindow = defaultACPContextWindow(backend, model)
+		}
+	}
+	if thinking == "" && backend == backendPiG {
 		// PiG 0.8+ (Pi 1.6+) starts new sessions on "medium"; older files
 		// without a thinking_level_change entry used to read as "off".
 		thinking = "medium"
+	}
+	data := frame{
+		"model": frame{
+			"provider":      provider,
+			"id":            model,
+			"name":          model,
+			"contextWindow": contextWindow,
+		},
+		"thinkingLevel": thinking,
+		"isStreaming":   false,
+		"isCompacting":  false,
+		"sessionFile":   path,
+		"sessionId":     sid,
+		"backend":       backend,
+		"messageCount":  count,
+		// A lazy standby draft (path == "") is live/ready for input, not read-only.
+		"live": path == "",
+	}
+	if len(modes) > 0 {
+		data["availableModes"] = modes
+		data["mode"] = curMode
+	}
+	if canFork {
+		data["canFork"] = true
 	}
 	return frame{
 		"type":        "response",
@@ -166,22 +227,7 @@ func (s *session) syntheticState(id any) frame {
 		"command":     "get_state",
 		"success":     true,
 		"sessionPath": path,
-		"data": frame{
-			"model": frame{
-				"provider":      provider,
-				"id":            model,
-				"name":          model,
-				"contextWindow": 0,
-			},
-			"thinkingLevel": thinking,
-			"isStreaming":   false,
-			"isCompacting":  false,
-			"sessionFile":   path,
-			"sessionId":     sid,
-			"backend":       backendForSessionPath(path),
-			"messageCount":  count,
-			"live":          false,
-		},
+		"data":        data,
 	}
 }
 

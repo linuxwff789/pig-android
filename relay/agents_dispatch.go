@@ -61,9 +61,53 @@ func (s *session) handleAgentFrame(line []byte, typ string, id any, sessionPath 
 		if a := s.activeAgent(); a != nil {
 			_ = a.writeLine(line)
 		} else {
+			activePath := s.activePathValue()
+			backend := s.currentBackend()
+			if activePath != "" && backendForSessionPath(activePath) != backendPiG {
+				s.hydrateACPSession(activePath)
+				st := scanACPSessionStats(activePath)
+				fallbackWin := 0
+				if meta := s.getACPMeta(backendForSessionPath(activePath)); meta != nil {
+					fallbackWin = meta.ContextWindow
+				}
+				_ = s.send(frame{
+					"type": "response", "id": id, "command": "get_session_stats",
+					"success": true, "sessionPath": activePath,
+					"data": buildACPStatsFrame(st, fallbackWin),
+				})
+			} else if backend != backendPiG {
+				fallbackWin := defaultACPContextWindow(backend, "")
+				if meta := s.getACPMeta(backend); meta != nil && meta.ContextWindow > 0 {
+					fallbackWin = meta.ContextWindow
+				}
+				_ = s.send(frame{
+					"type": "response", "id": id, "command": "get_session_stats",
+					"success": true, "sessionPath": activePath,
+					"data": buildACPStatsFrame(acpSessionStats{}, fallbackWin),
+				})
+			} else {
+				_ = s.send(frame{
+					"type": "response", "id": id, "command": "get_session_stats",
+					"success": true, "sessionPath": activePath, "data": frame{},
+				})
+			}
+		}
+	case "get_commands":
+		if a := s.activeAgent(); a != nil {
+			_ = a.writeLine(line)
+		} else {
+			backend := s.currentBackend()
+			cmds := []map[string]any{}
+			if backend != backendPiG {
+				if meta := s.getACPMeta(backend); meta != nil && len(meta.Commands) > 0 {
+					cmds = meta.Commands
+				} else if backend == backendDSH {
+					cmds = s.discoverDSHCommands()
+				}
+			}
 			_ = s.send(frame{
-				"type": "response", "id": id, "command": "get_session_stats",
-				"success": true, "sessionPath": s.activePathValue(), "data": frame{},
+				"type": "response", "id": id, "command": "get_commands",
+				"success": true, "data": frame{"commands": cmds},
 			})
 		}
 	case "get_available_models", "get_available_thinking_levels":
@@ -74,8 +118,95 @@ func (s *session) handleAgentFrame(line []byte, typ string, id any, sessionPath 
 			empty = frame{"levels": []any{}}
 		}
 		activePath := s.activePathValue()
+		backend := s.currentBackend()
 		if a := s.activeAgent(); a != nil {
 			_ = a.writeLine(line)
+		} else if backend != backendPiG {
+			// Serve cached ACP models/thinking levels without spawning a subprocess
+			// or creating a blank remote session.
+			if meta := s.getACPMeta(backend); meta != nil && ((typ == "get_available_models" && len(meta.Models) > 0) || (typ == "get_available_thinking_levels" && len(meta.ThinkingLevels) > 0)) {
+				if typ == "get_available_models" {
+					models := make([]frame, 0, len(meta.Models))
+					for _, m := range meta.Models {
+						inputs := []string{"text"}
+						if m.Images {
+							inputs = append(inputs, "image")
+						}
+						cw := m.ContextWindow
+						if cw == 0 {
+							cw = meta.ContextWindow
+						}
+						if cw == 0 {
+							cw = defaultACPContextWindow(backend, m.ID)
+						}
+						models = append(models, frame{
+							"provider":      m.Provider,
+							"id":            m.ID,
+							"name":          m.Name,
+							"reasoning":     m.Reasoning,
+							"input":         inputs,
+							"contextWindow": cw,
+						})
+					}
+					_ = s.send(frame{
+						"type": "response", "id": id, "command": command,
+						"success": true, "data": frame{"models": models},
+					})
+				} else {
+					_ = s.send(frame{
+						"type": "response", "id": id, "command": command,
+						"success": true, "data": frame{"levels": meta.ThinkingLevels},
+					})
+				}
+			} else if activePath != "" {
+				if a, err := s.ensureAgent(activePath, true); err == nil {
+					_ = a.writeLine(line)
+				} else {
+					_ = s.send(frame{
+						"type": "response", "id": id, "command": command,
+						"success": true, "data": empty,
+					})
+				}
+			} else if probed := s.probeACPBackendMetadata(backend); probed != nil {
+				if typ == "get_available_models" {
+					models := make([]frame, 0, len(probed.Models))
+					for _, m := range probed.Models {
+						inputs := []string{"text"}
+						if m.Images {
+							inputs = append(inputs, "image")
+						}
+						cw := m.ContextWindow
+						if cw == 0 {
+							cw = probed.ContextWindow
+						}
+						if cw == 0 {
+							cw = defaultACPContextWindow(backend, m.ID)
+						}
+						models = append(models, frame{
+							"provider":      m.Provider,
+							"id":            m.ID,
+							"name":          m.Name,
+							"reasoning":     m.Reasoning,
+							"input":         inputs,
+							"contextWindow": cw,
+						})
+					}
+					_ = s.send(frame{
+						"type": "response", "id": id, "command": command,
+						"success": true, "data": frame{"models": models},
+					})
+				} else {
+					_ = s.send(frame{
+						"type": "response", "id": id, "command": command,
+						"success": true, "data": frame{"levels": probed.ThinkingLevels},
+					})
+				}
+			} else {
+				_ = s.send(frame{
+					"type": "response", "id": id, "command": command,
+					"success": true, "data": empty,
+				})
+			}
 		} else if activePath != "" {
 			if a, err := s.ensureAgent(activePath, true); err == nil {
 				_ = a.writeLine(line)
@@ -84,16 +215,6 @@ func (s *session) handleAgentFrame(line []byte, typ string, id any, sessionPath 
 					"type":    "relay_error",
 					"id":      id,
 					"message": fmt.Sprintf("%s: cannot start agent: %v", command, err),
-				})
-			}
-		} else if s.backends != nil && s.backends.activeBackend() != backendPiG {
-			// On an ACP backend, start the agent so the model picker gets real models immediately.
-			if a, err := s.ensureAgent("", false); err == nil {
-				_ = a.writeLine(line)
-			} else {
-				_ = s.send(frame{
-					"type": "response", "id": id, "command": command,
-					"success": false, "error": err.Error(),
 				})
 			}
 		} else {
@@ -162,6 +283,27 @@ func (s *session) handleAgentFrame(line []byte, typ string, id any, sessionPath 
 				})
 				return
 			}
+		}
+		// On ACP backends, `new_session` enters lazy standby without creating a
+		// blank remote session until the user sends their first prompt.
+		if desiredBackend != backendPiG {
+			a := s.activeAgent()
+			if a != nil && !a.isBusy() && a.backendName() == desiredBackend {
+				_ = a.writeLine(line)
+				return
+			}
+			if a != nil && !a.isBusy() {
+				s.stopAgent(a)
+			}
+			s.agentMu.Lock()
+			s.active = nil
+			s.activePath = ""
+			s.agentMu.Unlock()
+			_ = s.send(frame{
+				"type": "response", "id": id, "command": "new_session",
+				"success": true, "data": frame{"backend": desiredBackend},
+			})
+			return
 		}
 		a := s.activeAgent()
 		if a != nil && !a.isBusy() && a.backendName() == desiredBackend {
@@ -319,10 +461,15 @@ func (s *session) handleClientLine(line []byte) {
 				restartIdle = true
 			}
 			if restartIdle {
+				if id != backendPiG {
+					s.resetACPClient(id)
+				}
 				if a := s.activeAgent(); a != nil && !a.isBusy() && a.backendName() == id {
 					p := s.agentPath(a)
 					s.stopAgent(a)
-					_, _ = s.ensureAgent(p, p != "")
+					if p != "" || id == backendPiG {
+						_, _ = s.ensureAgent(p, p != "")
+					}
 				}
 			}
 		}
@@ -347,15 +494,48 @@ func (s *session) handleClientLine(line []byte) {
 			break
 		}
 		if a != nil && a.backendName() != target {
-			s.stopAgent(a)
+			oldBackend := a.backendName()
+			oldPath := s.agentPath(a)
+			if oldPath != "" {
+				s.acpPoolMu.Lock()
+				s.lastBackendPath[oldBackend] = oldPath
+				s.acpPoolMu.Unlock()
+			}
+			// Detach the previous agent without killing a shared ACP client or
+			// eagerly spawning a blank session for the new backend.
+			a.sendViewDetach()
+			if oldBackend == backendPiG {
+				s.stopAgent(a)
+			} else {
+				s.agentMu.Lock()
+				if s.active == a {
+					s.active = nil
+				}
+				s.agentMu.Unlock()
+			}
 		}
+		// Reuse an already-parked agent for `target` if one exists; otherwise
+		// stay in lazy standby (0 new subprocesses, 0 blank remote sessions).
+		var reused *agentProc
 		s.agentMu.Lock()
-		s.activePath = ""
-		s.agentMu.Unlock()
-		if _, err := s.ensureAgent("", false); err != nil {
-			_ = s.send(frame{"type": "relay_error", "id": head.ID, "message": "cannot start " + target + ": " + err.Error()})
-			break
+		if s.active != nil && s.active.backendName() == target {
+			reused = s.active
+		} else {
+			for _, candidate := range s.agents {
+				if candidate != nil && candidate.backendName() == target {
+					reused = candidate
+					break
+				}
+			}
 		}
+		if reused != nil {
+			s.active = reused
+			s.activePath = reused.path
+		} else {
+			s.active = nil
+			s.activePath = ""
+		}
+		s.agentMu.Unlock()
 		_ = s.send(frame{
 			"type":          "relay_backend_selected",
 			"id":            head.ID,
