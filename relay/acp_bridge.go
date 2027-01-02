@@ -102,6 +102,10 @@ type acpBridge struct {
 	turnStartAt          time.Time
 	stepStartAt          time.Time
 	firstTokAt           time.Time
+	lastTokAt            time.Time
+	burstStartAt         time.Time
+	burstTokens          float64
+	activeGenDur         time.Duration
 	lastSpeedEmitAt      time.Time
 	turnEstOutTokens     float64
 	turnUsageApplied     bool
@@ -121,6 +125,7 @@ type acpBridge struct {
 	activeToolImages     map[string][]frame
 	activeToolExit       map[string]*int
 	activeToolStart      map[string]time.Time
+	activeToolTimer      map[string]*time.Timer
 	pendingPerms         map[string]acpPermissionPending
 	permCounter          int
 	cancelPrompt         context.CancelFunc
@@ -159,6 +164,7 @@ func (s *session) startACPAgent(backend, path string, load bool) (*agentProc, er
 		activeToolImages: map[string][]frame{},
 		activeToolExit:   map[string]*int{},
 		activeToolStart:  map[string]time.Time{},
+		activeToolTimer:  map[string]*time.Timer{},
 		pendingPerms:     map[string]acpPermissionPending{},
 		taskTracker:      newACPTaskTracker(),
 	}
@@ -1163,6 +1169,12 @@ func (b *acpBridge) handleNewSession(id any) {
 	b.stats = acpSessionStats{contextWindow: ctxWin}
 	b.steerQueue = nil
 	b.followUpQueue = nil
+	for cid, tm := range b.activeToolTimer {
+		if tm != nil {
+			tm.Stop()
+		}
+		delete(b.activeToolTimer, cid)
+	}
 	if b.taskTracker != nil {
 		b.taskTracker.reset()
 	}
@@ -1219,11 +1231,13 @@ func (b *acpBridge) handlePrompt(id any, cmdName, streamingBehavior, text string
 		item := acpQueuedPrompt{kind: qKind, text: text, images: images}
 		var sid string
 		var cancel context.CancelFunc
+		var seq int
 		if qKind == "steer" {
 			b.steerQueue = append(b.steerQueue, item)
 			b.steerInterrupt = true
 			sid = b.acpSessionID
 			cancel = b.cancelPrompt
+			seq = b.turnSeq
 		} else {
 			b.followUpQueue = append(b.followUpQueue, item)
 		}
@@ -1232,11 +1246,24 @@ func (b *acpBridge) handlePrompt(id any, cmdName, streamingBehavior, text string
 
 		b.emit(frame{"type": "response", "id": id, "command": cmdName, "success": true, "data": frame{}})
 		if qKind == "steer" {
+			// Notify the ACP backend to cancel the active turn and let it
+			// return its own prompt response (`stopReason: cancelled`) before
+			// sending the steered prompt; cancelling our Go ctx immediately
+			// raced ahead of AGY's teardown and triggered `-32603: the running
+			// prompt is being cancelled`.
 			if sid != "" {
 				_ = b.client.Notify("session/cancel", map[string]any{"sessionId": sid})
 			}
 			if cancel != nil {
-				cancel()
+				go func(targetSeq int, cancelFn context.CancelFunc) {
+					time.Sleep(8 * time.Second)
+					b.mu.Lock()
+					stillSame := b.turnActive && b.turnSeq == targetSeq
+					b.mu.Unlock()
+					if stillSame {
+						cancelFn()
+					}
+				}(seq, cancel)
 			}
 		}
 		return
@@ -1298,6 +1325,10 @@ func (b *acpBridge) runOnePromptTurn(text string, images []acpPromptImage) (abor
 	b.turnStartAt = time.Now()
 	b.stepStartAt = b.turnStartAt
 	b.firstTokAt = time.Time{}
+	b.lastTokAt = time.Time{}
+	b.burstStartAt = time.Time{}
+	b.burstTokens = 0
+	b.activeGenDur = 0
 	b.lastSpeedEmitAt = time.Time{}
 	b.turnEstOutTokens = 0
 	b.turnUsageApplied = false
@@ -1385,11 +1416,39 @@ func (b *acpBridge) runOnePromptTurn(text string, images []acpPromptImage) (abor
 	b.session.mapAgentPath(b.agent, b.sessionFile)
 	b.emit(frame{"type": "turn_start"})
 
-	rawResp, err := b.client.Call(ctx, "session/prompt", map[string]any{
-		"sessionId": sid,
-		"prompt":    acpBlocks,
-	})
+	var rawResp json.RawMessage
+	var err error
+	for attempt := 0; attempt < 10; attempt++ {
+		rawResp, err = b.client.Call(ctx, "session/prompt", map[string]any{
+			"sessionId": sid,
+			"prompt":    acpBlocks,
+		})
+		if err == nil || ctx.Err() != nil || !isACPPromptCancelRaceError(err) {
+			break
+		}
+		wait := time.Duration(250*(attempt+1)) * time.Millisecond
+		if wait > time.Second {
+			wait = time.Second
+		}
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	serverCancelled := false
 	if len(rawResp) > 0 {
+		var respMeta struct {
+			StopReason string `json:"stopReason"`
+		}
+		if json.Unmarshal(rawResp, &respMeta) == nil {
+			sr := strings.ToLower(strings.TrimSpace(respMeta.StopReason))
+			if sr == "cancelled" || sr == "canceled" {
+				serverCancelled = true
+			}
+		}
 		b.mu.Lock()
 		alreadyApplied := b.turnUsageApplied
 		b.mu.Unlock()
@@ -1400,7 +1459,7 @@ func (b *acpBridge) runOnePromptTurn(text string, images []acpPromptImage) (abor
 
 	b.mu.Lock()
 	b.cancelPrompt = nil
-	wasCancelled := ctx.Err() != nil
+	wasCancelled := ctx.Err() != nil || serverCancelled
 	wasSteer := b.steerInterrupt
 	b.mu.Unlock()
 	cancel()
@@ -1469,6 +1528,7 @@ func (b *acpBridge) finalizeAssistantIfOpen(promptErr error, cancelled bool) {
 	}
 	firstTok := b.firstTokAt
 	turnStart := b.turnStartAt
+	activeDur := b.activeGenDur
 	estOut := b.turnEstOutTokens
 	inTok := b.turnInputTokens
 	outTok := b.turnOutputTokens
@@ -1498,16 +1558,18 @@ func (b *acpBridge) finalizeAssistantIfOpen(promptErr error, cancelled bool) {
 	if text != "" {
 		content = append(content, frame{"type": "text", "text": text})
 	}
-	genStart := firstTok
-	if genStart.IsZero() {
-		genStart = startAt
-	}
-	durMs := int64(0)
-	if !genStart.IsZero() {
-		durMs = time.Since(genStart).Milliseconds()
-		if durMs < 1 {
-			durMs = 1
+	durMs := activeDur.Milliseconds()
+	if durMs < 50 {
+		genStart := firstTok
+		if genStart.IsZero() {
+			genStart = startAt
 		}
+		if !genStart.IsZero() {
+			durMs = time.Since(genStart).Milliseconds()
+		}
+	}
+	if durMs < 1 {
+		durMs = 1
 	}
 	// If the ACP backend did not report outputTokens (e.g. DSH ACP), fall back
 	// to the streaming token estimate so per-turn TPS & tok counters still work.
@@ -1586,6 +1648,7 @@ func (b *acpBridge) applyUsagePayload(raw json.RawMessage) {
 		return
 	}
 	// Flatten candidate usage objects in priority order.
+	isCumulativeTurnUsage := false
 	candidates := []map[string]any{doc}
 	if u, ok := doc["usage"].(map[string]any); ok {
 		candidates = append(candidates, u)
@@ -1597,6 +1660,7 @@ func (b *acpBridge) applyUsagePayload(raw json.RawMessage) {
 		if ag, ok := meta["antigravity"].(map[string]any); ok {
 			if u, ok := ag["turnUsage"].(map[string]any); ok {
 				candidates = append(candidates, u)
+				isCumulativeTurnUsage = true
 			}
 		}
 	}
@@ -1645,22 +1709,29 @@ func (b *acpBridge) applyUsagePayload(raw json.RawMessage) {
 	if inTok > 0 || outTok > 0 || cacheR > 0 || cacheW > 0 {
 		b.turnUsageApplied = true
 	}
-	b.stats.inputTokens += inTok
-	b.stats.outputTokens += outTok
-	b.stats.cacheReadTokens += cacheR
-	b.stats.cacheWriteTokens += cacheW
-	if inTok > 0 {
-		b.turnInputTokens += inTok
+	applyMetric := func(turnField *int64, statsField *int64, val int64) {
+		if val <= 0 {
+			return
+		}
+		if isCumulativeTurnUsage {
+			if val >= *turnField {
+				delta := val - *turnField
+				*turnField = val
+				*statsField += delta
+			} else {
+				// Counter reset for a fresh sub-step.
+				*turnField += val
+				*statsField += val
+			}
+			return
+		}
+		*turnField += val
+		*statsField += val
 	}
-	if outTok > 0 {
-		b.turnOutputTokens += outTok
-	}
-	if cacheR > 0 {
-		b.turnCacheReadTokens += cacheR
-	}
-	if cacheW > 0 {
-		b.turnCacheWriteTokens += cacheW
-	}
+	applyMetric(&b.turnInputTokens, &b.stats.inputTokens, inTok)
+	applyMetric(&b.turnOutputTokens, &b.stats.outputTokens, outTok)
+	applyMetric(&b.turnCacheReadTokens, &b.stats.cacheReadTokens, cacheR)
+	applyMetric(&b.turnCacheWriteTokens, &b.stats.cacheWriteTokens, cacheW)
 	if ctxUsed > 0 {
 		b.stats.contextTokens = ctxUsed
 	} else if inTok > 0 {
@@ -1769,28 +1840,73 @@ func formatSpeedMs(ms int64) string {
 	return fmt.Sprintf("%dms", ms)
 }
 
-// recordStreamTokensLocked updates live TPS tracking and returns a formatted
-// `model-speed` status line at most once every 250ms while streaming.
+func isACPPromptCancelRaceError(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "being cancelled") ||
+		strings.Contains(low, "being canceled") ||
+		strings.Contains(low, "wait for it to finish") ||
+		strings.Contains(low, "already running")
+}
+
+// recordStreamTokensLocked updates live TPS tracking using active streaming
+// bursts (excluding tool execution and inter-step idle gaps) and returns a
+// formatted `model-speed` status line at most once every 250ms while streaming.
 func (b *acpBridge) recordStreamTokensLocked(delta string) string {
 	now := time.Now()
+	tok := estimateStreamTokens(delta)
 	if b.firstTokAt.IsZero() {
 		b.firstTokAt = now
 	}
-	b.turnEstOutTokens += estimateStreamTokens(delta)
+	const maxStreamGap = 1500 * time.Millisecond
+	if b.lastTokAt.IsZero() || now.Sub(b.lastTokAt) > maxStreamGap {
+		b.burstStartAt = now
+		b.burstTokens = tok
+		b.activeGenDur += 20 * time.Millisecond
+	} else {
+		gap := now.Sub(b.lastTokAt)
+		b.activeGenDur += gap
+		b.burstTokens += tok
+	}
+	b.lastTokAt = now
+	b.turnEstOutTokens += tok
 	if !b.lastSpeedEmitAt.IsZero() && now.Sub(b.lastSpeedEmitAt) < 250*time.Millisecond {
 		return ""
 	}
-	genMs := now.Sub(b.firstTokAt).Milliseconds()
-	if genMs < 80 {
+	var tps float64
+	if burstMs := now.Sub(b.burstStartAt).Milliseconds(); burstMs >= 150 && b.burstTokens >= 3 {
+		tps = b.burstTokens * 1000.0 / float64(burstMs)
+	} else if activeMs := b.activeGenDur.Milliseconds(); activeMs >= 150 {
+		tps = b.turnEstOutTokens * 1000.0 / float64(activeMs)
+	} else {
 		return ""
 	}
 	b.lastSpeedEmitAt = now
-	tps := b.turnEstOutTokens * 1000.0 / float64(genMs)
 	tokCount := int64(math.Round(b.turnEstOutTokens))
 	if tokCount < 1 {
 		tokCount = 1
 	}
 	return fmt.Sprintf("⏱ ~%s tok/s · %d tok", formatSpeedRate(tps), tokCount)
+}
+
+// promoteOverlappingCommandsLocked promotes any still-running shell command
+// into the task tracker when other work starts concurrently.
+func (b *acpBridge) promoteOverlappingCommandsLocked(excludeCallID string) bool {
+	if b.taskTracker == nil {
+		return false
+	}
+	changed := false
+	for cid, cname := range b.activeToolName {
+		if cid == excludeCallID {
+			continue
+		}
+		if b.taskTracker.promoteActiveCommand(cid, cname, b.activeToolArgs[cid]) {
+			changed = true
+		}
+	}
+	return changed
 }
 
 func (b *acpBridge) finishActiveTool(toolCallID, title string, isErr bool) {
@@ -1808,6 +1924,10 @@ func (b *acpBridge) finishActiveTool(toolCallID, title string, isErr bool) {
 	toolArgs := b.activeToolArgs[toolCallID]
 	toolExit := b.activeToolExit[toolCallID]
 	toolStart := b.activeToolStart[toolCallID]
+	if tm := b.activeToolTimer[toolCallID]; tm != nil {
+		tm.Stop()
+		delete(b.activeToolTimer, toolCallID)
+	}
 	b.stats.toolResults++
 	delete(b.activeToolName, toolCallID)
 	delete(b.activeToolArgs, toolCallID)
@@ -1925,7 +2045,11 @@ func (b *acpBridge) onNotify(method string, params json.RawMessage) {
 			b.ensureAssistantOpenLocked()
 			b.assistantText.WriteString(u.Content.Text)
 			speedLine := b.recordStreamTokensLocked(u.Content.Text)
+			promoted := b.promoteOverlappingCommandsLocked("")
 			b.mu.Unlock()
+			if promoted {
+				b.emitTrackedTasks()
+			}
 			b.emit(frame{
 				"type": "message_update",
 				"assistantMessageEvent": frame{
@@ -1955,7 +2079,11 @@ func (b *acpBridge) onNotify(method string, params json.RawMessage) {
 			b.ensureAssistantOpenLocked()
 			b.assistantThink.WriteString(u.Content.Text)
 			speedLine := b.recordStreamTokensLocked(u.Content.Text)
+			promoted := b.promoteOverlappingCommandsLocked("")
 			b.mu.Unlock()
+			if promoted {
+				b.emitTrackedTasks()
+			}
 			b.emit(frame{
 				"type": "message_update",
 				"assistantMessageEvent": frame{
@@ -2013,6 +2141,25 @@ func (b *acpBridge) onNotify(method string, params json.RawMessage) {
 		}
 		b.mu.Lock()
 		taskChanged := b.taskTracker != nil && b.taskTracker.onToolStart(ev.ToolCallID, name, ev.Args)
+		if b.promoteOverlappingCommandsLocked(ev.ToolCallID) {
+			taskChanged = true
+		}
+		lowName := strings.ToLower(strings.TrimSpace(name))
+		if !ev.isTerminal() && (lowName == "run_command" || lowName == "execute" || lowName == "bash") {
+			cid := ev.ToolCallID
+			cname := name
+			cargs := ev.Args
+			b.activeToolTimer[cid] = time.AfterFunc(2500*time.Millisecond, func() {
+				b.mu.Lock()
+				stillActive := b.activeToolName[cid] != ""
+				changed := stillActive && b.taskTracker != nil && b.taskTracker.promoteActiveCommand(cid, cname, cargs)
+				delete(b.activeToolTimer, cid)
+				b.mu.Unlock()
+				if changed {
+					b.emitTrackedTasks()
+				}
+			})
+		}
 		b.mu.Unlock()
 		if taskChanged {
 			b.emitTrackedTasks()
@@ -2057,7 +2204,11 @@ func (b *acpBridge) onNotify(method string, params json.RawMessage) {
 		if sb := b.activeToolOut[ev.ToolCallID]; sb != nil {
 			fullOut = sb.String()
 		}
+		taskUpdated := b.taskTracker != nil && b.taskTracker.onToolUpdate(ev.ToolCallID, name, b.activeToolArgs[ev.ToolCallID], fullOut)
 		b.mu.Unlock()
+		if taskUpdated {
+			b.emitTrackedTasks()
+		}
 
 		if ev.HasInput {
 			if pTitle, pSteps, ok := extractPlanStepsFromTool(name, ev.Args); ok {

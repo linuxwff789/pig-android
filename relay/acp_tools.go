@@ -756,8 +756,101 @@ func (t *acpTaskTracker) onToolStart(callID, toolName string, rawArgs json.RawMe
 			})
 			return true
 		}
+	case "manage_task":
+		action := strings.ToLower(firstJSONString(obj, "Action", "action"))
+		taskID := firstJSONString(obj, "TaskId", "taskId")
+		if taskID != "" && action != "kill" {
+			if _, exists := t.tasks[taskID]; !exists {
+				t.upsert(acpTrackedTask{
+					ID:       taskID,
+					Kind:     "task",
+					Title:    shortTaskTitle(taskID),
+					Subtitle: taskID,
+					State:    "running",
+					Meta:     "后台运行",
+				})
+				return true
+			}
+		}
 	}
 	return false
+}
+
+// promoteActiveCommand registers an in-flight shell command as a tracked
+// background/long-running task (e.g. AGY run_command still open after 2.5s or
+// overlapped by another tool/message).
+func (t *acpTaskTracker) promoteActiveCommand(callID, toolName string, rawArgs json.RawMessage) bool {
+	if callID == "" {
+		return false
+	}
+	low := strings.ToLower(strings.TrimSpace(toolName))
+	if low != "run_command" && low != "execute" && low != "bash" {
+		return false
+	}
+	if _, exists := t.tasks[callID]; exists {
+		return false
+	}
+	var obj map[string]any
+	if len(rawArgs) > 0 && rawArgs[0] == '{' {
+		_ = json.Unmarshal(rawArgs, &obj)
+	}
+	summary := firstJSONString(obj, "toolSummary")
+	cmd := strings.Split(firstJSONString(obj, "CommandLine", "command"), "\n")[0]
+	title := firstNonEmpty(summary, cmd, "后台命令")
+	subtitle := ""
+	if summary != "" && cmd != "" && cmd != summary {
+		subtitle = truncateRunes(cmd, 64)
+	}
+	t.upsert(acpTrackedTask{
+		ID:       callID,
+		Kind:     "task",
+		Title:    truncateRunes(title, 48),
+		Subtitle: subtitle,
+		State:    "running",
+		Meta:     "后台运行",
+	})
+	return true
+}
+
+func (t *acpTaskTracker) onToolUpdate(callID, toolName string, rawArgs json.RawMessage, output string) bool {
+	low := strings.ToLower(strings.TrimSpace(toolName))
+	if low != "run_command" && low != "execute" && low != "bash" {
+		return false
+	}
+	taskID := extractPrefixedToken(output, "task id:")
+	if taskID == "" && !strings.Contains(strings.ToLower(output), "running as a background task") {
+		return false
+	}
+	changed := t.promoteActiveCommand(callID, toolName, rawArgs)
+	if taskID != "" {
+		if existing, ok := t.tasks[callID]; ok {
+			if existing.Subtitle != taskID {
+				existing.Subtitle = taskID
+				changed = true
+			}
+			// Also mirror under taskID if manage_task later references it.
+			if _, ok2 := t.tasks[taskID]; !ok2 && taskID != callID {
+				delete(t.tasks, callID)
+				existing.ID = taskID
+				t.tasks[taskID] = existing
+				for i, oid := range t.order {
+					if oid == callID {
+						t.order[i] = taskID
+						break
+					}
+				}
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+func shortTaskTitle(taskID string) string {
+	if idx := strings.LastIndex(taskID, "/"); idx >= 0 && idx+1 < len(taskID) {
+		return taskID[idx+1:]
+	}
+	return truncateRunes(taskID, 36)
 }
 
 func (t *acpTaskTracker) onToolFinish(callID, toolName string, rawArgs json.RawMessage, output string, isErr bool) bool {
@@ -866,7 +959,29 @@ func (t *acpTaskTracker) onToolFinish(callID, toolName string, rawArgs json.RawM
 		action := strings.ToLower(firstJSONString(obj, "Action", "action"))
 		taskID := firstJSONString(obj, "TaskId", "taskId")
 		if taskID != "" {
-			if existing, ok := t.tasks[taskID]; ok {
+			existing, ok := t.tasks[taskID]
+			if !ok {
+				// Find a command task whose subtitle holds this taskID.
+				for _, cand := range t.tasks {
+					if cand.Subtitle == taskID {
+						existing = cand
+						ok = true
+						break
+					}
+				}
+			}
+			if !ok {
+				t.upsert(acpTrackedTask{
+					ID:       taskID,
+					Kind:     "task",
+					Title:    shortTaskTitle(taskID),
+					Subtitle: taskID,
+					State:    "running",
+					Meta:     "后台运行",
+				})
+				existing = t.tasks[taskID]
+			}
+			if existing != nil {
 				switch action {
 				case "kill":
 					existing.State = "done"
@@ -874,16 +989,19 @@ func (t *acpTaskTracker) onToolFinish(callID, toolName string, rawArgs json.RawM
 					return true
 				case "status":
 					lowOut := strings.ToLower(output)
-					if strings.Contains(lowOut, "exited with code 0") || strings.Contains(lowOut, "completed") {
+					if strings.Contains(lowOut, "exited with code 0") || strings.Contains(lowOut, "status: done") || strings.Contains(lowOut, "completed") {
 						existing.State = "done"
 						existing.Meta = "已完成"
 						return true
 					}
-					if strings.Contains(lowOut, "exited with code") || strings.Contains(lowOut, "failed") {
+					if strings.Contains(lowOut, "exited with code") || strings.Contains(lowOut, "failed") || strings.Contains(lowOut, "canceled") {
 						existing.State = "failed"
 						existing.Meta = "失败"
 						return true
 					}
+					existing.State = "running"
+					existing.Meta = "运行中"
+					return true
 				}
 			}
 		}

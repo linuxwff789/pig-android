@@ -833,3 +833,137 @@ for line in sys.stdin:
 		t.Fatalf("expected provider-ui command after switching from ACP, got %+v", cmdsResp)
 	}
 }
+
+func TestACPSteerWaitsForCancelAndRetriesRace(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not available")
+	}
+	tmp := t.TempDir()
+	mockBin := filepath.Join(tmp, "mock-acp-steer")
+	script := "#!" + py + `
+import json, sys, threading, time
+
+lock = threading.Lock()
+def send(obj):
+    with lock:
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
+
+cancelling = False
+active_rid = None
+steer_attempts = 0
+
+def finish_cancel(rid):
+    global cancelling, active_rid
+    time.sleep(0.12)
+    send({"jsonrpc":"2.0","id":rid,"result":{"stopReason":"cancelled"}})
+    time.sleep(0.08)
+    with lock:
+        cancelling = False
+        active_rid = None
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req.get("id")
+    method = req.get("method")
+    if method == "initialize":
+        send({"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{},"close":{}}}}})
+    elif method == "session/new":
+        send({"jsonrpc":"2.0","id":rid,"result":{"sessionId":"s-steer","models":{"currentModelId":"m1","availableModels":[{"modelId":"m1","name":"M1"}]}}})
+    elif method == "session/cancel":
+        with lock:
+            cancelling = True
+            if active_rid is not None:
+                threading.Thread(target=finish_cancel, args=(active_rid,), daemon=True).start()
+    elif method == "session/prompt":
+        text = req["params"]["prompt"][0].get("text", "")
+        if text == "long-first":
+            with lock:
+                active_rid = rid
+            send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-steer","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"working..."}}}})
+        else:
+            steer_attempts += 1
+            if steer_attempts == 1:
+                send({"jsonrpc":"2.0","id":rid,"error":{"code":-32603,"message":"Can't add this prompt to session s-steer: the running prompt is being cancelled; wait for it to finish, then send this prompt again"}})
+            else:
+                send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-steer","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"STEER_OK"}}}})
+                send({"jsonrpc":"2.0","id":rid,"result":{"stopReason":"end_turn"}})
+    elif method == "session/close":
+        send({"jsonrpc":"2.0","id":rid,"result":{}})
+`
+	if err := os.WriteFile(mockBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	sessionsDir := filepath.Join(tmp, "agent", "sessions")
+	s := newSession("tok", tmp, filepath.Join(tmp, "ui"), sessionsDir, filepath.Join(tmp, "missing-pig"))
+	defer s.stop()
+	close(s.extReady)
+	s.install.finish()
+	s.backends.mu.Lock()
+	s.backends.cfg.Commands[backendAGY] = mockBin
+	s.backends.mu.Unlock()
+	_ = s.backends.setActiveBackend(backendAGY)
+
+	a, err := s.ensureAgent("", false)
+	if err != nil {
+		t.Fatalf("ensureAgent: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		a.acp.handlePrompt("p1", "prompt", "", "long-first", nil)
+		close(done)
+	}()
+	time.Sleep(60 * time.Millisecond)
+	a.acp.handlePrompt("p2", "prompt", "steer", "urgent-steer", nil)
+	<-done
+
+	msgs, err := scanMessages(a.acp.sessionFile, 0)
+	if err != nil {
+		t.Fatalf("scanMessages: %v", err)
+	}
+	joined := fmt.Sprintf("%s", msgs)
+	if !strings.Contains(joined, "STEER_OK") {
+		t.Fatalf("expected steered prompt to succeed with STEER_OK, got: %s", joined)
+	}
+}
+
+func TestACPTPSBurstRateAndTurnUsageCumulativeDedup(t *testing.T) {
+	b := &acpBridge{backend: backendAGY, taskTracker: newACPTaskTracker()}
+	b.turnStartAt = time.Now().Add(-10 * time.Second)
+
+	// Cumulative turnUsage across 3 steps must NOT sum quadratically.
+	b.applyUsagePayload(json.RawMessage(`{"used":1000,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":900,"outputTokens":100,"cachedReadTokens":500}}}}`))
+	b.applyUsagePayload(json.RawMessage(`{"used":1500,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":1200,"outputTokens":250,"cachedReadTokens":900}}}}`))
+	b.applyUsagePayload(json.RawMessage(`{"used":2000,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":1500,"outputTokens":400,"cachedReadTokens":1200}}}}`))
+	if b.turnOutputTokens != 400 || b.stats.outputTokens != 400 || b.stats.cacheReadTokens != 1200 {
+		t.Fatalf("cumulative turnUsage double-counted: turnOut=%d statsOut=%d cacheR=%d", b.turnOutputTokens, b.stats.outputTokens, b.stats.cacheReadTokens)
+	}
+
+	// Simulate an 8-second tool pause between two fast streaming bursts:
+	// activeGenDur must NOT include the 8-second gap.
+	b.firstTokAt = time.Now().Add(-8 * time.Second)
+	b.lastTokAt = time.Now().Add(-8 * time.Second)
+	b.activeGenDur = 200 * time.Millisecond
+	b.turnEstOutTokens = 20
+	b.recordStreamTokensLocked("这是一段快速生成的中文文本测试")
+	if b.activeGenDur > time.Second {
+		t.Fatalf("expected activeGenDur to exclude 8s idle gap, got %v", b.activeGenDur)
+	}
+
+	// Verify overlapping command promotion + manage_task upsert.
+	if !b.taskTracker.promoteActiveCommand("call-bg-1", "run_command", json.RawMessage(`{"toolSummary":"Watch CI","CommandLine":"gh run watch"}`)) {
+		t.Fatalf("expected promoteActiveCommand to add running command")
+	}
+	if !b.taskTracker.onToolStart("call-mt-2", "manage_task", json.RawMessage(`{"Action":"status","TaskId":"conv/task-99"}`)) {
+		t.Fatalf("expected manage_task(status) to upsert unknown background task")
+	}
+	wj := b.taskTracker.widgetJSON()
+	if !strings.Contains(wj, `"Watch CI"`) || !strings.Contains(wj, `"task-99"`) {
+		t.Fatalf("unexpected task widget json: %s", wj)
+	}
+}
