@@ -504,11 +504,11 @@ fun PigApp(vm: AppViewModel) {
                     }
                     AnimatedVisibility(
                         visible = components.showStatusBar &&
-                            (ui.busy || ui.status.isNotBlank() || ui.extensionStatuses.isNotEmpty()),
+                            visibleStatusBarItems(ui.extensionStatuses).isNotEmpty(),
                         enter = fadeIn() + expandVertically(),
                         exit = fadeOut() + shrinkVertically(),
                     ) {
-                        StatusBar(ui.status.ifBlank { if (ui.busy) "working" else "" }, ui.extensionStatuses, ui.busy)
+                        StatusBar(ui.extensionStatuses)
                     }
                     if (ui.readOnly) {
                         ReadOnlyBanner()

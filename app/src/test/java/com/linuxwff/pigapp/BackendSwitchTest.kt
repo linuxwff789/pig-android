@@ -463,5 +463,17 @@ class BackendSwitchTest {
         )
         idleUntil { true }
         assertEquals(null, vm.ui.toast)
+
+        // StatusBar only displays mode, model-speed, and other custom keys (excludes plan & tasks).
+        val items = com.linuxwff.pigapp.ui.visibleStatusBarItems(
+            mapOf(
+                "mode" to "Plan",
+                "plan" to "📋 2/5 · Build",
+                "tasks" to "⚙ 1 后台任务",
+                "model-speed" to "⏱ 62.5 tok/s · 210 tok",
+                "custom" to "GPU",
+            ),
+        )
+        assertEquals(listOf("Plan", "⏱ 62.5 tok/s · 210 tok", "GPU"), items)
     }
 }

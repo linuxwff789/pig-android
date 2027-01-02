@@ -995,26 +995,22 @@ internal fun HiddenRequestBanner(request: UiRequest, onOpen: () -> Unit) {
     }
 }
 
+internal fun visibleStatusBarItems(extensionStatuses: Map<String, String>): List<String> =
+    (
+        listOf("mode", "model-speed")
+            .mapNotNull { key -> extensionStatuses[key]?.takeIf { it.isNotBlank() } } +
+            extensionStatuses.entries
+                .filter { (k, v) -> k !in setOf("mode", "plan", "tasks", "model-speed") && v.isNotBlank() }
+                .map { it.value }
+        ).distinct()
+
 @Composable
 internal fun StatusBar(
-    status: String,
     extensionStatuses: Map<String, String>,
-    busy: Boolean = false,
 ) {
-    // Show live turn stage (thinking / writing / tool / working / compacting)
-    // in the top StatusBar alongside mode, plan progress, and live TPS.
-    val liveActivity = formatActivityStatus(status).ifBlank {
-        if (busy) packText("status.working", "运行中") else ""
-    }
-    // Keep StatusBar focused on live stage, mode, plan progress, and TPS rate;
-    // active background tasks live in the collapsible tasks card above composer.
-    val orderedExtras = listOf("mode", "plan", "model-speed")
-        .mapNotNull { key -> extensionStatuses[key]?.takeIf { it.isNotBlank() } } +
-        extensionStatuses.entries
-            .filter { (k, v) -> k !in setOf("mode", "plan", "tasks", "model-speed") && v.isNotBlank() }
-            .map { it.value }
-    val extras = orderedExtras.filter { it != liveActivity }.distinct()
-    val label = (listOf(liveActivity) + extras).filter { it.isNotBlank() }.joinToString(" · ")
+    // Keep StatusBar concise: mode, live TPS, and any other custom extension
+    // statuses. Live turn stage and plan/tasks live outside StatusBar.
+    val label = visibleStatusBarItems(extensionStatuses).joinToString(" · ")
     if (label.isBlank()) return
     val chrome = LocalUiPack.current.layout.chrome
     GlassSurface(
@@ -1030,13 +1026,6 @@ internal fun StatusBar(
             ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (liveActivity.isNotBlank()) {
-                ThinkingOrb(
-                    color = packColor(chrome.statusSpinnerColor),
-                    size = 14.dp,
-                )
-                Spacer(Modifier.width(8.dp))
-            }
             Text(
                 label,
                 style = if (chrome.statusSize > 0) {
