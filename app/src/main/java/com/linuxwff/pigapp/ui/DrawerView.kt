@@ -492,20 +492,7 @@ internal fun DrawerContent(
 
         }
         HorizontalDivider(thickness = 0.5.dp, color = surfaces.hairline)
-        // Compact bottom utility dock: quick skin switcher + Settings & UI Pack.
-        if ("skinSwitcher" in modules &&
-            ui.uiPack.layout.showSkinSwitcher &&
-            ui.uiPack.layout.skinSwitcherPlacement in setOf("drawer", "both") &&
-            ui.uiPack.skins.isNotEmpty()
-        ) {
-            SkinSwitcher(
-                skins = ui.uiPack.skins,
-                selectedId = ui.skinId,
-                style = ui.uiPack.layout.skinSwitcherStyle,
-                cornerRadius = corner,
-                onPick = vm::selectSkin,
-            )
-        }
+        // Compact bottom utility dock: Settings & UI Pack (skin switcher lives in Settings -> Appearance).
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),

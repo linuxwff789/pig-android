@@ -1110,6 +1110,8 @@ internal fun parseBackends(array: JSONArray?): List<BackendInfo> {
                     name = item.optString("name").ifBlank { id.uppercase() },
                     description = item.optString("description"),
                     available = item.optBoolean("available", true),
+                    command = item.optString("command"),
+                    commandOverride = item.optString("commandOverride"),
                     supportsImages = item.optBoolean("supportsImages", true),
                     autoApprove = item.optBoolean("autoApprove", false),
                     protocol = item.optString("protocol"),

@@ -71,6 +71,15 @@ func (s *session) dshSessionsDir() string {
 	return filepath.Join(home, ".dsh", "sessions")
 }
 
+func (s *session) resetExternalACPSyncTTL() {
+	if s == nil {
+		return
+	}
+	s.acpSyncMu.Lock()
+	s.acpSyncAt = time.Time{}
+	s.acpSyncMu.Unlock()
+}
+
 // syncExternalACPSessions discovers historical AGY and DSH sessions via ACP
 // `session/list` and native DSH metadata, writing lightweight PiG-compatible
 // mirrors under `<sessionsDir>/acp-<backend>/` without modifying native files.

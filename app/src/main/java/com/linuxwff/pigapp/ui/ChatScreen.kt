@@ -62,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -203,11 +204,15 @@ fun PigApp(vm: AppViewModel) {
         } else {
             null
         }
+        val screenWidthDp = LocalConfiguration.current.screenWidthDp
+        val drawerWidthDp = ui.uiPack.layout.sidebarWidthDp
+            .coerceAtLeast(356)
+            .coerceAtMost((screenWidthDp * 0.88f).toInt().coerceAtLeast(300))
         ModalNavigationDrawer(
             drawerState = drawerState,
             drawerContent = {
                 ModalDrawerSheet(
-                    modifier = Modifier.width(ui.uiPack.layout.sidebarWidthDp.dp),
+                    modifier = Modifier.width(drawerWidthDp.dp),
                     drawerShape = RoundedCornerShape(drawerCorner.dp),
                     drawerContainerColor = Color.Transparent,
                     drawerContentColor = MaterialTheme.colorScheme.onBackground,

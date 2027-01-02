@@ -2656,9 +2656,11 @@ class AppViewModel @JvmOverloads constructor(
         updateRelaySettings("compaction.reserveTokens" to reserve)
     }
 
-    fun requestSessions() {
+    fun requestSessions(force: Boolean = false) {
         ui = ui.copy(sessionsLoading = true)
-        client.send(JSONObject().put("id", "sessions-${nextId++}").put("type", "relay_sessions"))
+        val frame = JSONObject().put("id", "sessions-${nextId++}").put("type", "relay_sessions")
+        if (force) frame.put("force", true)
+        client.send(frame)
     }
 
     /** Ask pig for the current context usage; refreshed on connect, session switch and after each turn. */
@@ -3688,6 +3690,29 @@ class AppViewModel @JvmOverloads constructor(
                 .put("id", "backends-${nextId++}")
                 .put("backend", target)
                 .put("autoApprove", enabled),
+        )
+    }
+
+    /** Override or clear (empty string) the launch binary path for a backend in backends.json. */
+    fun setBackendCommand(id: String, command: String) {
+        val target = id.trim().lowercase()
+        val trimmed = command.trim()
+        ui = ui.copy(
+            backends = ui.backends.map {
+                if (it.id == target) it.copy(commandOverride = trimmed) else it
+            },
+            toast = if (trimmed.isBlank()) {
+                str("backend.commandResetToast", "已恢复自动探测命令")
+            } else {
+                str("backend.commandSavedToast", "已保存自定义命令")
+            },
+        )
+        client.send(
+            JSONObject()
+                .put("type", "relay_backends")
+                .put("id", "backends-${nextId++}")
+                .put("backend", target)
+                .put("command", trimmed),
         )
     }
 

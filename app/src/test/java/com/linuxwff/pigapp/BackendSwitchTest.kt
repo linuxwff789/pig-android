@@ -100,6 +100,18 @@ class BackendSwitchTest {
         assertEquals("agy", backendsFrame!!.optString("backend"))
         assertTrue(backendsFrame.optBoolean("autoApprove"))
 
+        vm.setBackendCommand("dsh", "/custom/bin/dsh-termux")
+        assertEquals("/custom/bin/dsh-termux", vm.ui.backends.first { it.id == "dsh" }.commandOverride)
+        val cmdFrame = relay.last("relay_backends")
+        assertNotNull(cmdFrame)
+        assertEquals("dsh", cmdFrame!!.optString("backend"))
+        assertEquals("/custom/bin/dsh-termux", cmdFrame.optString("command"))
+
+        vm.requestSessions(force = true)
+        val forceSessionsFrame = relay.last("relay_sessions")
+        assertNotNull(forceSessionsFrame)
+        assertTrue(forceSessionsFrame!!.optBoolean("force"))
+
         vm.newSession()
         val newFrame = relay.last("new_session")
         assertNotNull(newFrame)

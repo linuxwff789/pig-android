@@ -8,9 +8,12 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -20,6 +23,7 @@ import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -47,6 +51,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -58,6 +63,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -72,6 +78,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -584,7 +592,7 @@ private fun statCost(cost: Double): String =
     if (cost <= 0.0) "—" else "\$" + "%.4f".format(cost).trimEnd('0').trimEnd('.')
 
 /** The Chinese labels the app shipped before packs could declare their own sizes. */
-private fun builtinSettingsSizeLabel(id: String): String? = when (id) {
+internal fun builtinSettingsSizeLabel(id: String): String? = when (id) {
     "compact" -> "紧凑"
     "standard" -> "标准"
     "large" -> "大"
@@ -699,6 +707,64 @@ internal fun SettingsDialog(
     // only remembers which preset the user picked.
     val settingsLayout = ui.uiPack.layout.settings
     val size = settingsLayout.resolve(ui.settingsSize)
+    val runUpdateCheck: () -> Unit = {
+        updateChecking = true
+        updateFailed = false
+        updateStatus = msgUpdating
+        updateScope.launch {
+            UpdateChecker.check(appVersion)
+                .onSuccess { info ->
+                    updateFailed = false
+                    if (info.newer) {
+                        updateStatus = msgAvailable
+                            .replace("{tag}", info.tag)
+                            .replace("{current}", appVersion)
+                        updateInfo = info
+                    } else {
+                        updateStatus = msgLatest.replace("{version}", appVersion)
+                    }
+                }
+                .onFailure { error ->
+                    updateFailed = true
+                    updateStatus = msgFailed.replace("{error}", error.message ?: error.toString())
+                }
+            updateChecking = false
+        }
+    }
+    val runExportLogs: () -> Unit = {
+        if (!exportingLog) {
+            exportingLog = true
+            logFailed = false
+            logStatus = msgLogExporting
+            val app = context.applicationContext
+            val name = AppLog.suggestedName()
+            logScope.launch {
+                val exported = withContext(Dispatchers.IO) { AppLog.exportText(app) }
+                val saved = withContext(Dispatchers.IO) { LogExporter.direct(app, exported, name) }
+                if (saved != null) {
+                    exportingLog = false
+                    logStatus = msgLogSaved.replace("{path}", saved.location)
+                } else {
+                    pendingLog = exported
+                    runCatching { logSaver.launch(name) }.onFailure { error ->
+                        exportingLog = false
+                        logFailed = true
+                        logStatus = msgLogFailed.replace("{error}", error.message ?: error.toString())
+                    }
+                }
+            }
+        }
+    }
+
+    val sheetCorner = ui.uiPack.theme.cornerRadius.coerceAtLeast(22)
+    val surfaces = LocalPigSurfaces.current
+    var settingsTab by rememberSaveable { mutableIntStateOf(0) }
+    val activeBackendLabel = when (ui.activeBackend) {
+        "agy" -> "AGY"
+        "dsh" -> "DSH"
+        else -> "PiG"
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -711,1375 +777,144 @@ internal fun SettingsDialog(
                 .padding(8.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Surface(
+            GlassSurface(
+                tier = GlassTier.Sheet,
+                shape = RoundedCornerShape(sheetCorner.dp),
+                elevation = 12.dp,
+                contentColor = scheme.onSurface,
                 modifier = Modifier
                     .fillMaxWidth(size.width)
                     .fillMaxHeight(size.height),
-                shape = RoundedCornerShape(ui.uiPack.theme.cornerRadius.dp),
-                color = scheme.surface,
-                tonalElevation = 6.dp,
             ) {
                 Column(Modifier.fillMaxSize()) {
+                    // Compact Mist Glass header
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 20.dp, end = 8.dp, top = 10.dp),
+                            .padding(start = 18.dp, end = 12.dp, top = 14.dp, bottom = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            packText("settings.title", "设置"),
-                            style = MaterialTheme.typography.titleLarge,
-                            modifier = Modifier.weight(1f),
-                        )
-                        IconButton(onClick = onDismiss) {
-                            Icon(
-                                Icons.Default.Close,
-                                contentDescription = packText("a11y.close", "关闭"),
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                packText("settings.title", "设置"),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = scheme.onSurface,
                             )
+                            Spacer(Modifier.height(2.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                BreathingStatusDot(
+                                    connected = ui.connected,
+                                    busy = ui.busy,
+                                    size = 6.dp,
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "$activeBackendLabel · " + if (ui.connected) {
+                                        packText("settings.connected", "已连接")
+                                    } else {
+                                        packText("settings.offline", "离线")
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = scheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        GlassSurface(
+                            tier = GlassTier.Pill,
+                            shape = CircleShape,
+                            elevation = 0.dp,
+                            onClick = onDismiss,
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = packText("a11y.close", "关闭"),
+                                    modifier = Modifier.size(18.dp),
+                                    tint = scheme.onSurface,
+                                )
+                            }
                         }
                     }
+
+                    // Top-level Mist Glass segmented navigation bar
+                    Box(Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
+                        SettingsSegmentedTabs(
+                            selectedIndex = settingsTab,
+                            labels = listOf(
+                                packText("settings.tab.agent", "Agent"),
+                                packText("settings.tab.appearance", "外观"),
+                                packText("settings.tab.common", "通用"),
+                                packText("settings.tab.about", "关于"),
+                            ),
+                            onSelect = { settingsTab = it },
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider(thickness = 0.5.dp, color = surfaces.hairline)
+
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
                             .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 20.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
                     ) {
-                    var settingsTab by rememberSaveable { mutableIntStateOf(0) }
-                    ScrollableTabRow(
-                        selectedTabIndex = settingsTab,
-                        edgePadding = 12.dp,
-                        containerColor = scheme.surface,
-                        divider = {},
-                    ) {
-                        Tab(
-                            selected = settingsTab == 0,
-                            onClick = { settingsTab = 0 },
-                            text = { Text(packText("settings.tab.general", "常规"), style = MaterialTheme.typography.labelMedium, maxLines = 1) },
-                        )
-                        Tab(
-                            selected = settingsTab == 1,
-                            onClick = { settingsTab = 1 },
-                            text = { Text(packText("settings.tab.session", "会话"), style = MaterialTheme.typography.labelMedium, maxLines = 1) },
-                        )
-                        Tab(
-                            selected = settingsTab == 2,
-                            onClick = { settingsTab = 2 },
-                            text = { Text(packText("settings.tab.data", "数据"), style = MaterialTheme.typography.labelMedium, maxLines = 1) },
-                        )
-                        Tab(
-                            selected = settingsTab == 3,
-                            onClick = { settingsTab = 3 },
-                            text = { Text(packText("settings.tab.about", "关于"), style = MaterialTheme.typography.labelMedium, maxLines = 1) },
-                        )
-                    }
-                    if (settingsTab == 0) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                SettingsSection(
-                                    settings = ui.uiPack.layout.settings,
-                                    title = packText("settings.section.appearance", "外观与语言"),
-                                ) {
-                                            if (settingsLayout.showSizeSwitcher && settingsLayout.sizes.size > 1) {
-                                                Column {
-                                                    Text(
-                                                        packText("settings.window", "窗口大小"),
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                    )
-                                                    Text(
-                                                        packText(
-                                                            "settings.windowHint",
-                                                            "由 UI pack 提供的尺寸；选项会记住，内容仍然可以滚动",
-                                                        ),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = scheme.onSurfaceVariant,
-                                                    )
-                                                    Spacer(Modifier.height(6.dp))
-                                                    Row(
-                                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                    ) {
-                                                        settingsLayout.sizes.forEach { preset ->
-                                                            FilterChip(
-                                                                selected = ui.settingsSize == preset.id,
-                                                                onClick = { vm.setSettingsSize(preset.id) },
-                                                                label = {
-                                                                    // Packs usually repeat the built-in Chinese
-                                                                    // label; translate those. A label the author
-                                                                    // wrote themselves stays as-is.
-                                                                    val builtin = builtinSettingsSizeLabel(preset.id)
-                                                                    val text = if (
-                                                                        preset.label.isBlank() ||
-                                                                        preset.label == builtin
-                                                                    ) {
-                                                                        packText(
-                                                                            "settings.size.${preset.id}",
-                                                                            builtin ?: preset.id,
-                                                                        )
-                                                                    } else {
-                                                                        preset.label
-                                                                    }
-                                                                    Text(text)
-                                                                },
-                                                                shape = packChipShape(),
-                                                                colors = packChipColors(),
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            Column {
-                                                Text(
-                                                    packText("settings.language", "语言"),
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                )
-                                                Text(
-                                                    packText(
-                                                        "settings.languageHint",
-                                                        "跟随系统；系统语言不是中文时使用英文",
-                                                    ),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = scheme.onSurfaceVariant,
-                                                )
-                                                Spacer(Modifier.height(6.dp))
-                                                Row(
-                                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                ) {
-                                                    listOf(
-                                                        I18n.SYSTEM to packText("settings.langSystem", "跟随系统"),
-                                                        I18n.ZH to packText("settings.langZh", "简体中文"),
-                                                        I18n.EN to packText("settings.langEn", "English"),
-                                                    ).forEach { (id, label) ->
-                                                        FilterChip(
-                                                            selected = ui.lang == id,
-                                                            onClick = { vm.setLang(id) },
-                                                            label = { Text(label) },
-                                                            shape = packChipShape(),
-                                                            colors = packChipColors(),
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                }
-                                SettingsSection(
-                                    settings = ui.uiPack.layout.settings,
-                                    title = packText("settings.section.connection", "连接"),
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(
-                                                if (ui.connected) packText("settings.connected", "已连接") else packText("settings.offline", "离线"),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = if (ui.connected) scheme.onSurface else scheme.error,
-                                            )
-                                            Text(
-                                                ui.model.ifBlank { packText("header.noModel", "无模型") },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = scheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        TextButton(onClick = vm::reconnect) { ButtonText(packText("settings.reconnect", "重连 relay")) }
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(
-                                                packText("settings.restartRelay", "重启 relay"),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                            )
-                                            Text(
-                                                packText(
-                                                    "settings.restartRelayHint",
-                                                    "更新 Termux 组件后使用；会结束当前 pig 进程并重连",
-                                                ),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = scheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        TextButton(
-                                            enabled = !ui.busy && ui.status != "compacting",
-                                            onClick = vm::restartRelay,
-                                        ) {
-                                            ButtonText(packText("settings.restartRelayAction", "重启"))
-                                        }
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(
-                                                packText("settings.relayVersion", "relay 版本"),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                            )
-                                            Text(
-                                                buildString {
-                                                    append(
-                                                        ui.relayVersion.ifBlank {
-                                                            if (ui.connected) {
-                                                                packText("settings.relayOld", "旧版（无版本号）")
-                                                            } else {
-                                                                "—"
-                                                            }
-                                                        },
-                                                    )
-                                                    append(" · App ")
-                                                    append(appVersion.ifBlank { "?" })
-                                                },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = when {
-                                                    ui.relayOutdated -> scheme.error
-                                                    ui.relayAhead -> scheme.primary
-                                                    else -> scheme.onSurfaceVariant
-                                                },
-                                            )
-                                        }
-                                        if (ui.relayOutdated && ui.connected) {
-                                            TextButton(
-                                                enabled = !ui.installRunning && !ui.busy &&
-                                                    ui.status != "compacting",
-                                                onClick = {
-                                                    onDismiss()
-                                                    vm.updateRelay()
-                                                },
-                                            ) {
-                                                ButtonText(packText("settings.relayUpdate", "更新 relay"))
-                                            }
-                                        }
-                                    }
-                                    if (ui.relayOutdated) {
-                                        Text(
-                                            packText(
-                                                "settings.relayOutdatedHint",
-                                                "relay 与 App 版本不一致：备份、供应商、安装进度等功能可能不可用。" +
-                                                    "更新会重跑安装脚本（先编译扩展），完成后自动重启 relay。",
-                                            ),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = scheme.error,
-                                        )
-                                    }
-                                    if (ui.relayAhead) {
-                                        Text(
-                                            packText(
-                                                "settings.relayAheadHint",
-                                                "relay 比 App 新；建议更新 App（关于 → 检查更新）。不会把 relay 降级。",
-                                            ),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = scheme.primary,
-                                        )
-                                    }
-                                    // Always available, even when the UI pack has no nav entry or a
-                                    // local pack replaced it: this is the way to configure a fresh
-                                    // backend.
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(
-                                                packText("settings.providerManager", "模型供应商"),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                            )
-                                            Text(
-                                                packText(
-                                                    "settings.providerManagerHint",
-                                                    "添加/编辑自定义端点，刷新模型列表并选择要启用的模型",
-                                                ),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = scheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        TextButton(
-                                            enabled = ui.connected,
-                                            onClick = {
-                                                onDismiss()
-                                                vm.openProviderManager()
-                                            },
-                                        ) {
-                                            ButtonText(packText("settings.providerManagerAction", "管理"))
-                                        }
-                                    }
-                                }
-                                if (ui.supportsBackends && ui.backends.isNotEmpty()) {
-                                    SettingsSection(
-                                        settings = ui.uiPack.layout.settings,
-                                        title = packText("backend.title", "Agent 后端"),
-                                    ) {
-                                        Text(
-                                            packText(
-                                                "backend.hint",
-                                                "在 PiG、AGY 与 DSH 之间切换；AGY 与 DSH 通过标准 ACP v1 协议运行",
-                                            ),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = scheme.onSurfaceVariant,
-                                        )
-                                        ui.backends.forEach { backend ->
-                                            val active = backend.id == ui.activeBackend
-                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                ) {
-                                                    Column(Modifier.weight(1f)) {
-                                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                                            Text(
-                                                                backend.name,
-                                                                style = MaterialTheme.typography.bodyMedium,
-                                                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                                                color = if (active) scheme.primary else scheme.onSurface,
-                                                            )
-                                                            Spacer(Modifier.width(6.dp))
-                                                            Text(
-                                                                if (backend.available) {
-                                                                    packText("backend.available", "可用")
-                                                                } else {
-                                                                    packText("backend.unavailable", "未安装")
-                                                                },
-                                                                style = MaterialTheme.typography.labelSmall,
-                                                                color = if (backend.available) scheme.tertiary else scheme.onSurfaceVariant,
-                                                            )
-                                                        }
-                                                        if (backend.description.isNotBlank()) {
-                                                            Text(
-                                                                backend.description,
-                                                                style = MaterialTheme.typography.labelSmall,
-                                                                color = scheme.onSurfaceVariant,
-                                                            )
-                                                        }
-                                                    }
-                                                    TextButton(
-                                                        enabled = backend.available && !active && !ui.busy,
-                                                        onClick = {
-                                                            vm.selectBackend(backend.id)
-                                                            onDismiss()
-                                                        },
-                                                    ) {
-                                                        ButtonText(
-                                                            if (active) {
-                                                                packText("backend.active", "当前")
-                                                            } else {
-                                                                packText("backend.use", "切换")
-                                                            },
-                                                        )
-                                                    }
-                                                }
-                                                if (backend.protocol == "acp/1") {
-                                                    SettingToggle(
-                                                        title = packText("backend.autoApprove", "{name} 自动授权工具调用")
-                                                            .replace("{name}", backend.name),
-                                                        subtitle = packText(
-                                                            "backend.autoApproveHint",
-                                                            "开启后免弹窗自动允许工具调用；关闭时弹出原生审批卡片",
-                                                        ),
-                                                        checked = backend.autoApprove,
-                                                        onCheckedChange = { vm.setBackendAutoApprove(backend.id, it) },
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                    }
-                    if (settingsTab == 1) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                SettingsSection(
-                                    settings = ui.uiPack.layout.settings,
-                                    title = packText("settings.section.session", "会话行为"),
-                                ) {
-                                    SettingToggle(
-                                        title = packText("settings.autoCompaction", "自动压缩上下文"),
-                                        subtitle = packText(
-                                            "settings.autoCompactionHint",
-                                            "上下文接近窗口上限时自动总结旧消息；关闭后需要手动 /compact",
-                                        ),
-                                        checked = ui.autoCompaction,
-                                        onCheckedChange = vm::setAutoCompaction,
-                                    )
-                                    SettingToggle(
-                                        title = packText("settings.autoRetry", "自动重试"),
-                                        subtitle = packText(
-                                            "settings.autoRetryHint",
-                                            "请求失败时按退避策略重试，仅对当前会话生效",
-                                        ),
-                                        checked = ui.autoRetry,
-                                        onCheckedChange = vm::setAutoRetry,
-                                    )
-                                    QueueModeRow(
-                                        title = packText("settings.steering", "打断消息"),
-                                        hint = packText(
-                                            "settings.steeringHint",
-                                            "运行中发送的消息：逐条等当前步骤结束，或一次性全部塞入",
-                                        ),
-                                        value = ui.steeringMode,
-                                        onPick = { vm.setQueueMode(followUp = false, mode = it) },
-                                    )
-                                    QueueModeRow(
-                                        title = packText("settings.followUp", "追问消息"),
-                                        hint = packText(
-                                            "settings.followUpHint",
-                                            "本轮结束后再处理的排队消息的发送方式",
-                                        ),
-                                        value = ui.followUpMode,
-                                        onPick = { vm.setQueueMode(followUp = true, mode = it) },
-                                    )
-                                    SettingToggle(
-                                        title = packText("settings.notifyDone", "回复完成通知"),
-                                        subtitle = packText(
-                                            "settings.notifyDoneHint",
-                                            "App 在后台时，本轮结束后发一条通知",
-                                        ),
-                                        checked = ui.notifyDone,
-                                        onCheckedChange = { vm.setNotifyPref("notifyDone", it) },
-                                    )
-                                    SettingToggle(
-                                        title = packText("settings.notifyAttention", "需要操作 / 消息提醒"),
-                                        subtitle = packText(
-                                            "settings.notifyAttentionHint",
-                                            "扩展等待确认或选择、扩展发出警告时提醒",
-                                        ),
-                                        checked = ui.notifyAttention,
-                                        onCheckedChange = { vm.setNotifyPref("notifyAttention", it) },
-                                    )
-                                    SettingToggle(
-                                        title = packText("settings.notifyError", "出错提醒"),
-                                        subtitle = packText(
-                                            "settings.notifyErrorHint",
-                                            "请求失败、连接错误时提醒",
-                                        ),
-                                        checked = ui.notifyError,
-                                        onCheckedChange = { vm.setNotifyPref("notifyError", it) },
-                                    )
-                                    SettingToggle(
-                                        title = packText("settings.notifyCompacted", "压缩完成通知"),
-                                        subtitle = packText(
-                                            "settings.notifyCompactedHint",
-                                            "自动压缩结束时静默提醒（默认关闭）",
-                                        ),
-                                        checked = ui.notifyCompacted,
-                                        onCheckedChange = { vm.setNotifyPref("notifyCompacted", it) },
-                                    )
-                                    Column {
-                                        Text(
-                                            packText("settings.notifySound", "通知提示音"),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                        )
-                                        Text(
-                                            packText(
-                                                "settings.notifySoundHint",
-                                                "Android 把提示音绑定在渠道上；改这里会换一个同名渠道。更多选项在系统设置里。",
-                                            ),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = scheme.onSurfaceVariant,
-                                        )
-                                        Spacer(Modifier.height(6.dp))
-                                        Row(
-                                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            listOf(
-                                                "system" to packText("settings.soundSystem", "系统默认"),
-                                                "silent" to packText("settings.soundSilent", "静音"),
-                                                "alarm" to packText("settings.soundAlarm", "闹钟"),
-                                                "ringtone" to packText("settings.soundRingtone", "铃声"),
-                                            ).forEach { (value, label) ->
-                                                FilterChip(
-                                                    selected = ui.notifySound == value,
-                                                    onClick = { vm.setNotifySound(value) },
-                                                    label = { Text(label) },
-                                                    shape = packChipShape(),
-                                                    colors = packChipColors(),
-                                                )
-                                            }
-                                        }
-                                        TextButton(onClick = vm::openNotificationSettings) {
-                                            ButtonText(
-                                                packText("settings.notifySettings", "打开系统通知设置…"),
-                                                style = MaterialTheme.typography.labelSmall,
-                                            )
-                                        }
-                                    }
-                                    SettingToggle(
-                                        title = packText("settings.showThinking", "显示思考过程"),
-                                        subtitle = packText(
-                                            "settings.showThinkingHint",
-                                            "在回答上方折叠显示模型的可见思考内容（写入 settings.json 的 hideThinkingBlock）",
-                                        ),
-                                        checked = !ui.hideThinkingBlock,
-                                        onCheckedChange = { vm.setHideThinkingBlock(!it) },
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(
-                                                packText("settings.restartPig", "重启 pig"),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                            )
-                                            Text(
-                                                packText(
-                                                    "settings.restartPigHint",
-                                                    "安装或更新扩展后，重启才会加载新命令；运行中会等本轮结束",
-                                                ),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = scheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        TextButton(onClick = vm::restartAgentNow) {
-                                            ButtonText(packText("settings.restartAction", "重启"))
-                                        }
-                                    }
-                                }
-                                SettingsSection(
-                                    settings = ui.uiPack.layout.settings,
-                                    title = packText("settings.section.tuning", "压缩与重试"),
-                                ) {
-                                    if (!ui.settingsRemote) {
-                                        Text(
-                                            packText(
-                                                "settings.tuningUnsupported",
-                                                "这些数值写在 ~/.pig/agent/settings.json，需要新版 relay 才能读写",
-                                            ),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = scheme.onSurfaceVariant,
-                                        )
-                                    }
-                                    val ctxWindow = ui.contextWindow
-                                    val basisWindow = if (ui.contextWindowActual > 0) {
-                                        ui.contextWindowActual
-                                    } else {
-                                        ctxWindow
-                                    }
-                                    val reserveTokens = ui.compactionReserveTokens
-                                    val thresholdPct = if (basisWindow > 0 && reserveTokens in 1 until basisWindow) {
-                                        ((basisWindow - reserveTokens) * 100.0 / basisWindow).roundToInt()
-                                    } else {
-                                        0
-                                    }
-                                    val pendingPin = ctxWindow > 0 && basisWindow > 0 && ctxWindow != basisWindow
-                                    QueueModeRow(
-                                        title = packText("settings.compactionThreshold", "自动压缩阈值"),
-                                        hint = if (basisWindow > 0 && reserveTokens in 1 until basisWindow) {
-                                            packText(
-                                                "settings.compactionThresholdHint",
-                                                "上下文用到 {percent}%（{used} / {window}）时自动总结，预留 {reserve}{pending}",
-                                            )
-                                                .replace("{percent}", thresholdPct.toString())
-                                                .replace("{used}", formatTokens(basisWindow - reserveTokens))
-                                                .replace("{window}", formatTokens(basisWindow))
-                                                .replace("{reserve}", formatTokens(reserveTokens))
-                                                .replace(
-                                                    "{pending}",
-                                                    if (pendingPin) {
-                                                        packText(
-                                                            "settings.compactionThresholdPending",
-                                                            " · PiG 仍是 {actual}，重启后按 {pinned} 生效",
-                                                        )
-                                                            .replace("{actual}", formatTokens(basisWindow))
-                                                            .replace("{pinned}", formatTokens(ctxWindow))
-                                                    } else {
-                                                        ""
-                                                    },
-                                                )
-                                        } else {
-                                            packText(
-                                                "settings.compactionThresholdUnknown",
-                                                "需要先拿到上下文窗口和当前的预留值",
-                                            )
-                                        },
-                                        value = if (thresholdPct !in listOf(50, 55, 60, 65, 70, 75, 80) && thresholdPct > 0) {
-                                            "custom"
-                                        } else {
-                                            thresholdPct.toString()
-                                        },
-                                        onPick = if (ui.settingsRemote) {
-                                            { picked ->
-                                                if (picked == "custom") {
-                                                    thresholdEditor = if (thresholdPct in 1..99) thresholdPct else 80
-                                                } else {
-                                                    vm.setCompactionThreshold(picked.toIntOrNull() ?: 80)
-                                                }
-                                            }
-                                        } else {
-                                            {}
-                                        },
-                                        options = buildList {
-                                            listOf(50, 55, 60, 65, 70, 75, 80).forEach { pct ->
-                                                add(pct.toString() to "$pct%")
-                                            }
-                                            add(
-                                                "custom" to if (thresholdPct in 1..99 &&
-                                                    thresholdPct !in listOf(50, 55, 60, 65, 70, 75, 80)
-                                                ) {
-                                                    packText(
-                                                        "settings.compactionThresholdCustomShort",
-                                                        "{percent}%（自定义）",
-                                                    ).replace("{percent}", thresholdPct.toString())
-                                                } else {
-                                                    packText("settings.compactionThresholdCustomChip", "自定义…")
-                                                },
-                                            )
-                                        },
-                                    )
-                                    SettingNumberRow(
-                                        title = packText("settings.reserveTokens", "压缩预留 tokens"),
-                                        hint = packText(
-                                            "settings.reserveTokensHint",
-                                            "上下文用到「窗口 − 预留」时触发自动压缩，默认 16384",
-                                        ),
-                                        value = ui.compactionReserveTokens,
-                                        enabled = ui.settingsRemote,
-                                        onSet = { vm.updateRelaySettings("compaction.reserveTokens" to it) },
-                                    )
-                                    SettingNumberRow(
-                                        title = packText("settings.keepRecentTokens", "压缩后保留最近 tokens"),
-                                        hint = packText(
-                                            "settings.keepRecentTokensHint",
-                                            "摘要时原样保留的最近上下文，默认 20000",
-                                        ),
-                                        value = ui.compactionKeepRecentTokens,
-                                        enabled = ui.settingsRemote,
-                                        onSet = { vm.updateRelaySettings("compaction.keepRecentTokens" to it) },
-                                    )
-                                    SettingNumberRow(
-                                        title = packText("settings.retryMax", "自动重试次数"),
-                                        hint = packText("settings.retryMaxHint", "默认 3 次，退避基数 2s"),
-                                        value = ui.retryMaxRetries,
-                                        enabled = ui.settingsRemote,
-                                        onSet = { vm.updateRelaySettings("retry.maxRetries" to it) },
-                                    )
-                                    QueueModeRow(
-                                        title = packText("settings.cacheWarming", "缓存保温"),
-                                        hint = packText(
-                                            "settings.cacheWarmingHint",
-                                            "默认 idle：空闲时也会定时发送计费请求保持 prompt 缓存。off 关闭 · idle 仅空闲时 · streaming 输出时也保持",
-                                        ),
-                                        value = ui.cacheWarming,
-                                        onPick = if (ui.settingsRemote) {
-                                            { vm.updateRelaySettings("cacheWarming" to it) }
-                                        } else {
-                                            {}
-                                        },
-                                        options = listOf(
-                                            "off" to packText("settings.warmingOff", "关闭"),
-                                            "idle" to packText("settings.warmingIdle", "空闲"),
-                                            "streaming" to packText("settings.warmingStreaming", "始终"),
-                                        ),
-                                    )
-                                }
-                            }
-                    }
-                    if (settingsTab == 2) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                SettingsSection(
-                                    settings = ui.uiPack.layout.settings,
-                                    title = packText("settings.section.display", "显示与后台"),
-                                ) {
-                                    SettingToggle(
-                                        title = packText("settings.keepAlive", "后台保活"),
-                                        subtitle = packText("settings.keepAliveHint", "前台服务，锁屏后保持与 Termux 的连接"),
-                                        checked = ui.keepAlive,
-                                        onCheckedChange = vm::setKeepAlive,
-                                    )
-                                    SettingToggle(
-                                        title = packText("settings.wakeLock", "唤醒锁"),
-                                        subtitle = packText("settings.wakeLockHint", "只在执行任务时让 CPU 不休眠（空闲时自动释放）"),
-                                        checked = ui.wakeLock,
-                                        onCheckedChange = vm::setWakeLock,
-                                    )
-                                    SettingToggle(
-                                        title = packText("settings.avatarShadow", "消息头像阴影"),
-                                        subtitle = packText("settings.avatarShadowHint", "关闭可减少每条消息的绘制开销"),
-                                        checked = ui.avatarShadow,
-                                        onCheckedChange = vm::setAvatarShadow,
-                                    )
-                                    SettingToggle(
-                                        title = packText("settings.bubbleShadow", "气泡阴影"),
-                                        subtitle = packText("settings.bubbleShadowHint", "用户消息气泡的投影，默认跟随 UI pack"),
-                                        checked = ui.bubbleShadow,
-                                        onCheckedChange = vm::setBubbleShadow,
-                                    )
-                                    SettingToggle(
-                                        title = packText("settings.immersive", "沉浸模式"),
-                                        subtitle = packText(
-                                            "settings.immersiveHint",
-                                            "隐藏状态栏和导航栏；从屏幕边缘滑动可临时唤出",
-                                        ),
-                                        checked = ui.immersive,
-                                        onCheckedChange = vm::setImmersive,
-                                    )
-                                    SettingToggle(
-                                        title = packText("settings.showTimestamps", "显示消息时间"),
-                                        subtitle = packText(
-                                            "settings.showTimestampsHint",
-                                            "在每条消息上显示时间；今天的只显示时分，更早的带日期",
-                                        ),
-                                        checked = ui.showTimestamps,
-                                        onCheckedChange = vm::setShowTimestamps,
-                                    )
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(packText("settings.battery", "电池优化"), style = MaterialTheme.typography.bodyMedium)
-                                            Text(
-                                                if (batteryOk) packText("settings.batteryAllowed", "已允许后台运行") else packText("settings.batteryMissing", "未加入白名单，系统可能随时清理"),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (batteryOk) scheme.tertiary else scheme.error,
-                                            )
-                                        }
-                                        TextButton(onClick = vm::openBatterySettings) {
-                                            ButtonText(if (batteryOk) packText("settings.batteryView", "查看") else packText("settings.batteryGo", "去设置"))
-                                        }
-                                    }
-                                    Text(
-                                        packText("settings.termuxWake", "Termux 端的 termux-wake-lock 由 App 在连接时自动获取。"),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = scheme.onSurfaceVariant,
-                                    )
-                                }
-                                SettingsSection(
-                                    settings = ui.uiPack.layout.settings,
-                                    title = packText("settings.section.data", "数据与扩展"),
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(
-                                                packText("settings.plugins", "插件"),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                            )
-                                            Text(
-                                                packText(
-                                                    "settings.pluginsHint",
-                                                    "已加载的扩展与技能：健康状态、启用/停用、卸载（改完自动重载）",
-                                                ),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = scheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        TextButton(onClick = onOpenExtensions) {
-                                            ButtonText(packText("settings.manage", "管理"))
-                                        }
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(
-                                                packText("settings.usage", "使用统计"),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                            )
-                                            Text(
-                                                packText(
-                                                    "settings.usageHint",
-                                                    "本会话的 token、缓存命中与费用（来自 pig 的会话统计）",
-                                                ),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = scheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        TextButton(onClick = onOpenStats) {
-                                            ButtonText(packText("settings.view", "查看"))
-                                        }
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(
-                                                packText("settings.archive", "会话归档"),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                            )
-                                            Text(
-                                                packText(
-                                                    "settings.archiveHint",
-                                                    "归档的会话从列表里移走但不删除，可随时恢复或永久删除",
-                                                ),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = scheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        TextButton(onClick = onOpenArchive) {
-                                            ButtonText(packText("settings.manage", "管理"))
-                                        }
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(packText("settings.clearLocal", "清空本地记录"), style = MaterialTheme.typography.bodyMedium)
-                                            Text(
-                                                packText("settings.clearLocalHint", "只清空当前 App 显示的 transcript，不影响会话文件"),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = scheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        TextButton(onClick = vm::clearLocal) {
-                                            ButtonText(packText("settings.clear", "清空"), color = scheme.error)
-                                        }
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(
-                                                packText("settings.compact", "压缩上下文"),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                            )
-                                            Text(
-                                                packText("settings.compactHint", "发送 /compact，减少上下文占用"),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = scheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        TextButton(onClick = vm::compact) {
-                                            ButtonText(packText("settings.compactAction", "压缩"))
-                                        }
-                                    }
-
-                                    if (ui.uiPack.layout.showSkinSwitcher &&
-                                        ui.uiPack.layout.skinSwitcherPlacement in setOf("settings", "both") &&
-                                        ui.uiPack.skins.isNotEmpty()
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(
-                                                packIcon("skin", "palette"),
-                                                contentDescription = null,
-                                                modifier = Modifier.size(14.dp),
-                                                tint = scheme.onSurfaceVariant,
-                                            )
-                                            Spacer(Modifier.width(5.dp))
-                                            Text(
-                                                packText("skin.title", "皮肤"),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = scheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        SkinSwitcher(
-                                            skins = ui.uiPack.skins,
-                                            selectedId = ui.skinId,
-                                            style = ui.uiPack.layout.skinSwitcherStyle,
-                                            cornerRadius = ui.uiPack.theme.cornerRadius,
-                                            onPick = vm::selectSkin,
-                                        )
-                                    }
-
-                                    // A pack may hide the settings entry for styling, but it must
-                                    // never be able to lock the user out of the manager: there is
-                                    // then no in-app way to switch back to another pack.
-                                    val packManagerInSettings = ui.uiPack.layout.showPackManager &&
-                                        ui.uiPack.layout.packManagerPlacement in setOf("settings", "both")
-                                    if (packManagerInSettings) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(
-                                                packIcon("folder", "folder"),
-                                                contentDescription = null,
-                                                modifier = Modifier.size(14.dp),
-                                                tint = scheme.onSurfaceVariant,
-                                            )
-                                            Spacer(Modifier.width(5.dp))
-                                            Text(
-                                                packText("pack.title", "UI pack"),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = scheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        OutlinedButton(
-                                            onClick = onOpenPacks,
-                                            modifier = Modifier.fillMaxWidth(),
-                                            shape = RoundedCornerShape(
-                                                (ui.uiPack.theme.cornerRadius / 2).coerceAtLeast(8).dp,
-                                            ),
-                                        ) {
-                                            Text(
-                                                packText("pack.manage", "UI pack 管理"),
-                                                modifier = Modifier.weight(1f),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                if (ui.activePackId.isBlank()) {
-                                                    packText("pack.builtin", "内置")
-                                                } else {
-                                                    ui.uiPack.name
-                                                },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = scheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    } else {
-                                        OutlinedButton(
-                                            onClick = onOpenPacks,
-                                            modifier = Modifier.fillMaxWidth(),
-                                            shape = RoundedCornerShape(
-                                                (ui.uiPack.theme.cornerRadius / 2).coerceAtLeast(8).dp,
-                                            ),
-                                        ) {
-                                            Icon(
-                                                packIcon("folder", "folder"),
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                            Spacer(Modifier.width(8.dp))
-                                            Text(
-                                                packText("pack.manageFallback", "UI pack 管理"),
-                                                modifier = Modifier.weight(1f),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-
-                                    val settingsNav = ui.uiPack.nav.filter { it.placement == "settings" }
-                                    if (settingsNav.isNotEmpty()) {
-                                        Text(packText("settings.extensions", "扩展"), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
-                                        settingsNav.forEach { item ->
-                                            OutlinedButton(
-                                                onClick = {
-                                                    onDismiss()
-                                                    vm.openNavItem(item)
-                                                },
-                                                modifier = Modifier.fillMaxWidth(),
-                                                shape = RoundedCornerShape(
-                                                    (ui.uiPack.theme.cornerRadius / 2).coerceAtLeast(8).dp,
-                                                ),
-                                            ) {
-                                                Icon(
-                                                    navIcon(item.icon),
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                                Spacer(Modifier.width(8.dp))
-                                                // The pack's label is often the Chinese default; look it up
-                                                // by id so a built-in entry follows the interface language,
-                                                // while a hand-written label stays untouched.
-                                                Text(
-                                                    packNavLabel(item),
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                                SettingsSection(
-                                    settings = ui.uiPack.layout.settings,
-                                    title = packText("settings.section.maintenance", "备份与维护"),
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(
-                                                packText("settings.backupExport", "导出备份"),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                            )
-                                            Text(
-                                                packText(
-                                                    "settings.backupExportHint",
-                                                    "打包 ~/.pig：密钥、模型、设置、扩展、会话与 UI pack；文件含明文密钥，请妥善保管",
-                                                ),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = scheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        TextButton(
-                                            enabled = ui.backupRemote && !ui.maintenanceBusy,
-                                            onClick = { exportDialog = true },
-                                        ) {
-                                            ButtonText(packText("settings.backupExportAction", "导出"))
-                                        }
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(
-                                                packText("settings.backupImport", "导入备份"),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                            )
-                                            Text(
-                                                packText(
-                                                    "settings.backupImportHint",
-                                                    "从 .tar.gz 恢复覆盖 ~/.pig；恢复前自动备份现有数据，之后重启 pig",
-                                                ),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = scheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        TextButton(
-                                            enabled = ui.backupRemote && !ui.maintenanceBusy,
-                                            onClick = { runCatching { backupPicker.launch(arrayOf("*/*")) } },
-                                        ) {
-                                            ButtonText(packText("settings.backupImportAction", "导入"))
-                                        }
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(
-                                                packText("settings.webdav", "WebDAV 备份"),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                            )
-                                            Text(
-                                                packText(
-                                                    "settings.webdavHint",
-                                                    "把同一份备份上传到 WebDAV；可以每天定时上传并保留最近几份",
-                                                ),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = scheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        if (ui.webdavReady) {
-                                            TextButton(
-                                                enabled = !ui.webdavBusy && !ui.maintenanceBusy,
-                                                onClick = { vm.syncNowWebDav() },
-                                            ) {
-                                                ButtonText(
-                                                    if (ui.webdavBusy) {
-                                                        packText("webdav.syncBusy", "同步中…")
-                                                    } else {
-                                                        packText("webdav.sync", "立即同步")
-                                                    },
-                                                )
-                                            }
-                                        }
-                                        TextButton(onClick = onOpenWebDav) {
-                                            ButtonText(packText("settings.webdavAction", "配置"))
-                                        }
-                                    }
-                                    // Result of "sync now" must be readable right here: the
-                                    // snackbar sits in the activity window and this dialog covers it.
-                                    if (ui.webdavBusy || ui.webdavMessage.isNotBlank()) {
-                                        Text(
-                                            if (ui.webdavBusy) {
-                                                packText("webdav.working", "正在打包并上传…")
-                                            } else {
-                                                ui.webdavMessage
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (ui.webdavMessageError && !ui.webdavBusy) {
-                                                scheme.error
-                                            } else {
-                                                scheme.onSurfaceVariant
-                                            },
-                                        )
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(
-                                                packText("settings.uninstall", "卸载 pig 与 pig-relay"),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                            )
-                                            Text(
-                                                packText(
-                                                    "settings.uninstallHint",
-                                                    "停止进程并删除 Termux 里的二进制；~/.pig 数据默认保留",
-                                                ),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = scheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        TextButton(
-                                            enabled = !ui.maintenanceBusy,
-                                            onClick = { uninstallDialog = true },
-                                        ) {
-                                            ButtonText(
-                                                packText("settings.uninstallAction", "卸载"),
-                                                color = scheme.error,
-                                            )
-                                        }
-                                    }
-                                    if (!ui.backupRemote && ui.connected) {
-                                        Text(
-                                            packText(
-                                                "settings.backupNeedsRelay",
-                                                "备份需要新版 relay：在 Termux 重跑安装命令，再点上面的「重启 relay」。",
-                                            ),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = scheme.error,
-                                        )
-                                    }
-                                    if (ui.maintenanceBusy) {
-                                        val total = ui.maintenanceTotal
-                                        val sent = ui.maintenanceSent
-                                        Column {
-                                            Text(
-                                                buildString {
-                                                    append(ui.maintenanceLabel)
-                                                    if (sent > 0) {
-                                                        append(" · ")
-                                                        append(formatBytes(sent))
-                                                        if (total > 0) {
-                                                            append(" / ")
-                                                            append(formatBytes(total))
-                                                        }
-                                                    }
-                                                },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = scheme.onSurfaceVariant,
-                                            )
-                                            Spacer(Modifier.height(6.dp))
-                                            LinearProgressIndicator(
-                                                progress = {
-                                                    if (total > 0) {
-                                                        (sent.toFloat() / total).coerceIn(0f, 1f)
-                                                    } else {
-                                                        0f
-                                                    }
-                                                },
-                                                modifier = Modifier.fillMaxWidth(),
-                                                color = scheme.primary,
-                                                trackColor = scheme.surfaceVariant,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                    }
-                    if (settingsTab == 3) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                SettingsSection(
-                                    settings = ui.uiPack.layout.settings,
-                                    title = packText("settings.section.about", "关于"),
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            val pigCompat = ui.pigCompatVersion.ifBlank { PIG_COMPAT_VERSION }
-                                            val pigInstalled = ui.pigVersion.ifBlank {
-                                                if (ui.connected) {
-                                                    packText("settings.pigVersionUnknown", "未检测到")
-                                                } else {
-                                                    packText("settings.offline", "离线")
-                                                }
-                                            }
-                                            val pigOutdated = compareVersionNames(ui.pigVersion, pigCompat)
-                                                ?.let { it < 0 } == true
-                                            Text(
-                                                packText("settings.appVersion", "Pig Android {version}")
-                                                    .replace("{version}", appVersion.ifBlank { "?" }),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                            )
-                                            Text(
-                                                packText("settings.appVersionHint", "App 版本 · relay {relay} · pig 在 Termux 里运行")
-                                                    .replace(
-                                                        "{relay}",
-                                                        ui.relayVersion.ifBlank {
-                                                            if (ui.connected) {
-                                                                packText("settings.relayOld", "旧版（无版本号）")
-                                                            } else {
-                                                                packText("settings.offline", "离线")
-                                                            }
-                                                        },
-                                                    ),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = scheme.onSurfaceVariant,
-                                            )
-                                            Text(
-                                                packText("settings.pigVersion", "pig 版本 {version} · 适配版本 {compat}")
-                                                    .replace("{version}", pigInstalled)
-                                                    .replace(
-                                                        "{compat}",
-                                                        pigCompat + if (pigOutdated) {
-                                                            packText("settings.pigVersionOld", "（建议升级）")
-                                                        } else {
-                                                            ""
-                                                        },
-                                                    ) +
-                                                    if (ui.pigPiVersion.isNotBlank()) {
-                                                        " · " + packText("settings.pigPiVersion", "上游 Pi {version}")
-                                                            .replace("{version}", ui.pigPiVersion)
-                                                    } else {
-                                                        ""
-                                                    },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (pigOutdated) scheme.error else scheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        TextButton(
-                                            enabled = !updateChecking,
-                                            onClick = {
-                                                updateChecking = true
-                                                updateFailed = false
-                                                updateStatus = msgUpdating
-                                                updateScope.launch {
-                                                    UpdateChecker.check(appVersion)
-                                                        .onSuccess { info ->
-                                                            updateFailed = false
-                                                            if (info.newer) {
-                                                                updateStatus = msgAvailable
-                                                                    .replace("{tag}", info.tag)
-                                                                    .replace("{current}", appVersion)
-                                                                updateInfo = info
-                                                            } else {
-                                                                updateStatus = msgLatest
-                                                                    .replace("{version}", appVersion)
-                                                            }
-                                                        }
-                                                        .onFailure { error ->
-                                                            updateFailed = true
-                                                            updateStatus = msgFailed
-                                                                .replace("{error}", error.message ?: error.toString())
-                                                        }
-                                                    updateChecking = false
-                                                }
-                                            },
-                                        ) {
-                                            ButtonText(
-                                                if (updateChecking) {
-                                                    packText("settings.updateCheckingShort", "检查中…")
-                                                } else {
-                                                    packText("settings.checkUpdate", "检查更新")
-                                                },
-                                            )
-                                        }
-                                    }
-                                    if (updateStatus.isNotBlank()) {
-                                        Text(
-                                            updateStatus,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (updateFailed) scheme.error else scheme.primary,
-                                        )
-                                    }
-                                    Row(
-                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                    ) {
-                                        TextButton(
-                                            onClick = {
-                                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE)
-                                                    as ClipboardManager
-                                                clipboard.setPrimaryClip(
-                                                    ClipData.newPlainText("Pig update", UpdateChecker.INSTALL_COMMAND),
-                                                )
-                                                updateStatus = msgCopied
-                                            },
-                                        ) {
-                                            ButtonText(
-                                                packText("settings.copyInstall", "复制 Termux 更新命令"),
-                                                style = MaterialTheme.typography.labelSmall,
-                                            )
-                                        }
-                                        TextButton(
-                                            onClick = {
-                                                runCatching {
-                                                    context.startActivity(
-                                                        Intent(Intent.ACTION_VIEW, Uri.parse(UpdateChecker.RELEASES_URL))
-                                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                                    )
-                                                }
-                                            },
-                                        ) {
-                                            ButtonText(
-                                                packText("settings.github", "GitHub 发布页"),
-                                                style = MaterialTheme.typography.labelSmall,
-                                            )
-                                        }
-                                    }
- 
-                                Text(
-                                    packText(
-                                        "settings.updateTermuxHint",
-                                        "App 检查的是 GitHub 最新 Release；pig / pig-relay 用上面的安装命令在 Termux 里更新，更新后到设置顶部点「重启 relay」。",
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = scheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    packText("settings.packInfo", "UI pack: {name} v{version} · {files} files")
-                                        .replace("{name}", ui.uiPack.name)
-                                        .replace("{version}", ui.uiPack.version.toString())
-                                        .replace("{files}", ui.uiPackFiles.toString()),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = scheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    packText("settings.packHash", "{hash} · cwd {cwd}")
-                                        .replace(
-                                            "{hash}",
-                                            ui.uiPackHash.take(8).ifBlank { packText("settings.noPack", "no pack") },
-                                        )
-                                        .replace("{cwd}", vm.cwd),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = scheme.onSurfaceVariant.copy(alpha = 0.8f),
-                                )
-                                if (ui.sessionId.isNotBlank()) {
-                                    Text(
-                                        packText("settings.sessionInfo", "会话 {id} · {file}")
-                                            .replace("{id}", ui.sessionId.take(8))
-                                            .replace("{file}", ui.sessionFile.substringAfterLast('/')),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = scheme.onSurfaceVariant.copy(alpha = 0.8f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                ui.uiPackError?.let {
-                                    Text(it, style = MaterialTheme.typography.labelSmall, color = scheme.error)
-                                }
-                                }
-                            }
-                    }
-                    }
-                    HorizontalDivider(color = scheme.outline.copy(alpha = 0.2f))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                packText("settings.logs", "诊断日志"),
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                            Text(
-                                packText(
-                                    "settings.logsHint",
-                                    "连接、帧、安装结果和错误；导出到 Download/Pig（token 与密钥已打码）",
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = scheme.onSurfaceVariant,
-                            )
-                        }
-                        TextButton(onClick = { showLogs = true }) {
-                            ButtonText(packText("settings.logsView", "查看"))
-                        }
-                        TextButton(
-                            enabled = !exportingLog,
-                            onClick = {
-                                if (exportingLog) return@TextButton
-                                exportingLog = true
-                                logFailed = false
-                                logStatus = msgLogExporting
-                                val app = context.applicationContext
-                                val name = AppLog.suggestedName()
-                                logScope.launch {
-                                    val text = withContext(Dispatchers.IO) { AppLog.exportText(app) }
-                                    val saved = withContext(Dispatchers.IO) {
-                                        LogExporter.direct(app, text, name)
-                                    }
-                                    if (saved != null) {
-                                        exportingLog = false
-                                        logStatus = msgLogSaved.replace("{path}", saved.location)
-                                    } else {
-                                        pendingLog = text
-                                        runCatching { logSaver.launch(name) }.onFailure { error ->
-                                            exportingLog = false
-                                            logFailed = true
-                                            logStatus = msgLogFailed.replace(
-                                                "{error}",
-                                                error.message ?: error.toString(),
-                                            )
-                                        }
-                                    }
-                                }
+                        AnimatedContent(
+                            targetState = settingsTab,
+                            transitionSpec = {
+                                fadeIn(tween(180)) togetherWith fadeOut(tween(120))
                             },
-                        ) {
-                            ButtonText(
-                                if (exportingLog) {
-                                    msgLogExporting
-                                } else {
-                                    packText("settings.logsExport", "导出")
-                                },
-                            )
+                            label = "settingsTabContent",
+                        ) { tab ->
+                            when (tab) {
+                                0 -> AgentSettingsTab(
+                                    vm = vm,
+                                    ui = ui,
+                                    onDismiss = onDismiss,
+                                    onOpenStats = onOpenStats,
+                                    onOpenExtensions = onOpenExtensions,
+                                    onOpenWebDav = onOpenWebDav,
+                                    onRequestExportBackup = { exportDialog = true },
+                                    onRequestImportBackup = {
+                                        runCatching { backupPicker.launch(arrayOf("*/*")) }
+                                    },
+                                    onRequestUninstall = { uninstallDialog = true },
+                                    onEditCompactionThreshold = { thresholdEditor = it },
+                                )
+                                1 -> AppearanceSettingsTab(
+                                    vm = vm,
+                                    ui = ui,
+                                    onOpenPacks = onOpenPacks,
+                                )
+                                2 -> GeneralSettingsTab(
+                                    vm = vm,
+                                    ui = ui,
+                                    appVersion = appVersion,
+                                    batteryOk = batteryOk,
+                                    onOpenArchive = onOpenArchive,
+                                    onDismiss = onDismiss,
+                                )
+                                else -> AboutSettingsTab(
+                                    vm = vm,
+                                    ui = ui,
+                                    appVersion = appVersion,
+                                    updateChecking = updateChecking,
+                                    updateStatus = updateStatus,
+                                    updateFailed = updateFailed,
+                                    onCheckUpdate = runUpdateCheck,
+                                    onCopyInstallCommand = { updateStatus = msgCopied },
+                                    exportingLog = exportingLog,
+                                    logStatus = logStatus,
+                                    logFailed = logFailed,
+                                    onShowLogs = { showLogs = true },
+                                    onExportLogs = runExportLogs,
+                                )
+                            }
                         }
-                    }
-                    if (logStatus.isNotBlank()) {
-                        Text(
-                            logStatus,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (logFailed) scheme.error else scheme.primary,
-                        )
-                    }
-                    HorizontalDivider(color = scheme.outline.copy(alpha = 0.2f))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        TextButton(onClick = onDismiss) {
-                            ButtonText(packText("settings.done", "完成"))
-                        }
+                        Spacer(Modifier.height(12.dp))
                     }
                 }
             }
@@ -2318,7 +1153,7 @@ private fun displayName(context: Context, uri: Uri): String {
     return queried ?: uri.lastPathSegment ?: "pig-backup.tar.gz"
 }
 
-private fun formatBytes(bytes: Long): String = when {
+internal fun formatBytes(bytes: Long): String = when {
     bytes >= 1L shl 30 -> "%.1f".format(bytes / (1L shl 30).toFloat()).removeSuffix(".0") + " GB"
     bytes >= 1L shl 20 -> "%.1f".format(bytes / (1L shl 20).toFloat()).removeSuffix(".0") + " MB"
     bytes >= 1024 -> "${bytes / 1024} KB"
@@ -2493,37 +1328,131 @@ private fun CompactionThresholdDialog(
 }
 
 @Composable
-private fun QueueModeRow(
-    title: String,
-    hint: String,
-    value: String,
-    onPick: (String) -> Unit,
-    options: List<Pair<String, String>>? = null,
+internal fun SettingsSegmentedTabs(
+    selectedIndex: Int,
+    labels: List<String>,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val chips = options ?: listOf(
-        "one-at-a-time" to packText("settings.queueOne", "逐条"),
-        "all" to packText("settings.queueAll", "全部"),
-    )
-    Column {
-        Text(title, style = MaterialTheme.typography.bodyMedium)
-        Text(
-            hint,
-            style = MaterialTheme.typography.labelSmall,
-            color = scheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(6.dp))
+    val surfaces = LocalPigSurfaces.current
+    GlassSurface(
+        tier = GlassTier.Pill,
+        shape = CircleShape,
+        elevation = 0.dp,
+        modifier = modifier.fillMaxWidth(),
+    ) {
         Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            Modifier
+                .fillMaxWidth()
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            chips.forEach { (mode, label) ->
-                FilterChip(
-                    selected = value == mode,
-                    onClick = { onPick(mode) },
-                    label = { Text(label) },
-                    shape = packChipShape(),
-                    colors = packChipColors(),
+            labels.forEachIndexed { idx, label ->
+                val selected = idx == selectedIndex
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(CircleShape)
+                        .background(if (selected) scheme.primary else Color.Transparent)
+                        .then(
+                            if (selected) {
+                                Modifier.border(
+                                    0.75.dp,
+                                    surfaces.rimHighlight.copy(alpha = 0.25f),
+                                    CircleShape,
+                                )
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .pigPressable(onClick = { onSelect(idx) })
+                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (selected) scheme.onPrimary else scheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SettingsHeroCard(
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val surfaces = LocalPigSurfaces.current
+    val scheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(18.dp)
+    GlassSurface(
+        tier = GlassTier.Card,
+        shape = shape,
+        elevation = 0.dp,
+        borderColor = accentColor.copy(alpha = if (surfaces.isDark) 0.30f else 0.22f),
+        contentColor = scheme.onSurface,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            accentColor.copy(alpha = if (surfaces.isDark) 0.14f else 0.08f),
+                            Color.Transparent,
+                        ),
+                    ),
+                ),
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                content = content,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun SettingsGroupCard(
+    title: String,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(
+            title,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = scheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 6.dp, bottom = 7.dp),
+        )
+        GlassSurface(
+            tier = GlassTier.Card,
+            shape = RoundedCornerShape(16.dp),
+            elevation = 0.dp,
+            contentColor = scheme.onSurface,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            CompositionLocalProvider(LocalContentColor provides scheme.onSurface) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    content = content,
                 )
             }
         }
@@ -2531,7 +1460,274 @@ private fun QueueModeRow(
 }
 
 @Composable
-private fun SettingNumberRow(
+internal fun SettingsInlineDivider() {
+    HorizontalDivider(
+        thickness = 0.5.dp,
+        color = LocalPigSurfaces.current.hairline,
+    )
+}
+
+@Composable
+internal fun SettingsIconBadge(
+    icon: ImageVector,
+    tint: Color,
+    size: androidx.compose.ui.unit.Dp = 30.dp,
+) {
+    Box(
+        Modifier
+            .size(size)
+            .clip(RoundedCornerShape(9.dp))
+            .background(tint.copy(alpha = 0.15f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            modifier = Modifier.size((size.value * 0.53f).dp),
+            tint = tint,
+        )
+    }
+}
+
+@Composable
+internal fun SettingsStatusPill(
+    label: String,
+    color: Color,
+    dot: Boolean = false,
+) {
+    Row(
+        Modifier
+            .clip(CircleShape)
+            .background(color.copy(alpha = 0.14f))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (dot) {
+            Box(
+                Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(color),
+            )
+            Spacer(Modifier.width(4.dp))
+        }
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            color = color,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+internal fun SettingsPillButton(
+    label: String,
+    enabled: Boolean = true,
+    filled: Boolean = false,
+    destructive: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val surfaces = LocalPigSurfaces.current
+    val fill = when {
+        !enabled -> surfaces.pillFill.copy(alpha = 0.45f)
+        destructive -> scheme.error.copy(alpha = 0.14f)
+        filled -> scheme.primary
+        else -> surfaces.pillFill
+    }
+    val textColor = when {
+        !enabled -> scheme.onSurfaceVariant.copy(alpha = 0.55f)
+        destructive -> scheme.error
+        filled -> scheme.onPrimary
+        else -> scheme.onSurface
+    }
+    Box(
+        Modifier
+            .clip(CircleShape)
+            .background(fill)
+            .border(
+                0.75.dp,
+                if (destructive && enabled) scheme.error.copy(alpha = 0.32f) else surfaces.hairline,
+                CircleShape,
+            )
+            .pigPressable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium,
+            color = textColor,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+internal fun SettingsActionRow(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    actionLabel: String,
+    enabled: Boolean = true,
+    destructive: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SettingsIconBadge(icon, iconTint)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurface,
+            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        SettingsPillButton(
+            label = actionLabel,
+            enabled = enabled,
+            destructive = destructive,
+            onClick = onClick,
+        )
+    }
+}
+
+@Composable
+internal fun SettingsToggleRow(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SettingsIconBadge(icon, iconTint)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurface,
+            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+        )
+    }
+}
+
+@Composable
+internal fun SettingsChipRow(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    value: String,
+    options: List<Pair<String, String>>,
+    enabled: Boolean = true,
+    onPick: (String) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val surfaces = LocalPigSurfaces.current
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SettingsIconBadge(icon, iconTint)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = scheme.onSurface,
+                )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            options.forEach { (id, label) ->
+                val selected = value == id
+                Box(
+                    Modifier
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                selected -> scheme.primary
+                                else -> surfaces.pillFill
+                            },
+                        )
+                        .border(
+                            0.75.dp,
+                            if (selected) surfaces.rimHighlight.copy(alpha = 0.25f) else surfaces.hairline,
+                            CircleShape,
+                        )
+                        .pigPressable(enabled = enabled, onClick = { onPick(id) })
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = when {
+                            selected -> scheme.onPrimary
+                            enabled -> scheme.onSurface
+                            else -> scheme.onSurfaceVariant.copy(alpha = 0.55f)
+                        },
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SettingsNumberRow(
+    icon: ImageVector,
+    iconTint: Color,
     title: String,
     hint: String,
     value: Int,
@@ -2541,28 +1737,20 @@ private fun SettingNumberRow(
     val scheme = MaterialTheme.colorScheme
     var editing by remember { mutableStateOf(false) }
     var text by remember(value) { mutableStateOf(if (value > 0) value.toString() else "") }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium)
-            Text(
-                hint,
-                style = MaterialTheme.typography.labelSmall,
-                color = scheme.onSurfaceVariant,
-            )
-        }
-        TextButton(onClick = { if (enabled) editing = true }, enabled = enabled) {
-            Text(
-                if (value > 0) formatTokens(value) else "—",
-                color = if (enabled) scheme.primary else scheme.onSurfaceVariant,
-            )
-        }
-    }
+    SettingsActionRow(
+        icon = icon,
+        iconTint = iconTint,
+        title = title,
+        subtitle = hint,
+        actionLabel = if (value > 0) formatTokens(value) else "—",
+        enabled = enabled,
+        onClick = { if (enabled) editing = true },
+    )
     if (editing) {
         PackAlertDialog(
             onDismissRequest = { editing = false },
+            shape = RoundedCornerShape(22.dp),
+            containerColor = scheme.surface,
             title = { Text(title) },
             text = {
                 OutlinedTextField(
@@ -2570,64 +1758,25 @@ private fun SettingNumberRow(
                     onValueChange = { text = it },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = scheme.primary.copy(alpha = 0.7f),
+                        unfocusedBorderColor = scheme.outline.copy(alpha = 0.45f),
+                    ),
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
                     text.toIntOrNull()?.takeIf { it > 0 }?.let(onSet)
                     editing = false
-                }) { Text(packText("dialog.save", "保存")) }
+                }) { ButtonText(packText("dialog.save", "保存")) }
             },
             dismissButton = {
                 TextButton(onClick = { editing = false }) {
-                    Text(packText("dialog.cancel", "取消"))
+                    ButtonText(packText("dialog.cancel", "取消"))
                 }
             },
         )
-    }
-}
-
-/**
- * One titled group of settings rows. The old layout was a single list with a
- * hairline every few rows; the card gives each group a visible edge so the eye
- * can skip between them instead of counting dividers.
- */
-@Composable
-private fun SettingsSection(
-    title: String,
-    settings: UiSettingsLayout,
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit,
-) {
-    val surfaces = LocalPigSurfaces.current
-    val radius = (if (settings.cardRadius > 0) settings.cardRadius else 14).coerceAtLeast(8)
-    val shape = RoundedCornerShape(radius.dp)
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = settings.cardInset.dp),
-        shape = shape,
-        color = surfaces.cardFill,
-        border = BorderStroke(0.75.dp, surfaces.hairline),
-        tonalElevation = 0.dp,
-    ) {
-        Column(
-            Modifier.padding(
-                start = settings.cardPaddingH.dp,
-                end = settings.cardPaddingH.dp,
-                top = settings.cardPaddingV.dp,
-                bottom = settings.cardPaddingV.dp,
-            ),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = packColor(settings.sectionColor),
-            )
-            content()
-        }
     }
 }
 

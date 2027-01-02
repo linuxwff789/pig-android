@@ -150,6 +150,8 @@ data class BackendInfo(
     val name: String,
     val description: String = "",
     val available: Boolean = true,
+    val command: String = "",
+    val commandOverride: String = "",
     val supportsImages: Boolean = true,
     val autoApprove: Boolean = false,
     val protocol: String = "",

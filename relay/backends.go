@@ -18,14 +18,15 @@ const (
 
 // BackendInfo describes one agent backend available (or detectable) on this host.
 type BackendInfo struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	Description    string `json:"description"`
-	Available      bool   `json:"available"`
-	Command        string `json:"command,omitempty"`
-	SupportsImages bool   `json:"supportsImages"`
-	AutoApprove    bool   `json:"autoApprove"`
-	Protocol       string `json:"protocol"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Description     string `json:"description"`
+	Available       bool   `json:"available"`
+	Command         string `json:"command,omitempty"`
+	CommandOverride string `json:"commandOverride,omitempty"`
+	SupportsImages  bool   `json:"supportsImages"`
+	AutoApprove     bool   `json:"autoApprove"`
+	Protocol        string `json:"protocol"`
 }
 
 type backendsConfig struct {
@@ -150,6 +151,25 @@ func (bs *backendStore) commandOverride(id string) string {
 	return strings.TrimSpace(bs.cfg.Commands[id])
 }
 
+func (bs *backendStore) setCommandOverride(id, cmd string) error {
+	if bs == nil {
+		return nil
+	}
+	id = normalizeBackendID(id)
+	cmd = strings.TrimSpace(cmd)
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	if bs.cfg.Commands == nil {
+		bs.cfg.Commands = map[string]string{}
+	}
+	if cmd == "" {
+		delete(bs.cfg.Commands, id)
+	} else {
+		bs.cfg.Commands[id] = cmd
+	}
+	return bs.saveLocked()
+}
+
 func normalizeBackendID(id string) string {
 	switch strings.ToLower(strings.TrimSpace(id)) {
 	case backendAGY, "antigravity":
@@ -234,34 +254,37 @@ func (s *session) listBackends() []BackendInfo {
 	dshBin, _ := s.resolveBackendCommand(backendDSH)
 	return []BackendInfo{
 		{
-			ID:             backendPiG,
-			Name:           "PiG",
-			Description:    "Native PiG coding agent",
-			Available:      pigBin != "" || s.pigBin != "",
-			Command:        pigBin,
-			SupportsImages: true,
-			AutoApprove:    false,
-			Protocol:       "pig-rpc",
+			ID:              backendPiG,
+			Name:            "PiG",
+			Description:     "Native PiG coding agent",
+			Available:       pigBin != "" || s.pigBin != "",
+			Command:         pigBin,
+			CommandOverride: s.backends.commandOverride(backendPiG),
+			SupportsImages:  true,
+			AutoApprove:     false,
+			Protocol:        "pig-rpc",
 		},
 		{
-			ID:             backendAGY,
-			Name:           "AGY",
-			Description:    "Google Antigravity (ACP)",
-			Available:      agyBin != "",
-			Command:        agyBin,
-			SupportsImages: true,
-			AutoApprove:    s.backends != nil && s.backends.autoApprove(backendAGY),
-			Protocol:       "acp/1",
+			ID:              backendAGY,
+			Name:            "AGY",
+			Description:     "Google Antigravity (ACP)",
+			Available:       agyBin != "",
+			Command:         agyBin,
+			CommandOverride: s.backends.commandOverride(backendAGY),
+			SupportsImages:  true,
+			AutoApprove:     s.backends != nil && s.backends.autoApprove(backendAGY),
+			Protocol:        "acp/1",
 		},
 		{
-			ID:             backendDSH,
-			Name:           "DSH",
-			Description:    "DeepSeek Harness (ACP)",
-			Available:      dshBin != "",
-			Command:        dshBin,
-			SupportsImages: false,
-			AutoApprove:    s.backends != nil && s.backends.autoApprove(backendDSH),
-			Protocol:       "acp/1",
+			ID:              backendDSH,
+			Name:            "DSH",
+			Description:     "DeepSeek Harness (ACP)",
+			Available:       dshBin != "",
+			Command:         dshBin,
+			CommandOverride: s.backends.commandOverride(backendDSH),
+			SupportsImages:  false,
+			AutoApprove:     s.backends != nil && s.backends.autoApprove(backendDSH),
+			Protocol:        "acp/1",
 		},
 	}
 }

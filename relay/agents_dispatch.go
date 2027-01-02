@@ -251,6 +251,7 @@ func (s *session) handleClientLine(line []byte) {
 		Model       string         `json:"model"`
 		Backend     string         `json:"backend"`
 		AutoApprove *bool          `json:"autoApprove"`
+		Command     *string        `json:"command"`
 		Window      *int           `json:"contextWindow"`
 		Limit       *int           `json:"limit"`
 		Source      string         `json:"source"`
@@ -303,14 +304,26 @@ func (s *session) handleClientLine(line []byte) {
 	case "relay_ping":
 		_ = s.send(frame{"type": "relay_pong", "id": head.ID})
 	case "relay_backends":
-		if head.Backend != "" && isValidBackendID(head.Backend) && head.AutoApprove != nil && s.backends != nil {
+		if head.Backend != "" && isValidBackendID(head.Backend) && s.backends != nil {
 			id := normalizeBackendID(head.Backend)
-			_ = s.backends.setAutoApprove(id, *head.AutoApprove)
-			// AGY reads --dangerously-skip-permissions at spawn time; restart idle AGY agent if active.
-			if a := s.activeAgent(); a != nil && !a.isBusy() && a.backendName() == id && id == backendAGY {
-				p := s.agentPath(a)
-				s.stopAgent(a)
-				_, _ = s.ensureAgent(p, p != "")
+			restartIdle := false
+			if head.AutoApprove != nil {
+				_ = s.backends.setAutoApprove(id, *head.AutoApprove)
+				// AGY reads --dangerously-skip-permissions at spawn time.
+				if id == backendAGY {
+					restartIdle = true
+				}
+			}
+			if head.Command != nil {
+				_ = s.backends.setCommandOverride(id, *head.Command)
+				restartIdle = true
+			}
+			if restartIdle {
+				if a := s.activeAgent(); a != nil && !a.isBusy() && a.backendName() == id {
+					p := s.agentPath(a)
+					s.stopAgent(a)
+					_, _ = s.ensureAgent(p, p != "")
+				}
 			}
 		}
 		_ = s.send(frame{
@@ -448,6 +461,9 @@ func (s *session) handleClientLine(line []byte) {
 		}
 		_ = s.send(frame{"type": "relay_projects", "id": head.ID, "root": root, "projects": listProjects(root)})
 	case "relay_sessions":
+		if head.Force {
+			s.resetExternalACPSyncTTL()
+		}
 		s.syncExternalACPSessions(4 * time.Second)
 		sessions := listSessions(s.sessionsDir, &s.metaCache)
 		s.agentMu.Lock()
