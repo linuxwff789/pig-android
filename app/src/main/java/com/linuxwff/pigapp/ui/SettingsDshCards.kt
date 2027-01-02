@@ -559,7 +559,6 @@ private fun DshProvidersSubSheet(
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
-                                itemVerticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
                                     p.displayName.ifBlank { p.id },
