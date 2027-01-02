@@ -213,8 +213,6 @@ internal fun buildChatListItems(
 internal fun MessageList(
     messages: List<ChatMsg>,
     busy: Boolean,
-    status: String = "",
-    turnStartedAt: Long = 0L,
     loadingHistory: Boolean,
     loadingOlder: Boolean,
     hasOlderHistory: Boolean,
@@ -292,17 +290,6 @@ internal fun MessageList(
     var pullArmed by remember { mutableStateOf(true) }
     val pullThreshold = with(LocalDensity.current) { 120.dp.toPx() }
     val last = messages.lastOrNull()
-    // Keep the live activity step row visible inside the transcript throughout
-    // the entire running turn so the user always sees the current step + timer.
-    val showTyping = busy
-    // The waiting pill counts from the relay-synced turnStartedAt when
-    // available (survives app restart/reconnect), falling back to local time.
-    var typingStart by remember { mutableStateOf(if (turnStartedAt > 0L) turnStartedAt else System.currentTimeMillis()) }
-    LaunchedEffect(busy, turnStartedAt) {
-        if (busy) {
-            typingStart = if (turnStartedAt > 0L) turnStartedAt else System.currentTimeMillis()
-        }
-    }
     // Follow new output only while the reader is parked at the bottom. Only a
     // real drag from the user pauses following. Watching isScrollInProgress
     // instead caught every programmatic scroll that was interrupted mid-way
@@ -340,7 +327,7 @@ internal fun MessageList(
         last?.thinking?.length,
         last?.toolResult?.length,
         last?.images?.size,
-        showTyping,
+        busy,
         anySelection,
     ) {
         if (messages.isNotEmpty() && autoScroll && olderAnchor == null && !anySelection) {
@@ -493,11 +480,11 @@ internal fun MessageList(
     }
 
     val singleItems = remember { HashMap<String, ChatListItem.Single>() }
-    val displayItems = remember(messages, toolGroups, showTyping) {
+    val displayItems = remember(messages, toolGroups, busy) {
         buildChatListItems(messages, toolGroups, singleItems).filterNot { item ->
-            // The empty assistant placeholder and TypingRow are the same turn;
-            // rendering both showed "…" plus animated dots.
-            showTyping && item is ChatListItem.Single &&
+            // Hide the empty assistant placeholder while a turn is starting;
+            // live working status is shown in the top bar.
+            busy && item is ChatListItem.Single &&
                 item.message.role == Role.ASSISTANT &&
                 item.message.text.isBlank() && item.message.thinking.isBlank() &&
                 item.message.images.isEmpty()
@@ -811,11 +798,6 @@ internal fun MessageList(
                     )
                 }
                 }
-                }
-            }
-            if (showTyping) {
-                item(key = "typing") {
-                    TypingRow(assistantLabel, avatarShadow, typingStart, status)
                 }
             }
         }
@@ -1937,76 +1919,4 @@ private fun turnSummaryText(summary: com.linuxwff.pigapp.TurnSummary): String {
         )
     }
     return parts.joinToString(" · ")
-}
-
-@Composable
-private fun TypingRow(
-    label: String,
-    avatarShadow: Boolean = false,
-    startedAt: Long = 0L,
-    status: String = "",
-) {
-    val scheme = MaterialTheme.colorScheme
-    var now by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            now = System.currentTimeMillis()
-            delay(1_000)
-        }
-    }
-    val seconds = if (startedAt > 0L) {
-        ((now - startedAt).coerceAtLeast(0L) / 1000L)
-    } else {
-        0L
-    }
-    val elapsedText = when {
-        seconds >= 60L -> "${seconds / 60L}m ${"%02d".format(seconds % 60L)}s"
-        seconds > 0L -> "${seconds}s"
-        else -> ""
-    }
-    val caption = formatActivityStatus(status).ifBlank { packText("status.thinking", "思考中") }
-    GlassSurface(
-        tier = GlassTier.Card,
-        shape = RoundedCornerShape(14.dp),
-        elevation = 0.dp,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            ThinkingOrb(
-                color = scheme.primary,
-                size = 20.dp,
-            )
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    packText("chat.workingNow", "{label} 正在工作")
-                        .replace("{label}", label),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant.copy(alpha = 0.85f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(1.dp))
-                Text(
-                    text = caption,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = scheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (elapsedText.isNotEmpty()) {
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    elapsedText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.primary,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
 }

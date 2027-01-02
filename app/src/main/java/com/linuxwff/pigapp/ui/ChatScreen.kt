@@ -519,8 +519,6 @@ fun PigApp(vm: AppViewModel) {
                     MessageList(
                         messages = vm.messages,
                         busy = ui.busy,
-                        status = ui.status,
-                        turnStartedAt = ui.turnStartedAt,
                         loadingHistory = ui.historyLoading,
                         loadingOlder = ui.historyLoadingOlder,
                         hasOlderHistory = ui.historyHasOlder,
