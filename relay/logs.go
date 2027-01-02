@@ -57,7 +57,20 @@ func (s *session) logHistory() []logLine {
 
 // logLevel keeps the app from painting every stderr line red.
 func logLevel(message string) string {
-	lower := strings.ToLower(message)
+	trimmed := strings.TrimSpace(message)
+	// Google glog prints "ERROR: logging before google.Init: I...." when an
+	// INFO/WARNING line fires during Android startup (e.g. setting local
+	// timezone to Asia/Shanghai). Strip that benign wrapper and judge the
+	// underlying message instead of treating every startup notice as an error.
+	if idx := strings.Index(trimmed, "logging before google.Init:"); idx >= 0 {
+		rest := strings.TrimSpace(trimmed[idx+len("logging before google.Init:"):])
+		if strings.HasPrefix(rest, "I") || strings.HasPrefix(rest, "W") ||
+			strings.Contains(rest, "Initialized Android local timezone") {
+			return "info"
+		}
+		trimmed = rest
+	}
+	lower := strings.ToLower(trimmed)
 	for _, needle := range []string{
 		"error", "failed", "failure", "cannot", "can't", "refused", "panic",
 		"fatal", "not found", "not registered", "denied", "timeout", "exit code",

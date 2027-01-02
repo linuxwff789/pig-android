@@ -448,5 +448,20 @@ class BackendSwitchTest {
             SessionNotifications.ChannelSlot.DONE,
             SessionNotifications.Kind.DONE.channelSlot,
         )
+
+        // Benign glog Android timezone startup notice must never trigger a relay error toast.
+        vm.consumeToast()
+        relay.emit(
+            JSONObject()
+                .put("type", "relay_log")
+                .put("source", "agy")
+                .put("level", "error")
+                .put(
+                    "message",
+                    "ERROR: logging before google.Init: I0102 16:24:10.641872 1 server_zerog.go:64] Initialized Android local timezone to Asia/Shanghai",
+                ),
+        )
+        idleUntil { true }
+        assertEquals(null, vm.ui.toast)
     }
 }

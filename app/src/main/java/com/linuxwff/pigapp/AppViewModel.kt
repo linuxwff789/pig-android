@@ -4438,7 +4438,10 @@ class AppViewModel @JvmOverloads constructor(
         // ending is the point, not a failure.
         if (message.contains("pig stopped") ||
             message.contains("code=143") ||
-            message.contains("signal: terminated")
+            message.contains("signal: terminated") ||
+            message.contains("Initialized Android local timezone") ||
+            message.contains("logging before google.Init: I") ||
+            message.contains("logging before google.Init: W")
         ) {
             return
         }

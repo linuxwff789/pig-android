@@ -1466,3 +1466,14 @@ func TestACPUsageUpdateEmitsLiveSpeedAndBgSessionDoneBroadcasts(t *testing.T) {
 		t.Fatalf("unexpected relay_session_done event: %+v", doneEvt)
 	}
 }
+
+func TestLogLevelIgnoresBenignGlogInitInfo(t *testing.T) {
+	benign := "ERROR: logging before google.Init: I0102 16:24:10.641872       1 server_zerog.go:64] Initialized Android local timezone to Asia/Shanghai"
+	if got := logLevel(benign); got != "info" {
+		t.Fatalf("expected benign glog timezone line to be info, got %q", got)
+	}
+	realErr := "ERROR: logging before google.Init: E0102 16:24:10.641872       1 main.go:12] fatal crash"
+	if got := logLevel(realErr); got != "error" {
+		t.Fatalf("expected real glog E-level error to stay error, got %q", got)
+	}
+}
