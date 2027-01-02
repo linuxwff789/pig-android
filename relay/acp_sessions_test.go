@@ -1179,3 +1179,74 @@ func TestACPSetModelRejectsForeignBackendModel(t *testing.T) {
 		t.Fatalf("foreign PiG model overwrote AGY currentModel: %+v", b.currentModel)
 	}
 }
+
+func TestAGYUsageJSONParsingAndCommand(t *testing.T) {
+	raw := []byte("ERROR: logging before google.Init: timezone info\n" +
+		`{"status":"SUCCESS","response":"Gemini Models\tWeekly\t72%","command":{"name":"usage","data":{"description":"Shared limits","groups":[{"name":"Gemini Models","description":"Models within this group: Gemini Neon","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.7239,"reset_time":"2027-01-08T17:33:14Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.78,"reset_time":"2027-01-02T09:42:56Z"}]}]}}}`)
+	parsed, err := parseAGYUsageOutput(raw)
+	if err != nil {
+		t.Fatalf("parseAGYUsageOutput failed: %v", err)
+	}
+	if len(parsed.Groups) != 1 || len(parsed.Groups[0].Buckets) != 2 {
+		t.Fatalf("unexpected parsed groups: %+v", parsed)
+	}
+	if parsed.Groups[0].Buckets[0].Window != "weekly" || parsed.Groups[0].Buckets[0].RemainingFraction < 0.72 {
+		t.Fatalf("unexpected bucket 0: %+v", parsed.Groups[0].Buckets[0])
+	}
+	if parsed.Groups[0].Buckets[1].Window != "5h" || parsed.Groups[0].Buckets[1].ResetTime != "2027-01-02T09:42:56Z" {
+		t.Fatalf("unexpected bucket 1: %+v", parsed.Groups[0].Buckets[1])
+	}
+
+	// End-to-end mock agy binary via relay_backend_usage frame.
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not available")
+	}
+	tmp := t.TempDir()
+	mockAGY := filepath.Join(tmp, "mock-agy-usage")
+	script := "#!" + py + `
+import json, sys
+if len(sys.argv) >= 2 and sys.argv[1] == "usage":
+    print(json.dumps({
+        "status": "SUCCESS",
+        "response": "Gemini Models\t5h\t85%",
+        "command": {"name": "usage", "data": {"groups": [{"name": "Gemini Models", "buckets": [{"id": "g5h", "name": "Five Hour", "window": "5h", "remaining_fraction": 0.85}]}]}}
+    }))
+`
+	if err := os.WriteFile(mockAGY, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agyUsageCacheMu.Lock()
+	agyUsageCache = nil
+	agyUsageCacheAt = time.Time{}
+	agyUsageCacheMu.Unlock()
+
+	sessionsDir := filepath.Join(tmp, "agent", "sessions")
+	s := newSession("tok", tmp, filepath.Join(tmp, "ui"), sessionsDir, filepath.Join(tmp, "missing-pig"))
+	defer s.stop()
+	close(s.extReady)
+	s.install.finish()
+	s.backends.mu.Lock()
+	s.backends.cfg.Commands[backendAGY] = mockAGY
+	s.backends.mu.Unlock()
+
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	s.conn, s.out, s.connGen = server, &connWriter{conn: server}, 1
+	reader := bufio.NewReader(client)
+
+	go s.handleClientLine([]byte(`{"type":"relay_backend_usage","id":"u1","backend":"agy","force":true}`))
+	_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
+	line, err := reader.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("read relay_backend_usage: %v", err)
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(line, &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp["type"] != "relay_backend_usage" || resp["backend"] != backendAGY || resp["usage"] == nil {
+		t.Fatalf("unexpected relay_backend_usage response: %+v", resp)
+	}
+}

@@ -1007,10 +1007,10 @@ internal fun StatusBar(
     val isTurnStep = status.startsWith("tool:") ||
         status in setOf("thinking", "writing", "working")
     val systemActivity = if (isTurnStep) "" else formatActivityStatus(status)
-    // Extension lines (⏱ rate, 📋 plan progress, 🔒 permission mode, ...) outlive
-    // the turn they were written in. Keep them ordered predictably so mode, plan,
-    // tasks, and TPS stay clean and uncluttered.
-    val orderedExtras = listOf("mode", "plan", "tasks", "model-speed")
+    // Keep StatusBar focused on mode, plan progress, and TPS rate; active
+    // background tasks & subagents are shown directly inside the streaming
+    // conversation and the collapsible tasks card rather than crowding StatusBar.
+    val orderedExtras = listOf("mode", "plan", "model-speed")
         .mapNotNull { key -> extensionStatuses[key]?.takeIf { it.isNotBlank() } } +
         extensionStatuses.entries
             .filter { (k, v) -> k !in setOf("mode", "plan", "tasks", "model-speed") && v.isNotBlank() }

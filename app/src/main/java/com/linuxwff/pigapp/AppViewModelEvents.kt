@@ -363,6 +363,26 @@ internal fun AppViewModel.handle(event: JSONObject) {
                 busyBackends = busySet,
             )
         }
+        "relay_backend_usage" -> {
+            val backend = event.optString("backend", "agy").lowercase()
+            if (backend == "agy") {
+                val err = event.optString("error").trim()
+                val usageObj = event.optJSONObject("usage")
+                if (err.isNotBlank() && usageObj == null) {
+                    ui = ui.copy(
+                        agyUsageLoading = false,
+                        agyUsageError = err,
+                    )
+                } else {
+                    val parsed = usageObj?.let { parseAgyUsage(it) }
+                    ui = ui.copy(
+                        agyUsage = parsed ?: ui.agyUsage,
+                        agyUsageLoading = false,
+                        agyUsageError = err.takeIf { it.isNotBlank() },
+                    )
+                }
+            }
+        }
         "relay_backend_selected" -> {
             val list = parseBackends(event.optJSONArray("backends"))
             val active = event.optString("activeBackend")
@@ -445,6 +465,14 @@ internal fun AppViewModel.handle(event: JSONObject) {
                         "需要新版 relay 才能管理供应商：重装 Termux 组件后重启 relay",
                     ),
                     providerMessageError = true,
+                )
+            } else if (message.contains("relay_backend_usage")) {
+                ui = ui.copy(
+                    agyUsageLoading = false,
+                    agyUsageError = str(
+                        "backend.usageNeedRelay",
+                        "需要新版 relay 才能查询 AGY 用量，请更新并重启 relay",
+                    ),
                 )
             } else if (message.contains("bad token")) {
                 recoverFromBadToken()
@@ -1946,4 +1974,41 @@ internal fun AppViewModel.applyCommandsArray(array: org.json.JSONArray?, checkMi
             ui = ui.copy(error = null)
         }
     }
+}
+
+internal fun parseAgyUsage(obj: JSONObject): AgyUsageState {
+    val groups = mutableListOf<AgyUsageGroup>()
+    obj.optJSONArray("groups")?.let { arr ->
+        for (i in 0 until arr.length()) {
+            val g = arr.optJSONObject(i) ?: continue
+            val buckets = mutableListOf<AgyUsageBucket>()
+            g.optJSONArray("buckets")?.let { bArr ->
+                for (j in 0 until bArr.length()) {
+                    val b = bArr.optJSONObject(j) ?: continue
+                    val frac = b.optDouble("remainingFraction", Double.NaN).let { v ->
+                        if (v.isNaN()) b.optDouble("remaining_fraction", 0.0) else v
+                    }.coerceIn(0.0, 1.0)
+                    buckets += AgyUsageBucket(
+                        id = b.optString("id"),
+                        name = b.optString("name"),
+                        description = b.optString("description"),
+                        window = b.optString("window"),
+                        remainingFraction = frac,
+                        resetTime = b.optString("resetTime").ifBlank { b.optString("reset_time") },
+                    )
+                }
+            }
+            groups += AgyUsageGroup(
+                name = g.optString("name"),
+                description = g.optString("description"),
+                buckets = buckets,
+            )
+        }
+    }
+    return AgyUsageState(
+        description = obj.optString("description"),
+        groups = groups,
+        rawText = obj.optString("rawText"),
+        fetchedAt = obj.optLong("fetchedAt", 0L),
+    )
 }

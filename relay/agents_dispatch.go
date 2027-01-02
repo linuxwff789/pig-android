@@ -505,6 +505,8 @@ func (s *session) handleClientLine(line []byte) {
 			"activeBackend": s.currentBackend(),
 			"busyBackends":  s.busyBackends(),
 		})
+	case "relay_backend_usage":
+		go s.sendBackendUsage(head.ID, head.Backend, head.Force)
 	case "relay_backend_select":
 		if !isValidBackendID(head.Backend) {
 			_ = s.send(frame{"type": "relay_error", "id": head.ID, "message": "unknown backend: " + head.Backend})

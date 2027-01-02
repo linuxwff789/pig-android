@@ -259,4 +259,52 @@ class BackendSwitchTest {
         vm.selectBackend("agy")
         assertEquals("agy/gemini-4-neon", vm.ui.defaultModel)
     }
+
+    @Test
+    fun requestAgyUsageAndEventUpdateSettingsState() {
+        val relay = FakeRelay()
+        val vm = AppViewModel(app, relay)
+
+        vm.requestAgyUsage(force = true)
+        assertTrue(vm.ui.agyUsageLoading)
+        val req = relay.last("relay_backend_usage")
+        assertNotNull(req)
+        assertEquals("agy", req!!.optString("backend"))
+        assertTrue(req.optBoolean("force"))
+
+        relay.emit(
+            JSONObject()
+                .put("type", "relay_backend_usage")
+                .put("id", req.optString("id"))
+                .put("backend", "agy")
+                .put(
+                    "usage",
+                    JSONObject()
+                        .put("fetchedAt", 1798863500000L)
+                        .put(
+                            "groups",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("name", "Gemini Models")
+                                    .put("description", "Models within this group: Gemini Neon")
+                                    .put(
+                                        "buckets",
+                                        JSONArray().put(
+                                            JSONObject()
+                                                .put("id", "gemini-5h")
+                                                .put("name", "Five Hour Limit Remaining")
+                                                .put("window", "5h")
+                                                .put("remainingFraction", 0.78)
+                                                .put("resetTime", "2027-01-02T09:42:56Z"),
+                                        ),
+                                    ),
+                            ),
+                        ),
+                ),
+        )
+        idleUntil { !vm.ui.agyUsageLoading && vm.ui.agyUsage != null }
+        assertEquals(1, vm.ui.agyUsage!!.groups.size)
+        assertEquals("Gemini Models", vm.ui.agyUsage!!.groups[0].name)
+        assertEquals(0.78, vm.ui.agyUsage!!.groups[0].buckets[0].remainingFraction, 0.001)
+    }
 }

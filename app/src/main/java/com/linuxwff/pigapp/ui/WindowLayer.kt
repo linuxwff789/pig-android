@@ -190,14 +190,18 @@ fun WidgetPane(widgets: List<AppWidget>, placement: String, vm: AppViewModel) {
                 )
                 return@forEach
             }
-            val tasks = parseTaskWidget(widget.key, widget.lines)
-            if (tasks != null) {
-                TaskRowsCard(
-                    rows = tasks,
-                    collapsed = widget.key in vm.ui.collapsedWidgets,
-                    onToggle = { vm.toggleWidgetCollapsed(widget.key) },
-                    onDismiss = { vm.dismissWidget(widget.key) },
-                )
+            if (isTaskWidgetKey(widget.key)) {
+                val tasks = parseTaskWidget(widget.key, widget.lines)
+                if (tasks != null) {
+                    TaskRowsCard(
+                        rows = tasks,
+                        collapsed = widget.key in vm.ui.collapsedWidgets,
+                        onToggle = { vm.toggleWidgetCollapsed(widget.key) },
+                        onDismiss = { vm.dismissWidget(widget.key) },
+                    )
+                }
+                // Never fall through to the raw JSON code pane when a task
+                // widget has no active running rows left.
                 return@forEach
             }
             Surface(

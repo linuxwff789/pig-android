@@ -749,6 +749,10 @@ data class AppUiState(
     val activeBackend: String = "pig",
     /** Backends currently running a turn (active or parked in background). */
     val busyBackends: Set<String> = emptySet(),
+    /** Account quota usage reported by `agy usage --json` via `relay_backend_usage`. */
+    val agyUsage: AgyUsageState? = null,
+    val agyUsageLoading: Boolean = false,
+    val agyUsageError: String? = null,
     val marketPlugins: List<MarketPlugin> = emptyList(),
     val marketLoaded: Boolean = false,
     val marketLoading: Boolean = false,
@@ -894,4 +898,28 @@ data class AppUiState(
     /** A model switch is in flight; header shows the actual model until get_state confirms. */
     val modelSwitchPending: Boolean = false,
     val pendingModel: String = "",
+)
+
+data class AgyUsageBucket(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val window: String = "",
+    /** 0.0..1.0 remaining quota fraction. */
+    val remainingFraction: Double = 0.0,
+    /** RFC3339 UTC timestamp string when this bucket resets, if any. */
+    val resetTime: String = "",
+)
+
+data class AgyUsageGroup(
+    val name: String,
+    val description: String = "",
+    val buckets: List<AgyUsageBucket> = emptyList(),
+)
+
+data class AgyUsageState(
+    val description: String = "",
+    val groups: List<AgyUsageGroup> = emptyList(),
+    val rawText: String = "",
+    val fetchedAt: Long = 0L,
 )

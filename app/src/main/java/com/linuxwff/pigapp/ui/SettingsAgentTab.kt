@@ -46,6 +46,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,11 +60,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.linuxwff.pigapp.AgyUsageBucket
+import com.linuxwff.pigapp.AgyUsageState
 import com.linuxwff.pigapp.AppUiState
 import com.linuxwff.pigapp.AppViewModel
 import com.linuxwff.pigapp.BackendInfo
 import com.linuxwff.pigapp.PIG_COMPAT_VERSION
 import com.linuxwff.pigapp.compareVersionNames
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
 
 @Composable
@@ -141,6 +148,7 @@ internal fun AgentSettingsTab(
                     ui = ui,
                     info = info,
                     onDismiss = onDismiss,
+                    onOpenStats = onOpenStats,
                     onEditCommand = { editingCommandFor = info },
                 )
             }
@@ -713,6 +721,7 @@ private fun ACPAgentSettingsPane(
     ui: AppUiState,
     info: BackendInfo,
     onDismiss: () -> Unit,
+    onOpenStats: () -> Unit,
     onEditCommand: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -721,6 +730,11 @@ private fun ACPAgentSettingsPane(
     val isActive = ui.activeBackend == info.id
     val sessionCount = remember(ui.sessions, info.id) {
         ui.sessions.count { it.backend == info.id }
+    }
+    LaunchedEffect(isAgy, info.available, ui.connected) {
+        if (isAgy && info.available && ui.connected && ui.agyUsage == null && !ui.agyUsageLoading) {
+            vm.requestAgyUsage(force = false)
+        }
     }
     val capabilities = remember(info.id, info.supportsImages) {
         buildList {
@@ -780,7 +794,7 @@ private fun ACPAgentSettingsPane(
                 if (!isActive && info.available) {
                     SettingsPillButton(
                         label = packText("backend.use", "切换"),
-                        enabled = !ui.busy,
+                        enabled = ui.status != "compacting",
                         filled = true,
                         onClick = {
                             vm.selectBackend(info.id)
@@ -809,6 +823,19 @@ private fun ACPAgentSettingsPane(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+
+        // AGY account quota usage card
+        if (isAgy) {
+            AgyUsageCard(
+                usage = ui.agyUsage,
+                loading = ui.agyUsageLoading,
+                error = ui.agyUsageError,
+                available = info.available,
+                connected = ui.connected,
+                onRefresh = { vm.requestAgyUsage(force = true) },
+                onOpenSessionStats = onOpenStats,
+            )
         }
 
         // Permissions & safety
@@ -905,6 +932,234 @@ private fun ACPAgentSettingsPane(
             )
         }
     }
+}
+
+@Composable
+private fun AgyUsageCard(
+    usage: AgyUsageState?,
+    loading: Boolean,
+    error: String?,
+    available: Boolean,
+    connected: Boolean,
+    onRefresh: () -> Unit,
+    onOpenSessionStats: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val updatedLabel = remember(usage?.fetchedAt) {
+        val ts = usage?.fetchedAt ?: 0L
+        if (ts <= 0L) "" else {
+            runCatching {
+                DateTimeFormatter.ofPattern("HH:mm:ss")
+                    .withZone(ZoneId.systemDefault())
+                    .format(Instant.ofEpochMilli(ts)) + " 更新"
+            }.getOrDefault("")
+        }
+    }
+    SettingsGroupCard(title = packText("backend.agyUsageTitle", "AGY 账号配额与用量")) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SettingsIconBadge(icon = Icons.Default.AutoAwesome, tint = scheme.primary)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    packText("backend.agyQuota", "模型配额余量"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = scheme.onSurface,
+                )
+                Text(
+                    when {
+                        loading -> packText("backend.agyUsageLoading", "正在查询 AGY 账号配额…")
+                        updatedLabel.isNotBlank() -> updatedLabel
+                        !available -> packText("backend.unavailable", "AGY 未安装")
+                        else -> packText("backend.agyUsageHint", "点击刷新查询 5 小时与每周剩余配额")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            SettingsPillButton(
+                label = if (loading) {
+                    packText("backend.agyUsageBusy", "查询中…")
+                } else {
+                    packText("backend.agyUsageRefresh", "刷新")
+                },
+                enabled = connected && available && !loading,
+                filled = usage == null,
+                onClick = onRefresh,
+            )
+        }
+
+        if (loading && usage == null) {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(CircleShape),
+                color = scheme.primary,
+                trackColor = scheme.surfaceVariant,
+            )
+        }
+
+        if (!error.isNullOrBlank()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(scheme.error.copy(alpha = 0.10f))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                androidx.compose.material3.Icon(
+                    Icons.Default.Warning,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp),
+                    tint = scheme.error,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    error,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.error,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        if (usage != null && usage.groups.isNotEmpty()) {
+            usage.groups.forEachIndexed { idx, group ->
+                if (idx > 0) SettingsInlineDivider()
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            group.name,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = scheme.onSurface,
+                        )
+                        if (group.description.isNotBlank()) {
+                            Text(
+                                group.description.removePrefix("Models within this group:").trim(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    group.buckets.forEach { bucket ->
+                        AgyQuotaBucketRow(bucket)
+                    }
+                }
+            }
+        } else if (usage != null && usage.rawText.isNotBlank()) {
+            Text(
+                usage.rawText,
+                fontFamily = packCodeFont(),
+                fontSize = 11.sp,
+                color = scheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        SettingsInlineDivider()
+        SettingsActionRow(
+            icon = Icons.Default.Visibility,
+            iconTint = scheme.tertiary,
+            title = packText("settings.usage", "本会话 Token 统计"),
+            subtitle = packText("backend.agySessionStatsHint", "查看当前会话的输入/输出 Token 与缓存命中率"),
+            actionLabel = packText("settings.viewAction", "查看"),
+            onClick = onOpenSessionStats,
+        )
+    }
+}
+
+@Composable
+private fun AgyQuotaBucketRow(bucket: AgyUsageBucket) {
+    val scheme = MaterialTheme.colorScheme
+    val pct = (bucket.remainingFraction * 100.0).roundToInt().coerceIn(0, 100)
+    val barColor = when {
+        pct >= 50 -> scheme.tertiary
+        pct >= 20 -> scheme.secondary
+        else -> scheme.error
+    }
+    val label = when (bucket.window.lowercase()) {
+        "5h" -> "5 小时限额剩余"
+        "weekly" -> "每周限额剩余"
+        else -> bucket.name.ifBlank { bucket.id }
+    }
+    val resetLabel = remember(bucket.resetTime) { formatAgyResetTime(bucket.resetTime) }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(scheme.surfaceVariant.copy(alpha = 0.35f))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium,
+                color = scheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                "$pct%",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = barColor,
+            )
+        }
+        LinearProgressIndicator(
+            progress = { bucket.remainingFraction.toFloat().coerceIn(0f, 1f) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(CircleShape),
+            color = barColor,
+            trackColor = scheme.outline.copy(alpha = 0.22f),
+        )
+        if (resetLabel.isNotBlank()) {
+            Text(
+                resetLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = scheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+internal fun formatAgyResetTime(iso: String): String {
+    val trimmed = iso.trim()
+    if (trimmed.isEmpty()) return ""
+    return runCatching {
+        val target = Instant.parse(trimmed)
+        val local = DateTimeFormatter.ofPattern("MM-dd HH:mm")
+            .withZone(ZoneId.systemDefault())
+            .format(target)
+        val remain = Duration.between(Instant.now(), target)
+        if (remain.isNegative || remain.isZero) {
+            "刷新时间：$local"
+        } else {
+            val days = remain.toDays()
+            val hours = remain.toHours() % 24
+            val mins = remain.toMinutes() % 60
+            val rel = buildString {
+                if (days > 0) append("${days}天")
+                if (hours > 0) append("${hours}小时")
+                if (days == 0L && mins > 0) append("${mins}分钟")
+            }.ifBlank { "即将" }
+            "$local 刷新（${rel}后）"
+        }
+    }.getOrDefault(trimmed)
 }
 
 @Composable

@@ -3794,6 +3794,25 @@ class AppViewModel @JvmOverloads constructor(
         )
     }
 
+    /** Fetch AGY account quota usage (`agy usage --json`) through the relay. */
+    fun requestAgyUsage(force: Boolean = false) {
+        if (client is RelayClient && !client.connected.value) {
+            ui = ui.copy(
+                agyUsageLoading = false,
+                agyUsageError = str("backend.usageOffline", "未连接 relay，无法查询 AGY 用量"),
+            )
+            return
+        }
+        ui = ui.copy(agyUsageLoading = true, agyUsageError = null)
+        client.send(
+            JSONObject()
+                .put("type", "relay_backend_usage")
+                .put("id", "usage-${nextId++}")
+                .put("backend", "agy")
+                .put("force", force),
+        )
+    }
+
     /** Switch ACP session mode (e.g. AGY `default`, `accept-edits`, `plan`). */
     fun setAgentMode(modeId: String) {
         val target = modeId.trim()
