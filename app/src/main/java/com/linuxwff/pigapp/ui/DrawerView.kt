@@ -459,6 +459,14 @@ internal fun DrawerContent(
                         renameTarget = session
                         renameText = session.name
                     },
+                    onFork = if (session.backend == "agy") {
+                        {
+                            vm.forkSession(session)
+                            onClose()
+                        }
+                    } else {
+                        null
+                    },
                     onArchive = {
                         if (!vm.archiveSession(session)) {
                             runningArchive = true
@@ -1311,6 +1319,7 @@ private fun SessionRow(
     showTime: Boolean = true,
     onClick: () -> Unit,
     onRename: () -> Unit,
+    onFork: (() -> Unit)? = null,
     onArchive: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -1422,6 +1431,18 @@ private fun SessionRow(
                         onRename()
                     },
                 )
+                if (onFork != null) {
+                    DropdownMenuItem(
+                        text = { Text(packText("session.fork", "分叉会话")) },
+                        leadingIcon = {
+                            Icon(Icons.Default.ContentCopy, null, modifier = Modifier.size(16.dp))
+                        },
+                        onClick = {
+                            menuOpen = false
+                            onFork()
+                        },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text(packText("session.archive", "归档")) },
                     leadingIcon = {

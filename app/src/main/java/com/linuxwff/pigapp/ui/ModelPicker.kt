@@ -134,6 +134,38 @@ fun ModelPickerDialog(vm: AppViewModel) {
                         cursorColor = scheme.primary,
                     ),
                 )
+                if (vm.ui.availableModes.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    val activeModeInfo = vm.ui.availableModes.firstOrNull { it.id == vm.ui.agentMode }
+                    Text(
+                        packText("model.mode", "运行模式 · {mode}")
+                            .replace("{mode}", activeModeInfo?.name ?: vm.ui.agentMode.ifBlank { "—" }),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        vm.ui.availableModes.forEach { mode ->
+                            FilterChip(
+                                selected = vm.ui.agentMode == mode.id,
+                                enabled = !vm.ui.modelSwitchPending,
+                                onClick = { vm.setAgentMode(mode.id) },
+                                label = { Text(mode.name) },
+                                shape = packChipShape(),
+                                colors = packChipColors(),
+                            )
+                        }
+                    }
+                    activeModeInfo?.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                        Text(
+                            desc,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                }
                 if (vm.ui.thinkingLevels.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))
                     Text(

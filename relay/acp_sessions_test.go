@@ -211,3 +211,158 @@ for line in sys.stdin:
 		t.Fatalf("unexpected summary: sid=%q prov=%q model=%q count=%d", sid, prov, model, count)
 	}
 }
+
+func TestACPBridgeFullParityFeatures(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not available")
+	}
+	tmp := t.TempDir()
+	mockBin := filepath.Join(tmp, "mock-agy-full")
+	script := "#!" + py + `
+import json, sys, time
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req.get("id")
+    method = req.get("method")
+    if method == "initialize":
+        resp = {
+            "jsonrpc": "2.0", "id": rid,
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {
+                    "loadSession": True,
+                    "promptCapabilities": {"image": True},
+                    "sessionCapabilities": {"list": {}, "load": {}, "resume": {}, "fork": {}, "close": {}},
+                },
+            },
+        }
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+    elif method == "session/new":
+        resp = {
+            "jsonrpc": "2.0", "id": rid,
+            "result": {
+                "sessionId": "agy-full-1",
+                "models": {"currentModelId": "gemini-4-neon", "availableModels": [{"modelId": "gemini-4-neon", "name": "Gemini Neon"}]},
+                "modes": {
+                    "currentModeId": "default",
+                    "availableModes": [
+                        {"id": "default", "name": "Default"},
+                        {"id": "plan", "name": "Plan"},
+                    ],
+                },
+            },
+        }
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+    elif method == "session/set_mode":
+        mode_id = req["params"]["modeId"]
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"modeId": mode_id}}) + "\n")
+        sys.stdout.flush()
+    elif method == "session/prompt":
+        sid = req["params"]["sessionId"]
+        prompt_text = req["params"]["prompt"][0].get("text", "")
+        if "slow" in prompt_text:
+            time.sleep(0.15)
+        notifs = [
+            {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "tool_call", "toolCallId": "tc1", "kind": "edit_file", "title": "Edit foo.go", "rawInput": {"path": "foo.go"}}}},
+            {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc1", "status": "completed", "content": [
+                {"type": "diff", "path": "foo.go", "oldText": "a := 1", "newText": "a := 2"},
+                {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"},
+            ]}}},
+            {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "usage_update", "used": 1200, "size": 100000, "inputTokens": 900, "outputTokens": 300}}},
+            {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "echo:" + prompt_text}}}},
+        ]
+        for n in notifs:
+            sys.stdout.write(json.dumps(n) + "\n")
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}}) + "\n")
+        sys.stdout.flush()
+    elif method == "session/fork":
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "agy-fork-2"}}) + "\n")
+        sys.stdout.flush()
+    elif method == "session/close":
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {}}) + "\n")
+        sys.stdout.flush()
+`
+	if err := os.WriteFile(mockBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	sessionsDir := filepath.Join(tmp, "agent", "sessions")
+	s := newSession("tok", tmp, filepath.Join(tmp, "ui"), sessionsDir, "pig")
+	s.install.finish()
+	s.backends.mu.Lock()
+	s.backends.cfg.Commands[backendAGY] = mockBin
+	s.backends.mu.Unlock()
+
+	a, err := s.startACPAgent(backendAGY, "", false)
+	if err != nil {
+		t.Fatalf("startACPAgent: %v", err)
+	}
+	defer a.stopProc()
+	s.agentMu.Lock()
+	s.active = a
+	s.agents[a.path] = a
+	s.activePath = a.path
+	s.agentMu.Unlock()
+
+	// Verify modes parsed and switchable.
+	if a.acp.currentMode != "default" || len(a.acp.modes) != 2 {
+		t.Fatalf("expected 2 modes with default active, got %q %+v", a.acp.currentMode, a.acp.modes)
+	}
+	a.acp.handleSetMode("m1", "plan")
+	if a.acp.currentMode != "plan" {
+		t.Fatalf("expected mode=plan, got %q", a.acp.currentMode)
+	}
+
+	// Verify prompt + follow_up queue + diff + image + usage stats.
+	done := make(chan struct{})
+	go func() {
+		a.acp.handlePrompt("p1", "prompt", "", "slow first", nil)
+		close(done)
+	}()
+	time.Sleep(40 * time.Millisecond)
+	a.acp.handlePrompt("p2", "follow_up", "followUp", "queued second", nil)
+	<-done
+
+	if a.acp.stats.userMessages != 2 || a.acp.stats.outputTokens < 600 || a.acp.stats.contextWindow != 100000 {
+		t.Fatalf("unexpected stats after 2 turns: %+v", a.acp.stats)
+	}
+	msgs, err := scanMessages(a.acp.sessionFile, 0)
+	if err != nil {
+		t.Fatalf("scanMessages: %v", err)
+	}
+	foundDiff := false
+	foundImg := false
+	for _, raw := range msgs {
+		str := string(raw)
+		if strings.Contains(str, `"diff":"--- a/foo.go`) {
+			foundDiff = true
+		}
+		if strings.Contains(str, `"data":"iVBORw0KGgo="`) {
+			foundImg = true
+		}
+	}
+	if !foundDiff || !foundImg {
+		t.Fatalf("expected persisted diff (%v) and image (%v) in %s", foundDiff, foundImg, a.acp.sessionFile)
+	}
+
+	// Verify set_session_name + forkACPSession.
+	a.acp.handleSetSessionName("rn1", "Main Branch")
+	newPath, newID, err := s.forkACPSession(a.acp.sessionFile)
+	if err != nil {
+		t.Fatalf("forkACPSession: %v", err)
+	}
+	if newID != "agy-fork-2" {
+		t.Fatalf("expected agy-fork-2, got %q", newID)
+	}
+	forkMsgs, err := scanMessages(newPath, 0)
+	if err != nil || len(forkMsgs) != len(msgs) {
+		t.Fatalf("expected forked history len %d, got %d (err=%v)", len(msgs), len(forkMsgs), err)
+	}
+}

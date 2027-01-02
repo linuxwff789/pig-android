@@ -36,6 +36,37 @@ type acpPermOption struct {
 	Kind     string `json:"kind"`
 }
 
+type acpModeInfo struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+type acpPromptImage struct {
+	Data     string `json:"data"`
+	MimeType string `json:"mimeType"`
+}
+
+type acpQueuedPrompt struct {
+	kind   string // "steer" or "followUp"
+	text   string
+	images []acpPromptImage
+}
+
+type acpSessionStats struct {
+	inputTokens       int64
+	outputTokens      int64
+	cacheReadTokens   int64
+	cacheWriteTokens  int64
+	cost              float64
+	contextTokens     int
+	contextWindow     int
+	userMessages      int
+	assistantMessages int
+	toolCalls         int
+	toolResults       int
+}
+
 // acpBridge adapts an ACP v1 stdio agent (`agy acp --stdio` or `dsh-termux acp`)
 // to the exact PiG RPC JSONL frame stream that pig-relay and the Android app speak.
 type acpBridge struct {
@@ -52,27 +83,41 @@ type acpBridge struct {
 	supportsImages   bool
 	canResume        bool
 	canLoad          bool
+	canFork          bool
+	canClose         bool
 	models           []acpModel
 	currentModel     acpModel
 	modelConfigID    string // non-empty when models come from configOptions (DSH)
 	thinkingConfigID string // non-empty when thought_level/reasoning_effort is a configOption
 	thinkingLevels   []string
 	thinkingLevel    string
+	modes            []acpModeInfo
+	currentMode      string
 	commands         []map[string]any
 
-	// Streaming turn accumulator.
-	turnActive     bool
-	turnSeq        int
-	assistantOpen  bool
-	assistantID    string
-	assistantText  strings.Builder
-	assistantThink strings.Builder
-	activeToolName map[string]string
-	activeToolArgs map[string]json.RawMessage
-	activeToolOut  map[string]*strings.Builder
-	pendingPerms   map[string]acpPermissionPending
-	permCounter    int
-	cancelPrompt   context.CancelFunc
+	// Streaming turn accumulator & queued prompts.
+	turnActive       bool
+	turnSeq          int
+	turnStartAt      time.Time
+	stepStartAt      time.Time
+	turnOutputTokens int64
+	assistantOpen    bool
+	assistantID      string
+	assistantText    strings.Builder
+	assistantThink   strings.Builder
+	activeToolName   map[string]string
+	activeToolArgs   map[string]json.RawMessage
+	activeToolOut    map[string]*strings.Builder
+	activeToolDiff   map[string]string
+	activeToolImages map[string][]frame
+	activeToolStart  map[string]time.Time
+	pendingPerms     map[string]acpPermissionPending
+	permCounter      int
+	cancelPrompt     context.CancelFunc
+	steerQueue       []acpQueuedPrompt
+	followUpQueue    []acpQueuedPrompt
+	steerInterrupt   bool
+	stats            acpSessionStats
 
 	fileMu sync.Mutex
 }
@@ -97,13 +142,16 @@ func (s *session) startACPAgent(backend, path string, load bool) (*agentProc, er
 	}
 
 	b := &acpBridge{
-		session:        s,
-		agent:          a,
-		backend:        backend,
-		activeToolName: map[string]string{},
-		activeToolArgs: map[string]json.RawMessage{},
-		activeToolOut:  map[string]*strings.Builder{},
-		pendingPerms:   map[string]acpPermissionPending{},
+		session:          s,
+		agent:            a,
+		backend:          backend,
+		activeToolName:   map[string]string{},
+		activeToolArgs:   map[string]json.RawMessage{},
+		activeToolOut:    map[string]*strings.Builder{},
+		activeToolDiff:   map[string]string{},
+		activeToolImages: map[string][]frame{},
+		activeToolStart:  map[string]time.Time{},
+		pendingPerms:     map[string]acpPermissionPending{},
 	}
 	a.acp = b
 
@@ -178,6 +226,8 @@ func (b *acpBridge) initialize(ctx context.Context, existingPath string, load bo
 			SessionCapabilities struct {
 				Resume any `json:"resume"`
 				Load   any `json:"load"`
+				Fork   any `json:"fork"`
+				Close  any `json:"close"`
 			} `json:"sessionCapabilities"`
 		} `json:"agentCapabilities"`
 	}
@@ -185,6 +235,8 @@ func (b *acpBridge) initialize(ctx context.Context, existingPath string, load bo
 		b.supportsImages = initResp.AgentCapabilities.PromptCapabilities.Image
 		b.canResume = initResp.AgentCapabilities.SessionCapabilities.Resume != nil
 		b.canLoad = initResp.AgentCapabilities.LoadSession || initResp.AgentCapabilities.SessionCapabilities.Load != nil
+		b.canFork = initResp.AgentCapabilities.SessionCapabilities.Fork != nil
+		b.canClose = initResp.AgentCapabilities.SessionCapabilities.Close != nil
 	}
 
 	if load && existingPath != "" {
@@ -283,6 +335,10 @@ func (b *acpBridge) applySessionMetadata(raw json.RawMessage) {
 				Description string `json:"description"`
 			} `json:"availableModels"`
 		} `json:"models"`
+		Modes *struct {
+			CurrentModeID  string        `json:"currentModeId"`
+			AvailableModes []acpModeInfo `json:"availableModes"`
+		} `json:"modes"`
 		ConfigOptions []acpConfigOption `json:"configOptions"`
 	}
 	if json.Unmarshal(raw, &resp) != nil {
@@ -292,6 +348,14 @@ func (b *acpBridge) applySessionMetadata(raw json.RawMessage) {
 	defer b.mu.Unlock()
 	if resp.SessionID != "" {
 		b.acpSessionID = resp.SessionID
+	}
+	if resp.Modes != nil && len(resp.Modes.AvailableModes) > 0 {
+		b.modes = append([]acpModeInfo(nil), resp.Modes.AvailableModes...)
+		if resp.Modes.CurrentModeID != "" {
+			b.currentMode = resp.Modes.CurrentModeID
+		} else if b.currentMode == "" {
+			b.currentMode = b.modes[0].ID
+		}
 	}
 	if resp.Models != nil && len(resp.Models.AvailableModels) > 0 {
 		models := make([]acpModel, 0, len(resp.Models.AvailableModels))
@@ -454,14 +518,31 @@ func (b *acpBridge) emit(v any) {
 	}
 }
 
+func (b *acpBridge) closeCurrentACPSession() {
+	b.mu.Lock()
+	sid := b.acpSessionID
+	canClose := b.canClose
+	client := b.client
+	b.mu.Unlock()
+	if !canClose || sid == "" || client == nil || client.stopping.Load() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	_, _ = client.Call(ctx, "session/close", map[string]any{"sessionId": sid})
+}
+
 func (b *acpBridge) stop() {
 	b.mu.Lock()
 	cancel := b.cancelPrompt
 	b.cancelPrompt = nil
+	b.steerQueue = nil
+	b.followUpQueue = nil
 	b.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
+	b.closeCurrentACPSession()
 	if b.client != nil {
 		b.client.Stop()
 	}
@@ -481,19 +562,21 @@ func (b *acpBridge) pid() int {
 // write handles one inbound PiG RPC frame from the Android app and translates it to ACP.
 func (b *acpBridge) write(line []byte) error {
 	var req struct {
-		Type      string `json:"type"`
-		ID        any    `json:"id"`
-		Message   string `json:"message"`
-		Provider  string `json:"provider"`
-		ModelID   string `json:"modelId"`
-		Level     string `json:"level"`
-		Value     any    `json:"value"`
-		Confirmed *bool  `json:"confirmed"`
-		Cancelled bool   `json:"cancelled"`
-		Images    []struct {
-			Data     string `json:"data"`
-			MimeType string `json:"mimeType"`
-		} `json:"images"`
+		Type              string           `json:"type"`
+		ID                any              `json:"id"`
+		Message           string           `json:"message"`
+		Provider          string           `json:"provider"`
+		ModelID           string           `json:"modelId"`
+		Level             string           `json:"level"`
+		ModeID            string           `json:"modeId"`
+		Mode              string           `json:"mode"`
+		Name              string           `json:"name"`
+		Kind              string           `json:"kind"`
+		StreamingBehavior string           `json:"streamingBehavior"`
+		Value             any              `json:"value"`
+		Confirmed         *bool            `json:"confirmed"`
+		Cancelled         bool             `json:"cancelled"`
+		Images            []acpPromptImage `json:"images"`
 	}
 	if err := json.Unmarshal(line, &req); err != nil {
 		return err
@@ -526,16 +609,20 @@ func (b *acpBridge) write(line []byte) error {
 			"success": true, "data": frame{"commands": cmds},
 		})
 	case "get_session_stats":
-		b.emit(frame{
-			"type": "response", "id": req.ID, "command": "get_session_stats",
-			"success": true, "data": frame{},
-		})
+		b.handleGetSessionStats(req.ID)
 	case "set_model":
 		go b.handleSetModel(req.ID, req.Provider, req.ModelID)
 	case "set_thinking_level":
 		go b.handleSetThinkingLevel(req.ID, req.Level)
+	case "set_mode":
+		modeID := firstNonEmpty(req.ModeID, req.Mode)
+		go b.handleSetMode(req.ID, modeID)
+	case "set_session_name":
+		b.handleSetSessionName(req.ID, req.Name)
+	case "clear_queue":
+		b.handleClearQueue(req.ID, req.Kind)
 	case "prompt", "steer", "follow_up":
-		go b.handlePrompt(req.ID, req.Type, req.Message, req.Images)
+		go b.handlePrompt(req.ID, req.Type, req.StreamingBehavior, req.Message, req.Images)
 	case "abort":
 		go b.handleAbort(req.ID)
 	case "new_session":
@@ -576,6 +663,10 @@ func (b *acpBridge) handleGetState(id any) {
 	thinking := b.thinkingLevel
 	busy := b.turnActive
 	backend := b.backend
+	curMode := b.currentMode
+	modes := append([]acpModeInfo(nil), b.modes...)
+	pendingCount := len(b.steerQueue) + len(b.followUpQueue)
+	canFork := b.canFork
 	b.mu.Unlock()
 
 	data := frame{
@@ -583,8 +674,11 @@ func (b *acpBridge) handleGetState(id any) {
 		"sessionId":             sid,
 		"backend":               backend,
 		"thinkingLevel":         thinking,
+		"mode":                  curMode,
+		"availableModes":        modes,
+		"canFork":               canFork,
 		"isStreaming":           busy,
-		"pendingMessageCount":   0,
+		"pendingMessageCount":   pendingCount,
 		"autoCompactionEnabled": false,
 		"autoRetryEnabled":      false,
 	}
@@ -600,6 +694,143 @@ func (b *acpBridge) handleGetState(id any) {
 	b.emit(frame{
 		"type": "response", "id": id, "command": "get_state",
 		"success": true, "data": data,
+	})
+}
+
+func (b *acpBridge) handleGetSessionStats(id any) {
+	b.mu.Lock()
+	st := b.stats
+	ctxWin := st.contextWindow
+	if ctxWin == 0 {
+		ctxWin = b.currentModel.ContextWindow
+	}
+	b.mu.Unlock()
+
+	total := st.inputTokens + st.outputTokens + st.cacheReadTokens + st.cacheWriteTokens
+	data := frame{
+		"tokens": frame{
+			"input":      st.inputTokens,
+			"output":     st.outputTokens,
+			"cacheRead":  st.cacheReadTokens,
+			"cacheWrite": st.cacheWriteTokens,
+			"total":      total,
+		},
+		"cost":              st.cost,
+		"userMessages":      st.userMessages,
+		"assistantMessages": st.assistantMessages,
+		"toolCalls":         st.toolCalls,
+		"toolResults":       st.toolResults,
+		"totalMessages":     st.userMessages + st.assistantMessages + st.toolResults,
+	}
+	if st.contextTokens > 0 && ctxWin > 0 {
+		pct := float64(st.contextTokens) * 100.0 / float64(ctxWin)
+		data["contextUsage"] = frame{
+			"tokens":        st.contextTokens,
+			"contextWindow": ctxWin,
+			"percent":       pct,
+		}
+	}
+	b.emit(frame{
+		"type": "response", "id": id, "command": "get_session_stats",
+		"success": true, "data": data,
+	})
+}
+
+func (b *acpBridge) handleSetMode(id any, modeID string) {
+	modeID = strings.TrimSpace(modeID)
+	if modeID == "" {
+		b.emit(frame{
+			"type": "response", "id": id, "command": "set_mode",
+			"success": false, "error": "missing modeId",
+		})
+		return
+	}
+	b.mu.Lock()
+	sid := b.acpSessionID
+	b.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if _, err := b.client.Call(ctx, "session/set_mode", map[string]any{
+		"sessionId": sid,
+		"modeId":    modeID,
+	}); err != nil {
+		b.emit(frame{
+			"type": "response", "id": id, "command": "set_mode",
+			"success": false, "error": err.Error(),
+		})
+		return
+	}
+	b.mu.Lock()
+	b.currentMode = modeID
+	b.mu.Unlock()
+	b.emit(frame{
+		"type": "response", "id": id, "command": "set_mode",
+		"success": true, "data": frame{"mode": modeID},
+	})
+	b.emit(frame{"type": "mode_changed", "mode": modeID})
+}
+
+func (b *acpBridge) handleSetSessionName(id any, name string) {
+	name = truncateRunes(strings.TrimSpace(name), 80)
+	b.mu.Lock()
+	path := b.sessionFile
+	b.mu.Unlock()
+	if path != "" {
+		b.fileMu.Lock()
+		b.mu.Lock()
+		_ = b.ensureHeaderLocked()
+		b.mu.Unlock()
+		b.fileMu.Unlock()
+		if err := appendSessionInfo(path, name, b.session.sessionsDir); err != nil {
+			b.emit(frame{
+				"type": "response", "id": id, "command": "set_session_name",
+				"success": false, "error": err.Error(),
+			})
+			return
+		}
+	}
+	b.emit(frame{
+		"type": "response", "id": id, "command": "set_session_name",
+		"success": true, "data": frame{"name": name},
+	})
+	b.emit(frame{"type": "session_info_changed", "name": name})
+}
+
+func (b *acpBridge) emitQueueUpdateLocked() {
+	steer := make([]string, 0, len(b.steerQueue))
+	for _, q := range b.steerQueue {
+		steer = append(steer, q.text)
+	}
+	follow := make([]string, 0, len(b.followUpQueue))
+	for _, q := range b.followUpQueue {
+		follow = append(follow, q.text)
+	}
+	b.mu.Unlock()
+	b.emit(frame{
+		"type":     "queue_update",
+		"steering": steer,
+		"followUp": follow,
+	})
+	b.mu.Lock()
+}
+
+func (b *acpBridge) handleClearQueue(id any, kind string) {
+	b.mu.Lock()
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "steer", "steering":
+		b.steerQueue = nil
+	case "followup", "follow_up":
+		b.followUpQueue = nil
+	default:
+		b.steerQueue = nil
+		b.followUpQueue = nil
+	}
+	b.emitQueueUpdateLocked()
+	b.mu.Unlock()
+	b.emit(frame{
+		"type": "response", "id": id, "command": "clear_queue",
+		"success": true, "data": frame{},
 	})
 }
 
@@ -741,6 +972,7 @@ func (b *acpBridge) handleSetThinkingLevel(id any, level string) {
 }
 
 func (b *acpBridge) handleNewSession(id any) {
+	b.closeCurrentACPSession()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if err := b.createNewACPSession(ctx); err != nil {
@@ -750,6 +982,11 @@ func (b *acpBridge) handleNewSession(id any) {
 		})
 		return
 	}
+	b.mu.Lock()
+	b.stats = acpSessionStats{}
+	b.steerQueue = nil
+	b.followUpQueue = nil
+	b.mu.Unlock()
 	b.session.mapAgentPath(b.agent, b.sessionFile)
 	b.emit(frame{
 		"type": "response", "id": id, "command": "new_session",
@@ -757,31 +994,105 @@ func (b *acpBridge) handleNewSession(id any) {
 	})
 }
 
-func (b *acpBridge) handlePrompt(id any, cmdName, text string, images []struct {
-	Data     string `json:"data"`
-	MimeType string `json:"mimeType"`
-}) {
+func (b *acpBridge) handlePrompt(id any, cmdName, streamingBehavior, text string, images []acpPromptImage) {
 	b.mu.Lock()
 	if b.turnActive {
+		qKind := "followUp"
+		if cmdName == "steer" || strings.EqualFold(streamingBehavior, "steer") {
+			qKind = "steer"
+		}
+		item := acpQueuedPrompt{kind: qKind, text: text, images: images}
+		var sid string
+		var cancel context.CancelFunc
+		if qKind == "steer" {
+			b.steerQueue = append(b.steerQueue, item)
+			b.steerInterrupt = true
+			sid = b.acpSessionID
+			cancel = b.cancelPrompt
+		} else {
+			b.followUpQueue = append(b.followUpQueue, item)
+		}
+		b.emitQueueUpdateLocked()
 		b.mu.Unlock()
-		b.emit(frame{
-			"type": "response", "id": id, "command": cmdName,
-			"success": false, "error": "Agent is already processing",
-		})
+
+		b.emit(frame{"type": "response", "id": id, "command": cmdName, "success": true, "data": frame{}})
+		if qKind == "steer" {
+			if sid != "" {
+				_ = b.client.Notify("session/cancel", map[string]any{"sessionId": sid})
+			}
+			if cancel != nil {
+				cancel()
+			}
+		}
 		return
 	}
 	b.turnActive = true
+	b.steerInterrupt = false
+	b.mu.Unlock()
+
+	b.emit(frame{"type": "response", "id": id, "command": cmdName, "success": true, "data": frame{}})
+	b.emit(frame{"type": "agent_start"})
+
+	curText := text
+	curImages := images
+	abortedFinal := false
+
+	for {
+		aborted, continueQueue := b.runOnePromptTurn(curText, curImages)
+		if !continueQueue {
+			abortedFinal = aborted
+			break
+		}
+		b.mu.Lock()
+		var next acpQueuedPrompt
+		hasNext := false
+		if len(b.steerQueue) > 0 {
+			next = b.steerQueue[0]
+			b.steerQueue = b.steerQueue[1:]
+			hasNext = true
+		} else if len(b.followUpQueue) > 0 {
+			next = b.followUpQueue[0]
+			b.followUpQueue = b.followUpQueue[1:]
+			hasNext = true
+		}
+		if hasNext {
+			b.steerInterrupt = false
+			b.emitQueueUpdateLocked()
+		}
+		b.mu.Unlock()
+		if !hasNext {
+			abortedFinal = aborted
+			break
+		}
+		curText = next.text
+		curImages = next.images
+	}
+
+	b.mu.Lock()
+	b.turnActive = false
+	b.steerInterrupt = false
+	b.mu.Unlock()
+
+	b.emit(frame{"type": "agent_end"})
+	b.emit(frame{"type": "agent_settled", "aborted": abortedFinal})
+}
+
+func (b *acpBridge) runOnePromptTurn(text string, images []acpPromptImage) (aborted bool, drainQueue bool) {
+	b.mu.Lock()
 	b.turnSeq++
+	b.turnStartAt = time.Now()
+	b.stepStartAt = b.turnStartAt
+	b.turnOutputTokens = 0
 	b.assistantOpen = false
 	b.assistantText.Reset()
 	b.assistantThink.Reset()
+	b.stats.userMessages++
 	sid := b.acpSessionID
 	supportsImg := b.supportsImages
 	ctx, cancel := context.WithCancel(context.Background())
 	b.cancelPrompt = cancel
 	b.mu.Unlock()
 
-	// Ensure header + user entry exist on disk so history survives reconnects.
 	userBlocks := []any{}
 	acpBlocks := []any{}
 	if text != "" {
@@ -811,34 +1122,41 @@ func (b *acpBridge) handlePrompt(id any, cmdName, text string, images []struct {
 	b.appendUserMessage(userBlocks)
 	b.session.mapAgentPath(b.agent, b.sessionFile)
 
-	b.emit(frame{"type": "response", "id": id, "command": cmdName, "success": true, "data": frame{}})
-	b.emit(frame{"type": "agent_start"})
-
-	_, err := b.client.Call(ctx, "session/prompt", map[string]any{
+	rawResp, err := b.client.Call(ctx, "session/prompt", map[string]any{
 		"sessionId": sid,
 		"prompt":    acpBlocks,
 	})
+	if len(rawResp) > 0 {
+		b.applyUsagePayload(rawResp)
+	}
 
 	b.mu.Lock()
 	b.cancelPrompt = nil
 	wasCancelled := ctx.Err() != nil
+	wasSteer := b.steerInterrupt
 	b.mu.Unlock()
 	cancel()
 
 	b.finalizeAssistantIfOpen(err, wasCancelled)
 
-	b.mu.Lock()
-	b.turnActive = false
-	b.mu.Unlock()
-
-	b.emit(frame{"type": "agent_end"})
-	b.emit(frame{"type": "agent_settled", "aborted": wasCancelled})
+	// Only stop draining the queue if the user explicitly aborted (not a steer interrupt).
+	if wasCancelled && !wasSteer {
+		return true, false
+	}
+	return false, true
 }
 
 func (b *acpBridge) handleAbort(id any) {
 	b.mu.Lock()
 	sid := b.acpSessionID
 	cancel := b.cancelPrompt
+	b.steerInterrupt = false
+	hadQueue := len(b.steerQueue) > 0 || len(b.followUpQueue) > 0
+	b.steerQueue = nil
+	b.followUpQueue = nil
+	if hadQueue {
+		b.emitQueueUpdateLocked()
+	}
 	b.mu.Unlock()
 	if sid != "" {
 		_ = b.client.Notify("session/cancel", map[string]any{"sessionId": sid})
@@ -857,6 +1175,7 @@ func (b *acpBridge) ensureAssistantOpenLocked() {
 		return
 	}
 	b.assistantOpen = true
+	b.stepStartAt = time.Now()
 	b.assistantID = fmt.Sprintf("acp-%s-%d", b.backend, time.Now().UnixNano())
 	msg := frame{
 		"id":        b.assistantID,
@@ -876,9 +1195,17 @@ func (b *acpBridge) finalizeAssistantIfOpen(promptErr error, cancelled bool) {
 	text := b.assistantText.String()
 	think := b.assistantThink.String()
 	aid := b.assistantID
+	startAt := b.stepStartAt
+	if startAt.IsZero() {
+		startAt = b.turnStartAt
+	}
+	outTok := b.turnOutputTokens
 	b.assistantOpen = false
 	b.assistantText.Reset()
 	b.assistantThink.Reset()
+	if open || text != "" || think != "" {
+		b.stats.assistantMessages++
+	}
 	b.mu.Unlock()
 
 	errMsg := ""
@@ -895,11 +1222,22 @@ func (b *acpBridge) finalizeAssistantIfOpen(promptErr error, cancelled bool) {
 	if text != "" {
 		content = append(content, frame{"type": "text", "text": text})
 	}
+	durMs := int64(0)
+	if !startAt.IsZero() {
+		durMs = time.Since(startAt).Milliseconds()
+		if durMs < 1 {
+			durMs = 1
+		}
+	}
 	msg := frame{
-		"id":        aid,
-		"role":      "assistant",
-		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
-		"content":   content,
+		"id":         aid,
+		"role":       "assistant",
+		"timestamp":  time.Now().UTC().Format(time.RFC3339Nano),
+		"content":    content,
+		"durationMs": durMs,
+	}
+	if outTok > 0 {
+		msg["usage"] = frame{"output": outTok}
 	}
 	if errMsg != "" {
 		msg["stopReason"] = "error"
@@ -911,6 +1249,149 @@ func (b *acpBridge) finalizeAssistantIfOpen(promptErr error, cancelled bool) {
 	}
 	b.appendMessageRecord(msg)
 	b.emit(frame{"type": "message_end", "message": msg})
+}
+
+// applyUsagePayload extracts token/context/cost metrics from ACP `usage_update`
+// notifications or `session/prompt` result payloads (including `_meta.usage`
+// and `_meta.antigravity.turnUsage`).
+func (b *acpBridge) applyUsagePayload(raw json.RawMessage) {
+	var doc map[string]any
+	if json.Unmarshal(raw, &doc) != nil || len(doc) == 0 {
+		return
+	}
+	// Flatten candidate usage objects in priority order.
+	candidates := []map[string]any{doc}
+	if u, ok := doc["usage"].(map[string]any); ok {
+		candidates = append(candidates, u)
+	}
+	if meta, ok := doc["_meta"].(map[string]any); ok {
+		if u, ok := meta["usage"].(map[string]any); ok {
+			candidates = append(candidates, u)
+		}
+		if ag, ok := meta["antigravity"].(map[string]any); ok {
+			if u, ok := ag["turnUsage"].(map[string]any); ok {
+				candidates = append(candidates, u)
+			}
+		}
+	}
+
+	var inTok, outTok, cacheR, cacheW int64
+	var ctxUsed, ctxWin int
+	var cost float64
+	for _, m := range candidates {
+		if v := jsonInt64(m, "inputTokens", "input_tokens", "input", "promptTokens", "prompt_tokens"); v > 0 && inTok == 0 {
+			inTok = v
+		}
+		if v := jsonInt64(m, "outputTokens", "output_tokens", "output", "completionTokens", "completion_tokens"); v > 0 && outTok == 0 {
+			outTok = v
+		}
+		if v := jsonInt64(m, "cacheReadTokens", "cache_read_tokens", "cacheRead", "cachedInputTokens", "cached_input_tokens"); v > 0 && cacheR == 0 {
+			cacheR = v
+		}
+		if v := jsonInt64(m, "cacheWriteTokens", "cache_write_tokens", "cacheWrite"); v > 0 && cacheW == 0 {
+			cacheW = v
+		}
+		if v := jsonInt64(m, "used", "contextTokens", "context_tokens"); v > 0 && ctxUsed == 0 {
+			ctxUsed = int(v)
+		}
+		if v := jsonInt64(m, "size", "contextWindow", "context_window"); v > 0 && ctxWin == 0 {
+			ctxWin = int(v)
+		}
+		if c := jsonFloat64(m, "cost", "totalCost", "total_cost"); c > 0 && cost == 0 {
+			cost = c
+		}
+		if cObj, ok := m["cost"].(map[string]any); ok && cost == 0 {
+			if c := jsonFloat64(cObj, "amount", "total", "usd"); c > 0 {
+				cost = c
+			}
+		}
+	}
+	if inTok == 0 && outTok == 0 && cacheR == 0 && cacheW == 0 && ctxUsed == 0 && ctxWin == 0 && cost == 0 {
+		return
+	}
+	b.mu.Lock()
+	b.stats.inputTokens += inTok
+	b.stats.outputTokens += outTok
+	b.stats.cacheReadTokens += cacheR
+	b.stats.cacheWriteTokens += cacheW
+	if outTok > 0 {
+		b.turnOutputTokens += outTok
+	}
+	if ctxUsed > 0 {
+		b.stats.contextTokens = ctxUsed
+	} else if inTok > 0 {
+		b.stats.contextTokens = int(inTok + cacheR + outTok)
+	}
+	if ctxWin > 0 {
+		b.stats.contextWindow = ctxWin
+		if b.currentModel.ContextWindow == 0 {
+			b.currentModel.ContextWindow = ctxWin
+		}
+	}
+	if cost > 0 {
+		b.stats.cost += cost
+	}
+	b.mu.Unlock()
+}
+
+func jsonInt64(m map[string]any, keys ...string) int64 {
+	for _, k := range keys {
+		if v, ok := m[k]; ok {
+			switch n := v.(type) {
+			case float64:
+				return int64(n)
+			case int64:
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+func jsonFloat64(m map[string]any, keys ...string) float64 {
+	for _, k := range keys {
+		if v, ok := m[k]; ok {
+			if f, ok := v.(float64); ok {
+				return f
+			}
+		}
+	}
+	return 0
+}
+
+// buildUnifiedDiff produces a compact unified diff suitable for Pig's ToolCards DiffBlock.
+func buildUnifiedDiff(path, oldText, newText string) string {
+	var sb strings.Builder
+	if path != "" {
+		sb.WriteString("--- a/")
+		sb.WriteString(path)
+		sb.WriteByte('\n')
+		sb.WriteString("+++ b/")
+		sb.WriteString(path)
+		sb.WriteByte('\n')
+	}
+	oldLines := splitNonEmptyLines(oldText)
+	newLines := splitNonEmptyLines(newText)
+	sb.WriteString(fmt.Sprintf("@@ -1,%d +1,%d @@\n", len(oldLines), len(newLines)))
+	for _, l := range oldLines {
+		sb.WriteByte('-')
+		sb.WriteString(l)
+		sb.WriteByte('\n')
+	}
+	for _, l := range newLines {
+		sb.WriteByte('+')
+		sb.WriteString(l)
+		sb.WriteByte('\n')
+	}
+	return strings.TrimRight(sb.String(), "\n")
+}
+
+func splitNonEmptyLines(s string) []string {
+	if s == "" {
+		return nil
+	}
+	s = strings.TrimSuffix(s, "\n")
+	return strings.Split(s, "\n")
 }
 
 func (b *acpBridge) onNotify(method string, params json.RawMessage) {
@@ -999,6 +1480,8 @@ func (b *acpBridge) onNotify(method string, params json.RawMessage) {
 		b.mu.Lock()
 		b.activeToolName[u.ToolCallID] = name
 		b.activeToolArgs[u.ToolCallID] = args
+		b.activeToolStart[u.ToolCallID] = time.Now()
+		b.stats.toolCalls++
 		b.mu.Unlock()
 		b.emit(frame{
 			"type":       "tool_execution_start",
@@ -1016,11 +1499,18 @@ func (b *acpBridge) onNotify(method string, params json.RawMessage) {
 			RawInput   json.RawMessage `json:"rawInput"`
 			RawOutput  json.RawMessage `json:"rawOutput"`
 			Content    []struct {
-				Type    string `json:"type"`
-				Text    string `json:"text"`
-				Content *struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
+				Type     string `json:"type"`
+				Text     string `json:"text"`
+				Path     string `json:"path"`
+				OldText  string `json:"oldText"`
+				NewText  string `json:"newText"`
+				Data     string `json:"data"`
+				MimeType string `json:"mimeType"`
+				Content  *struct {
+					Type     string `json:"type"`
+					Text     string `json:"text"`
+					Data     string `json:"data"`
+					MimeType string `json:"mimeType"`
 				} `json:"content"`
 			} `json:"content"`
 		}
@@ -1028,11 +1518,33 @@ func (b *acpBridge) onNotify(method string, params json.RawMessage) {
 			return
 		}
 		var chunkText strings.Builder
+		var chunkDiff strings.Builder
+		var chunkImages []frame
 		for _, c := range u.Content {
-			if c.Text != "" {
-				chunkText.WriteString(c.Text)
-			} else if c.Content != nil && c.Content.Text != "" {
-				chunkText.WriteString(c.Content.Text)
+			switch c.Type {
+			case "diff":
+				if c.OldText != "" || c.NewText != "" {
+					if chunkDiff.Len() > 0 {
+						chunkDiff.WriteByte('\n')
+					}
+					chunkDiff.WriteString(buildUnifiedDiff(c.Path, c.OldText, c.NewText))
+				}
+			case "image":
+				if c.Data != "" {
+					mime := firstNonEmpty(c.MimeType, "image/png")
+					chunkImages = append(chunkImages, frame{"type": "image", "data": c.Data, "mimeType": mime})
+				}
+			default:
+				if c.Text != "" {
+					chunkText.WriteString(c.Text)
+				} else if c.Content != nil {
+					if c.Content.Type == "image" && c.Content.Data != "" {
+						mime := firstNonEmpty(c.Content.MimeType, "image/png")
+						chunkImages = append(chunkImages, frame{"type": "image", "data": c.Content.Data, "mimeType": mime})
+					} else if c.Content.Text != "" {
+						chunkText.WriteString(c.Content.Text)
+					}
+				}
 			}
 		}
 		if chunkText.Len() == 0 && len(u.RawOutput) > 0 {
@@ -1064,10 +1576,22 @@ func (b *acpBridge) onNotify(method string, params json.RawMessage) {
 			}
 			sb.WriteString(chunkText.String())
 		}
+		if chunkDiff.Len() > 0 {
+			if prev := b.activeToolDiff[u.ToolCallID]; prev != "" {
+				b.activeToolDiff[u.ToolCallID] = prev + "\n" + chunkDiff.String()
+			} else {
+				b.activeToolDiff[u.ToolCallID] = chunkDiff.String()
+			}
+		}
+		if len(chunkImages) > 0 {
+			b.activeToolImages[u.ToolCallID] = append(b.activeToolImages[u.ToolCallID], chunkImages...)
+		}
 		fullOut := ""
 		if sb := b.activeToolOut[u.ToolCallID]; sb != nil {
 			fullOut = sb.String()
 		}
+		fullDiff := b.activeToolDiff[u.ToolCallID]
+		fullImgs := b.activeToolImages[u.ToolCallID]
 		b.mu.Unlock()
 
 		status := strings.ToLower(u.Status)
@@ -1077,15 +1601,29 @@ func (b *acpBridge) onNotify(method string, params json.RawMessage) {
 			if fullOut != "" {
 				resultBlocks = append(resultBlocks, frame{"type": "text", "text": fullOut})
 			}
+			for _, img := range fullImgs {
+				resultBlocks = append(resultBlocks, img)
+			}
 			b.mu.Lock()
 			toolArgs := b.activeToolArgs[u.ToolCallID]
+			toolStart := b.activeToolStart[u.ToolCallID]
+			b.stats.toolResults++
 			b.mu.Unlock()
+			toolDurMs := int64(0)
+			if !toolStart.IsZero() {
+				toolDurMs = time.Since(toolStart).Milliseconds()
+			}
+			resultPayload := frame{"content": resultBlocks}
+			if fullDiff != "" {
+				resultPayload["details"] = frame{"diff": fullDiff}
+			}
 			b.emit(frame{
 				"type":       "tool_execution_end",
 				"toolCallId": u.ToolCallID,
 				"toolName":   name,
 				"isError":    isErr,
-				"result":     frame{"content": resultBlocks},
+				"durationMs": toolDurMs,
+				"result":     resultPayload,
 			})
 			b.appendMessageRecord(frame{
 				"role":       "assistant",
@@ -1098,18 +1636,26 @@ func (b *acpBridge) onNotify(method string, params json.RawMessage) {
 					"arguments": json.RawMessage(normalizeToolArgs(toolArgs, u.Title)),
 				}},
 			})
-			b.appendMessageRecord(frame{
+			toolResultRecord := frame{
 				"role":       "toolResult",
 				"toolCallId": u.ToolCallID,
 				"toolName":   name,
 				"isError":    isErr,
+				"durationMs": toolDurMs,
 				"timestamp":  time.Now().UTC().Format(time.RFC3339Nano),
 				"content":    resultBlocks,
-			})
+			}
+			if fullDiff != "" {
+				toolResultRecord["details"] = frame{"diff": fullDiff}
+			}
+			b.appendMessageRecord(toolResultRecord)
 			b.mu.Lock()
 			delete(b.activeToolName, u.ToolCallID)
 			delete(b.activeToolArgs, u.ToolCallID)
 			delete(b.activeToolOut, u.ToolCallID)
+			delete(b.activeToolDiff, u.ToolCallID)
+			delete(b.activeToolImages, u.ToolCallID)
+			delete(b.activeToolStart, u.ToolCallID)
 			b.mu.Unlock()
 		} else if fullOut != "" {
 			b.emit(frame{
@@ -1119,6 +1665,20 @@ func (b *acpBridge) onNotify(method string, params json.RawMessage) {
 				"partialResult": frame{"content": []any{frame{"type": "text", "text": fullOut}}},
 			})
 		}
+
+	case "current_mode_update":
+		var u struct {
+			CurrentModeID string `json:"currentModeId"`
+		}
+		if json.Unmarshal(env.Update, &u) == nil && u.CurrentModeID != "" {
+			b.mu.Lock()
+			b.currentMode = u.CurrentModeID
+			b.mu.Unlock()
+			b.emit(frame{"type": "mode_changed", "mode": u.CurrentModeID})
+		}
+
+	case "usage_update":
+		b.applyUsagePayload(env.Update)
 
 	case "plan":
 		var u struct {

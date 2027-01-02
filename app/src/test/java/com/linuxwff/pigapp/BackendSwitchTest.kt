@@ -142,4 +142,65 @@ class BackendSwitchTest {
         idleUntil { vm.ui.sessions.size == 1 }
         assertEquals("dsh", vm.ui.sessions.first().backend)
     }
+
+    @Test
+    fun modesAndForkAndGenericToolDiffWork() {
+        val relay = FakeRelay()
+        val vm = AppViewModel(app, relay)
+
+        relay.emit(
+            JSONObject()
+                .put("type", "response")
+                .put("command", "get_state")
+                .put("success", true)
+                .put(
+                    "data",
+                    JSONObject()
+                        .put("backend", "agy")
+                        .put("mode", "default")
+                        .put(
+                            "availableModes",
+                            JSONArray()
+                                .put(JSONObject().put("id", "default").put("name", "Default"))
+                                .put(JSONObject().put("id", "plan").put("name", "Plan")),
+                        ),
+                ),
+        )
+        idleUntil { vm.ui.availableModes.size == 2 && vm.ui.agentMode == "default" }
+
+        vm.setAgentMode("plan")
+        val modeReq = relay.last("set_mode")
+        assertNotNull(modeReq)
+        assertEquals("plan", modeReq!!.optString("modeId"))
+
+        relay.emit(JSONObject().put("type", "mode_changed").put("mode", "plan"))
+        idleUntil { vm.ui.agentMode == "plan" }
+
+        val agySession = SessionInfo(
+            path = "/tmp/sessions/acp-agy/s1.jsonl",
+            id = "s1",
+            cwd = "/tmp",
+            name = "AGY",
+            preview = "hi",
+            updated = 1000L,
+            size = 1024L,
+            backend = "agy",
+        )
+        vm.forkSession(agySession)
+        val forkReq = relay.last("relay_session_fork")
+        assertNotNull(forkReq)
+        assertEquals(agySession.path, forkReq!!.optString("path"))
+
+        val diffMeta = JSONObject().put("details", JSONObject().put("diff", "--- a/foo.go\n+++ b/foo.go\n@@ -1,1 +1,1 @@\n-old\n+new")).toString()
+        val pres = presentTool(
+            tool = "edit_file",
+            argsJson = """{"path":"foo.go"}""",
+            result = "",
+            detailsJson = diffMeta,
+            isError = false,
+            text = { _, fb -> fb },
+        )
+        assertTrue(pres.diff.contains("+new"))
+        assertTrue(pres.metrics.contains("+1"))
+    }
 }

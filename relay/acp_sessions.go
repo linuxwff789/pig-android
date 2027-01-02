@@ -699,6 +699,8 @@ type acpReplayCollector struct {
 	toolName map[string]string
 	toolArgs map[string]json.RawMessage
 	toolOut  map[string]*strings.Builder
+	toolDiff map[string]string
+	toolImgs map[string][]frame
 	toolSent map[string]bool
 	seq      int
 }
@@ -709,6 +711,8 @@ func newACPReplayCollector(backend string) *acpReplayCollector {
 		toolName: map[string]string{},
 		toolArgs: map[string]json.RawMessage{},
 		toolOut:  map[string]*strings.Builder{},
+		toolDiff: map[string]string{},
+		toolImgs: map[string][]frame{},
 		toolSent: map[string]bool{},
 	}
 }
@@ -855,11 +859,18 @@ func (c *acpReplayCollector) handleNotify(method string, params json.RawMessage)
 			RawInput   json.RawMessage `json:"rawInput"`
 			RawOutput  json.RawMessage `json:"rawOutput"`
 			Content    []struct {
-				Type    string `json:"type"`
-				Text    string `json:"text"`
-				Content *struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
+				Type     string `json:"type"`
+				Text     string `json:"text"`
+				Path     string `json:"path"`
+				OldText  string `json:"oldText"`
+				NewText  string `json:"newText"`
+				Data     string `json:"data"`
+				MimeType string `json:"mimeType"`
+				Content  *struct {
+					Type     string `json:"type"`
+					Text     string `json:"text"`
+					Data     string `json:"data"`
+					MimeType string `json:"mimeType"`
 				} `json:"content"`
 			} `json:"content"`
 		}
@@ -898,10 +909,34 @@ func (c *acpReplayCollector) handleNotify(method string, params json.RawMessage)
 		}
 		var chunk strings.Builder
 		for _, item := range u.Content {
-			if item.Text != "" {
-				chunk.WriteString(item.Text)
-			} else if item.Content != nil && item.Content.Text != "" {
-				chunk.WriteString(item.Content.Text)
+			switch item.Type {
+			case "diff":
+				if item.OldText != "" || item.NewText != "" {
+					d := buildUnifiedDiff(item.Path, item.OldText, item.NewText)
+					if prev := c.toolDiff[u.ToolCallID]; prev != "" {
+						c.toolDiff[u.ToolCallID] = prev + "\n" + d
+					} else {
+						c.toolDiff[u.ToolCallID] = d
+					}
+				}
+			case "image":
+				if item.Data != "" {
+					c.toolImgs[u.ToolCallID] = append(c.toolImgs[u.ToolCallID], frame{
+						"type": "image", "data": item.Data, "mimeType": firstNonEmpty(item.MimeType, "image/png"),
+					})
+				}
+			default:
+				if item.Text != "" {
+					chunk.WriteString(item.Text)
+				} else if item.Content != nil {
+					if item.Content.Type == "image" && item.Content.Data != "" {
+						c.toolImgs[u.ToolCallID] = append(c.toolImgs[u.ToolCallID], frame{
+							"type": "image", "data": item.Content.Data, "mimeType": firstNonEmpty(item.Content.MimeType, "image/png"),
+						})
+					} else if item.Content.Text != "" {
+						chunk.WriteString(item.Content.Text)
+					}
+				}
 			}
 		}
 		if chunk.Len() == 0 && len(u.RawOutput) > 0 {
@@ -930,15 +965,24 @@ func (c *acpReplayCollector) handleNotify(method string, params json.RawMessage)
 			if full != "" {
 				blocks = append(blocks, frame{"type": "text", "text": full})
 			}
-			c.messages = append(c.messages, frame{
+			for _, img := range c.toolImgs[u.ToolCallID] {
+				blocks = append(blocks, img)
+			}
+			rec := frame{
 				"role":       "toolResult",
 				"toolCallId": u.ToolCallID,
 				"toolName":   name,
 				"isError":    st == "failed" || st == "error",
 				"timestamp":  time.Now().UTC().Format(time.RFC3339Nano),
 				"content":    blocks,
-			})
+			}
+			if diff := c.toolDiff[u.ToolCallID]; diff != "" {
+				rec["details"] = frame{"diff": diff}
+			}
+			c.messages = append(c.messages, rec)
 			delete(c.toolOut, u.ToolCallID)
+			delete(c.toolDiff, u.ToolCallID)
+			delete(c.toolImgs, u.ToolCallID)
 		}
 	}
 }
@@ -1337,4 +1381,130 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// forkACPSession forks an ACP session (e.g. AGY `session/fork`) into a new
+// branch and copies its mirrored history into the new local JSONL file.
+func (s *session) forkACPSession(path string) (string, string, error) {
+	if err := validateSessionPath(path, s.sessionsDir); err != nil {
+		return "", "", err
+	}
+	backend := backendForSessionPath(path)
+	if backend == backendPiG {
+		return "", "", fmt.Errorf("fork is only supported for ACP sessions")
+	}
+	s.hydrateACPSession(path)
+	hdr := readACPSessionHeaderInfo(path)
+	if hdr.ACPSessionID == "" {
+		return "", "", fmt.Errorf("missing ACP session id")
+	}
+	sessionCwd := firstNonEmpty(hdr.CWD, s.cwd)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	var liveClient *acpClient
+	s.agentMu.Lock()
+	for _, a := range s.agents {
+		if a != nil && a.acp != nil && a.acp.backend == backend && a.acp.client != nil && !a.acp.isStopping() {
+			liveClient = a.acp.client
+			break
+		}
+	}
+	s.agentMu.Unlock()
+
+	client := liveClient
+	if client == nil {
+		bin, args := s.resolveBackendCommand(backend)
+		if bin == "" {
+			return "", "", fmt.Errorf("%s binary not found", backend)
+		}
+		var err error
+		client, err = startACPClient(bin, args, s.cwd, nil, nil, nil, nil)
+		if err != nil {
+			return "", "", err
+		}
+		defer client.Stop()
+		if _, err := client.Call(ctx, "initialize", map[string]any{
+			"protocolVersion":    1,
+			"clientCapabilities": map[string]any{},
+			"clientInfo":         map[string]any{"name": "pig-relay", "version": buildVersion},
+		}); err != nil {
+			return "", "", err
+		}
+	}
+
+	raw, err := client.Call(ctx, "session/fork", map[string]any{
+		"sessionId":  hdr.ACPSessionID,
+		"cwd":        sessionCwd,
+		"mcpServers": []any{},
+	})
+	if err != nil {
+		return "", "", err
+	}
+	var resp struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil || strings.TrimSpace(resp.SessionID) == "" {
+		return "", "", fmt.Errorf("session/fork returned empty sessionId")
+	}
+
+	newID := strings.TrimSpace(resp.SessionID)
+	newPath := acpSessionFilePath(s.sessionsDir, backend, newID)
+
+	oldTitle := ""
+	if info, err := os.Stat(path); err == nil {
+		if t, ok := tailSessionName(path, info.Size()); ok {
+			oldTitle = t
+		}
+	}
+	newTitle := "Fork"
+	if oldTitle != "" {
+		newTitle = truncateRunes(oldTitle+" (fork)", 80)
+	}
+	now := time.Now().UTC()
+	ts := now.Format(time.RFC3339Nano)
+	newHdr := acpSessionHeader{
+		Type:            "session",
+		Version:         3,
+		ID:              newID,
+		ACPSessionID:    newID,
+		Backend:         backend,
+		Timestamp:       ts,
+		CWD:             sessionCwd,
+		Model:           hdr.Model,
+		ThinkingLevel:   hdr.ThinkingLevel,
+		RemoteUpdatedAt: ts,
+		External:        false,
+		Hydrated:        true,
+	}
+	var lines [][]byte
+	if b, err := json.Marshal(newHdr); err == nil {
+		lines = append(lines, b)
+	}
+	if b, err := json.Marshal(frame{
+		"type":      "session_info",
+		"timestamp": ts,
+		"name":      newTitle,
+	}); err == nil {
+		lines = append(lines, b)
+	}
+	// Copy existing messages so the forked branch opens with full history immediately.
+	if existing, err := scanMessages(path, 0); err == nil {
+		baseNow := time.Now().UnixNano()
+		for i, m := range existing {
+			if b, err := json.Marshal(frame{
+				"type":      "message",
+				"id":        fmt.Sprintf("m-%d-%d", baseNow, i),
+				"timestamp": ts,
+				"message":   m,
+			}); err == nil {
+				lines = append(lines, b)
+			}
+		}
+	}
+	if err := writeJSONLLinesAtomic(newPath, lines, now); err != nil {
+		return "", "", err
+	}
+	return newPath, newID, nil
 }

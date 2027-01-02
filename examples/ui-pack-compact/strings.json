@@ -28,6 +28,7 @@
     "visited": "开过",
     "history": "历史",
     "rename": "重命名",
+    "fork": "分叉会话",
     "delete": "删除",
     "currentNoDelete": "当前会话不可删除",
     "archive": "归档",
@@ -180,6 +181,7 @@
   "model": {
     "title": "选择模型",
     "loading": "正在加载模型…",
+    "mode": "运行模式 · {mode}",
     "count": "{count} 个可用",
     "search": "搜索 provider 或模型",
     "thinking": "思考档位 · {level}",
@@ -200,6 +202,9 @@
     "restored": "已恢复上次会话",
     "attached": "已接上正在运行的会话",
     "renamed": "会话已重命名",
+    "forked": "已创建分叉会话",
+    "modeChanged": "运行模式：{mode}",
+    "modeStatus": "运行模式：{current} · 可选 {modes}",
     "deleted": "会话已删除",
     "archived": "会话已归档",
     "restoredFromArchive": "已恢复到会话列表",
@@ -255,6 +260,7 @@
     "new": "新建会话",
     "name": "重命名会话：/name 名称",
     "thinking": "思考档位：/thinking off|low|medium|high",
+    "mode": "运行模式：/mode <模式>",
     "model": "选择模型",
     "stop": "中止当前输出"
   },

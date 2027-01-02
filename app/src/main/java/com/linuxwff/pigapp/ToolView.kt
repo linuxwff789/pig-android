@@ -141,16 +141,33 @@ fun toolPresentation(
             )
         }
 
-        else -> ToolPresentation(
-            headline = headlineFor(tool, args).ifBlank { tool },
-            metrics = text("tool.metrics.lines", "{count} 行")
-                .replace("{count}", lineCount(result).toString()),
-            summary = result.lineSequence().take(4).joinToString("\n"),
-            // History stores args compactly; indent only the card that shows
-            // them (a handful of visible cards, not 1800 per session load).
-            expanded = result.ifBlank { prettyArgs(argsJson) },
-            error = isError,
-        )
+        else -> {
+            val diff = details?.optString("diff").orEmpty()
+            if (diff.isNotBlank()) {
+                val (added, removed) = diffStats(diff)
+                ToolPresentation(
+                    headline = headlineFor(tool, args).ifBlank { tool },
+                    metrics = text("tool.metrics.diff", "+{added} −{removed}")
+                        .replace("{added}", added.toString())
+                        .replace("{removed}", removed.toString()),
+                    summary = diff.lineSequence().take(8).joinToString("\n"),
+                    expanded = diff,
+                    diff = diff,
+                    error = isError,
+                )
+            } else {
+                ToolPresentation(
+                    headline = headlineFor(tool, args).ifBlank { tool },
+                    metrics = text("tool.metrics.lines", "{count} 行")
+                        .replace("{count}", lineCount(result).toString()),
+                    summary = result.lineSequence().take(4).joinToString("\n"),
+                    // History stores args compactly; indent only the card that shows
+                    // them (a handful of visible cards, not 1800 per session load).
+                    expanded = result.ifBlank { prettyArgs(argsJson) },
+                    error = isError,
+                )
+            }
+        }
     }
 }
 

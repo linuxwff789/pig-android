@@ -145,6 +145,13 @@ data class SessionUsage(
 }
 
 @Immutable
+data class AgentModeInfo(
+    val id: String,
+    val name: String,
+    val description: String = "",
+)
+
+@Immutable
 data class BackendInfo(
     val id: String,
     val name: String,
@@ -712,6 +719,9 @@ data class AppUiState(
     /** PiG 0.8+ (Pi 1.6+) starts new sessions on "medium". */
     val thinkingLevel: String = "medium",
     val thinkingLevels: List<String> = emptyList(),
+    /** ACP session mode (e.g. AGY `default`, `accept-edits`, `plan`). */
+    val agentMode: String = "",
+    val availableModes: List<AgentModeInfo> = emptyList(),
     /** PiG persists this one in settings.json (`compaction.enabled`). */
     val autoCompaction: Boolean = true,
     /** Session-scoped; PiG does not report it back, so the app tracks it. */

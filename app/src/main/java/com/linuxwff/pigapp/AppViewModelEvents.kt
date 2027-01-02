@@ -899,6 +899,12 @@ internal fun AppViewModel.handle(event: JSONObject) {
             )
             requestSessions()
         }
+        "relay_session_forked" -> {
+            val newPath = event.optString("path")
+            ui = ui.copy(toast = str("toast.forked", "已创建分叉会话"))
+            requestSessions()
+            if (newPath.isNotBlank()) doSwitch(newPath)
+        }
         "relay_session_deleted" -> {
             val path = event.optString("path")
             val wasCurrent = path.isNotBlank() && path == ui.sessionFile
@@ -1016,6 +1022,10 @@ internal fun AppViewModel.handle(event: JSONObject) {
             val level = event.optString("level")
             if (level.isNotBlank()) ui = ui.copy(thinkingLevel = level)
         }
+        "mode_changed" -> {
+            val mode = event.optString("mode")
+            if (mode.isNotBlank()) ui = ui.copy(agentMode = mode)
+        }
         "compaction_start" -> ui = ui.copy(status = "compacting")
         "compaction_end" -> {
             ui = ui.copy(status = "", contextCompacted = true)
@@ -1115,6 +1125,24 @@ internal fun parseBackends(array: JSONArray?): List<BackendInfo> {
                     supportsImages = item.optBoolean("supportsImages", true),
                     autoApprove = item.optBoolean("autoApprove", false),
                     protocol = item.optString("protocol"),
+                ),
+            )
+        }
+    }
+}
+
+internal fun parseAgentModes(array: JSONArray?): List<AgentModeInfo> {
+    if (array == null) return emptyList()
+    return buildList {
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val id = item.optString("id").trim()
+            if (id.isBlank()) continue
+            add(
+                AgentModeInfo(
+                    id = id,
+                    name = item.optString("name").ifBlank { id },
+                    description = item.optString("description"),
                 ),
             )
         }
@@ -1249,6 +1277,17 @@ internal fun AppViewModel.handleResponse(event: JSONObject) {
             ui = ui.copy(
                 toast = str("toast.thinkingChanged", "思考档位：{level}")
                     .replace("{level}", level),
+            )
+        }
+        return
+    }
+    if (command == "set_mode") {
+        val mode = event.optJSONObject("data")?.optString("mode").orEmpty()
+        if (mode.isNotBlank()) {
+            val label = ui.availableModes.firstOrNull { it.id == mode }?.name ?: mode
+            ui = ui.copy(
+                agentMode = mode,
+                toast = str("toast.modeChanged", "运行模式：{mode}").replace("{mode}", label),
             )
         }
         return
@@ -1495,8 +1534,16 @@ internal fun AppViewModel.handleResponse(event: JSONObject) {
             // pig reports a bare queue size here, never its contents.
             val pendingQueued = data.optInt("pendingMessageCount", ui.pendingMessages)
             val reportedBackend = data.optString("backend").trim()
+            val reportedModes = parseAgentModes(data.optJSONArray("availableModes"))
+            val reportedMode = data.optString("mode").trim()
             ui = ui.copy(
                 activeBackend = if (reportedBackend.isNotBlank()) reportedBackend else ui.activeBackend,
+                agentMode = if (reportedMode.isNotBlank() || data.has("availableModes")) {
+                    reportedMode
+                } else {
+                    ui.agentMode
+                },
+                availableModes = if (data.has("availableModes")) reportedModes else ui.availableModes,
                 model = label,
                 sessionId = sessionId,
                 sessionFile = sessionFile,

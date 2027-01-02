@@ -520,6 +520,19 @@ func (s *session) handleClientLine(line []byte) {
 				"path": head.Path, "name": truncateRunes(head.Name, 80),
 			})
 		}
+	case "relay_session_fork":
+		newPath, newID, err := s.forkACPSession(head.Path)
+		if err != nil {
+			_ = s.send(frame{"type": "relay_session_error", "id": head.ID, "message": "fork: " + err.Error()})
+		} else {
+			_ = s.send(frame{
+				"type":    "relay_session_forked",
+				"id":      head.ID,
+				"path":    newPath,
+				"session": newID,
+				"backend": backendForSessionPath(newPath),
+			})
+		}
 	case "relay_session_archive":
 		s.agentMu.Lock()
 		a := s.agents[head.Path]

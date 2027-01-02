@@ -332,6 +332,10 @@ class AppViewModel @JvmOverloads constructor(
             "thinking",
             I18n.t("commands.thinking", "思考档位：/thinking <级别>", pack),
         ),
+        UiCommand(
+            "mode",
+            I18n.t("commands.mode", "运行模式：/mode <模式>", pack),
+        ),
         UiCommand("model", I18n.t("commands.model", "选择模型", pack)),
         UiCommand("stop", I18n.t("commands.stop", "中止当前输出", pack)),
     )
@@ -1942,6 +1946,19 @@ class AppViewModel @JvmOverloads constructor(
                 } else {
                     append(ChatMsg(id = "u${nextId++}", role = Role.USER, text = text))
                     setThinkingLevel(args.trim().lowercase())
+                }
+            }
+            "mode" -> {
+                if (args.isBlank()) {
+                    val modes = ui.availableModes.joinToString("|") { it.id }.ifBlank { "—" }
+                    ui = ui.copy(
+                        toast = str("toast.modeStatus", "运行模式：{current} · 可选 {modes}")
+                            .replace("{current}", ui.agentMode.ifBlank { "—" })
+                            .replace("{modes}", modes),
+                    )
+                } else {
+                    append(ChatMsg(id = "u${nextId++}", role = Role.USER, text = text))
+                    setAgentMode(args.trim().lowercase())
                 }
             }
             else -> {
@@ -3652,6 +3669,8 @@ class AppViewModel @JvmOverloads constructor(
             model = "",
             thinkingLevel = "",
             thinkingLevels = emptyList(),
+            agentMode = "",
+            availableModes = emptyList(),
             availableModelCount = 0,
             modelsLoaded = false,
             extensionStatuses = emptyMap(),
@@ -3721,6 +3740,29 @@ class AppViewModel @JvmOverloads constructor(
             JSONObject()
                 .put("type", "relay_backends")
                 .put("id", "backends-${nextId++}"),
+        )
+    }
+
+    /** Switch ACP session mode (e.g. AGY `default`, `accept-edits`, `plan`). */
+    fun setAgentMode(modeId: String) {
+        val target = modeId.trim()
+        if (target.isBlank()) return
+        client.send(
+            JSONObject()
+                .put("id", "mode-${nextId++}")
+                .put("type", "set_mode")
+                .put("modeId", target),
+        )
+    }
+
+    /** Fork an ACP session (AGY `session/fork`) into a new branch and open it. */
+    fun forkSession(session: SessionInfo) {
+        if (session.path.isBlank()) return
+        client.send(
+            JSONObject()
+                .put("id", "fork-${nextId++}")
+                .put("type", "relay_session_fork")
+                .put("path", session.path),
         )
     }
 
